@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "command": "version",
+  "instance": "",
+  "plugin": "",
+  "result": {
+    "version": "0.1.0",
+    "go": "go1.26.4"
+  },
+  "metrics": {
+    "duration_ms": 0
+  },
+  "exit_code": 0
+}

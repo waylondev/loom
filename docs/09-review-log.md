@@ -1,0 +1,154 @@
+# loom 评审日志
+
+> 本文件记录对文档集（00–08）的三轮评审：每轮检查方式、发现的问题、决议与文档修订。目标：证明文档集"≥3 轮评审、逻辑自洽、可开工"。
+> 原则：评审只读文档、不改代码；修订直接反映到 00–08 与 RTM。
+
+---
+
+## Round 1：lead 自我一致性走查
+
+- 范围：00–08 + README 的 RTM；检查矛盾、遗漏、术语漂移、悬空引用。
+- **方法**：逐文档通读 + 交叉 grep（exit code、`write_allowed`/`WriteAllowed`、服务名、环境变量、命令名、超时、锚点）。
+- **发现并已修订**（修订直接落在文档）：
+  1. 03：成功信封缺少 `exit_code` 字段 → 补 `exit_code: 0`；`exit_code` 字段表改为"所有信封必现"；恒等规则改为"进程退出码必等于信封 exit_code"。
+  2. 03：退出码 4 未覆盖凭据错误 → 增加 `CREDENTIAL_NOT_FOUND`/`CREDENTIAL_VERSION_MISMATCH`；error.code 清单补 `PATH_VIOLATION`（exit 3）与 `CREDENTIAL_VERSION_MISMATCH`（exit 4）并标注各自退出码。
+  3. 03：stdout 承诺自相矛盾（"或无输出"）→ 改为"恰好一个 JSON 信封；失败绝不静默"。
+  4. 03：command 字段仅定义 `kind.capability`，未含自省命令 → 扩展定义（schema / schema.<svc> / schema.plugin.<plugin>）。
+  5. 03：`--json` 标志语义矛盾（默认已信封又说兼容人类输出）→ 删除 `--json`；人类摘要仅经 `LOOM_HUMAN=1` 走 stderr。
+  6. 03：schema 命令不支持 instance → 增加 `--instance` 选项并明确返回实时 policy；`output` 来源明确为 SDK 类型合成。
+  7. 03/04：`(#)` 悬空锚点 → 指向具体文档。
+  8. 01：N9 未覆盖 `file:` 引用、keyring 在无 tag 构建下的行为 → 补全；E8 记录 ADR-003 keyring 例外。
+  9. 01：N8 补插件模块 import 审查（只 require SDK）。
+  10. 02：ADR-005 补 5 点安全论证，与 05 §1.6 对齐。
+  11. 04：configSchema 只定义入参、出参由 SDK 合成 → 与 03 §4.2 对齐；连接级只读引用从 §3 改为 §1.5；空闲回收措辞明确为"本版本不回收"。
+  12. 05：PATH_VIOLATION 退出码从 2/4 统一为 3；`file:` 引用补环境变量展开；§3.3 标题去草稿标记。
+  13. 05：`write_allowed` 大小写统一为协议字段 `write_allowed`/SDK 字段 `WriteAllowed`，语义统一为"宿主策略计算结果"。
+  14. 06：本机 Go 版本标注 1.26.4。
+  15. 08：`loom plugin list` → `loom status`（与 F11/04 §7 统一）；PATH_VIOLATION 映射细化（越界→3，参数非法→2）。
+- **结论**：R1 通过，无未决矛盾。
+
+---
+
+## Round 2：对抗评审（双子代理）
+
+- 评审员 A：安全评审员（威胁模型/守卫绕过/凭据/策略）
+- 评审员 B：架构与契约评审员（进程模型/契约稳定性/跨平台/ADR）
+- 方法：逐文档通读 + 交叉核对（N5/F8 vs ADR-005、03 vs 08 契约、02 vs 05 降级语义、分类器覆盖 vs 已知识别语法、进程模型 vs 接口签名、超时链路 vs net/rpc）。
+- **两员结论**：均可修订者优先；核心设计骨架（宿主 AST 守卫 + 连接级只读双保险 + 进程隔离 + fail-closed 策略）获认可，但存在一批"字面一致、语义相斥"的跨文档冲突，**需先修订后方可开工**。
+
+### A（安全）发现：6 高 + 11 中 + 10 低
+
+#### 高
+
+| # | 发现 | 决议（已落文档） |
+|---|---|---|
+| H1 | N5/F8"插件无法感知只读判定"与 `WriteAllowed` 经 RPC 直传插件自相矛盾 | N5/F8 重写为"插件不参与/不能影响判定；判定过程与输入不可见；判定结果以布尔 `WriteAllowed` 传达"；01 F8/N5、02 ADR-005 澄清、04 §4.1、05 §1.6、00 §4、README |
+| H2 | 守卫不知道"哪个参数是 SQL"——第三方插件改名参数即可走私写语句 | 新增 manifest `guard.sqlParam` 声明（04 §3.5）；宿主按声明取 SQL 文本，未声明/非字符串 fail-closed（05 §1.1）；08 §2 Guard.Check 签名 + M2 走私测试 |
+| H3 | SQL 分类表漏多条已验证写路径：SELECT INTO、MySQL `/*!` 可执行注释、FOR NO KEY UPDATE/KEY SHARE、ANALYZE、dblink/lo_* 副作用函数 | 05 §1.2 分类表补全（含写上下文行与副作用函数黑名单边界）；05 §5 fuzz/回归语料补反例；08 M2 验收加入新反例 |
+| H4 | 策略 operations 细粒度未规定在守卫处强制（topics/paths 也未接线）——可能成装饰 | 05 §2.3 命令级二分 + §2.4 维度匹配强制（operations/topics/paths 全部宿主 guard 执行）；01 §6 R3；08 M5 维度强制验收 |
+| H5 | ADR-003"自动降级为 file/env"与 N9/05"绝不降级"直接冲突（按 02 字面实现=明文回退） | ADR-003 正文改为"默认构建遇 `keyring:` 引用**必须明确报错**（CREDENTIAL_NOT_FOUND + 提示装 tag 版），绝不自动降级"；05 §3.5、01 N9 一致 |
+| H6 | 信封 exit_code：03 承诺"所有信封必现"，08 结构体 `omitempty` 吃掉成功时 0 | 08 §2 `ExitCode int \`json:"exit_code"\``（永不 omitempty）；08 §4 注释 + golden 断言（06 §4） |
+
+#### 中
+
+| # | 发现 | 决议 |
+|---|---|---|
+| M1 | 恶意插件信任边界被高估（进程隔离挡崩溃不挡恶意；可自建 socket 直连写库） | 05 §0 信任边界声明 + T7/T8/T9；05 §3.4 服务端只读角色/ACL 升 MUST；05 §1.6.7 |
+| M2 | 策略 paths 前缀通配段边界未定义；路径策略未接线到 guard | 05 §1.7 段边界定义（`*` 单段、`**` 多段、仅段尾）+ §2.4 paths 强制 + EvalSymlinks 后匹配 |
+| M3 | 审计无防篡改（同用户可改/符号链接/写失败语义缺失） | 05 §4.2 prev_hash 链 + 拒符号链接目标 + 审计写失败拒绝写放行 + `loom audit verify`；01 N15 |
+| M4 | 插件子进程继承宿主完整环境（env: 凭据/策略路径泄给插件） | 05 §3.2 环境最小化（exec.Cmd.Env 白名单）；08 M3 验收 `/proc/pid/environ` 断言 |
+| M5 | 插件目录投毒/供应链：无完整性校验 | 05 §0 T7；index.json 记录 SHA-256，spawn 前校验（04 §2/§7、06 §3）；08 M4 验收 |
+| M6 | Oracle 主防线（逐事务 READ ONLY）与自治事务副作用面未验证 | 05 §1.4 弱主防线+自治事务绕过说明；§1.2 副作用函数边界；08 M3 Oracle 专项测试 |
+| M7 | stdout 物理保护不可强制（N1 依赖插件自律） | ADR-006 宿主接插件 stdout 独立管道 + 校验"恰一行 JSON"，非信封判 PLUGIN_CRASHED（05 §1.6.6、08 M1） |
+| M8 | 热重载撤销写权限后既有可写连接不回收 | 05 §2 R6 撤销→命令级立即拒绝 + 通知插件重建只读连接；01 §6 R6；08 M5 验收 |
+| M9 | R3"operations/topics/paths 缺省=全放行"是默认宽松方向 | 01/05 R3 改为**缺省拒绝**；宽泛授权需显式 `"*"`/`all` + 审计标记 |
+| M10 | 守卫拒绝详情/审计里"语句摘要"可泄漏 SQL 内机密 | 05 §3.3 摘要截断（200 字符）+ 常见 secret 形态二次脱敏；08 M5 断言 |
+| M11 | SFTP 远端符号链接：本地 EvalSymlinks 对远端路径无效 | 05 §1.7 如实声明本地校验=语法层，依赖服务端 chroot/jail；08 M3 注明 |
+
+#### 低
+
+1. 命名漂移：01 F8 "file-write" 连字符 → 统一 `file.write`（已修）。
+2. Redis 拒绝清单显式补：`FCALL/DEBUG/SORT(STORE)/GETDEL/GETEX/XADD/MODULE/MONITOR/REPLICAOF/FAILOVER/SHUTDOWN/WAIT`（05 §1.3 已补）。
+3. 分类表显式列 `ANALYZE`/`VACUUM`/`REINDEX`/`CLUSTER`（05 §1.2 已补）。
+4. `loom schema` 暴露 `writable:true` 的侦察面 → 03 §4.2 注记（接受为设计权衡，威胁模型已注明）。
+5. 资源上限缺位（行/字节/并发/单实例串行化）→ 05 §3.6 资源限制 + 08 M5 验收。
+6. TOCTOU 窗口（root 校验与 open 之间）→ 05 §1.7 注明 + 插件侧 O_NOFOLLOW 建议。
+7. Windows 0600 形同虚设、内联明文落盘 → 05 §3.1 Windows 内联明文告警（默认）+ 06 §5.4 已述。
+8. `file:` 引用文件权限校验行为未定义 → 05 §3.1（非 0600 默认拒读，可配 strict_perms=false 告警）。
+9. 写放行缺结果确认审计 → 05 §4 补 `write_result` 事件。
+10. 威胁模型表仅 6 行漏 T7/T8/TOCTOU/符号链接/环境泄漏 → 05 §0 补 T7（投毒）、T8（直连写库）、T9（环境泄漏）。
+
+### B（架构）发现：9 高 + 7 中 + 10 低
+
+#### 高
+
+| # | 发现 | 决议（已落文档） |
+|---|---|---|
+| H1 | exit_code omitempty 违反恒等规则（同 A-H6） | 同上：08 §2 去 omitempty + golden 断言（06 §4） |
+| H2 | 写能力被策略拒绝的退出码两处矛盾（3 vs 4） | 二分定义：manifest 声明+接口已实现但策略未放行 → `READONLY_VIOLATION`(3)；能力未声明/写接口未实现/kind 不存在 → `SERVICE_NOT_AVAILABLE`(4)。同步 05 §2.3、03 §3.1/§7、ADR-005、01 N13 |
+| H3 | WriteAllowed 与 F8/N5 语义冲突（同 A-H1） | 同上：N5 语义重写 |
+| H4 | "可选方法"在 Go 接口中不存在——SDK 接口草案与 N13 矛盾 | 接口拆分：`DBQuery`+可选 `DBWrite`、`MQConsume`+可选 `MQPublish`、`FileRead`+可选 `FileWrite`（04 §4、08 §3）；`Serve(meta, impls)` 类型断言注册能力集（L5） |
+| H5 | 进程模型 per-instance 连接路由未定义（04 §1 与 §6 矛盾） | 新增 **ADR-010 进程/instance 路由与超时取消粒度**：每 instance 独立 go-plugin 服务对象 + 请求携带 InstanceID + 宿主 deadline 重建 ctx + 强取消=进程粒度（02、04 §1/§4/§5/§6、08 §2/§3、01 N10、03 §7） |
+| H6 | 超时取消链路在 net/rpc 下不可行（无 ctx 透传） | 同上 ADR-010：请求报文带 DeadlineUnixNano；SDK 端 WithDeadline 重建 ctx（软取消）；宿主宽限 2s 后关闭进程连接（硬取消，影响面=该进程，明示） |
+| H7 | ADR-003 降级表述冲突（同 A-H5） | 同上：ADR-003 正文改"keyring: 引用即报错" |
+| H8 | SDK stdout 重定向会掐断 go-plugin 握手 | ADR-006 + 04 §5.2：先捕获真实 fd1 交握手，后再重定向应用层 os.Stdout；08 M1 stdout 混沌测试 |
+| H9 | 05 分类器使 db.write 规范上永远不可用（策略成死代码，M5 验收不可达） | 05 §1.2 写上下文分支：classifier 输出语句类型与策略 operations 比对（枚举词汇 INSERT/UPDATE/DELETE/MERGE）；DDL/FOR UPDATE/过程块/COPY 无论策略一律拒绝；08 M5 DDL 拒绝验收 + fuzz 语料 |
+
+#### 中
+
+| # | 发现 | 决议 |
+|---|---|---|
+| M1 | instance 必现规则对非服务命令未定义 | 03 §2.3 加豁免命令清单（version/status/plugin/audit/doctor/init/config/schema 无参），instance/plugin 输出空串 `""`；08 M1 验收 |
+| M2 | 信号中断语义退出码自相矛盾 + CANCELLED 无映射 | 03 §3.1 加 CANCELLED→exit 1 行 + 中断语义注记（空闲 0/在途 1）；01 N14、06 §1 一致 |
+| M3 | M2 验收依赖 M2 交付物之外（需要 db 插件/sdk testing） | 08 M2 交付显式增加 **guard-mock db 插件**（测试专用 fixture，非正式 kind）；08 §6 依赖序调整 |
+| M4 | 单进程共享连接的并发/取消粒度与超时互斥未定义 | ADR-010 副作用面明示（同进程其他 instance 受影响）；05 §3.6 单 instance 串行化 + 并发上限 |
+| M5 | 宿主保留 flag 与 configSchema 属性命名冲突 | ADR-009 加保留 flag 清单（`--instance/--timeout/--wait/--output/--help`）；consume 时限参数改 `--wait`（语义时限）使 `--timeout` 专属宿主命令超时；04 §3.6 冲突拒绝加载；08 ConsumeRequest.Wait |
+| M6 | golden 归一化漏 metrics.duration_ms | 06 §4 golden 归一化必须置零/移除 duration_ms |
+| M7 | host→sdk 依赖方向未声明（gob 线上类型漂移风险） | ADR-007 补"宿主 require loom-sdk（唯一共享类型源）"；08 §1 布局注明 |
+
+#### 低
+
+1. exit 3 行标签不含 PATH_VIOLATION → 03 §3.1 标签改"守卫拒绝（只读违规或路径越界）"。
+2. file root 无示例出处 → 02 §4 补 `uploads` file-sftp instance 示例（root 属 instance config，04 §4.3 注明）。
+3. 笔误/措辞：08 §7"毛衣改动"→"微调改动"；04 §3.4"子进程宿主"→"宿主进程"。
+4. schema 不带 `--instance` 时 policy.writable 无定义 → 03 §4.1 定义省略行为（省略 policy 块与 writable）。
+5. SDK 无法生成日志前缀（Serve 无元数据入参）→ Serve 签名加 `meta`（kind/driver/版本），04 §5、08 §3。
+6. jsonschema v6 与 draft-07 兼容性未验证 → 07 §1 注记（M1 前实测，不兼容则换 xeipuuv v5/裁剪）。
+7. 连接级只读对 MySQL/Oracle 不拦 DDL → 05 §1.5 引擎限定注记（DDL 依赖第一道 AST 防线）。
+8. SIGPIPE 无信封静默退出违反 N1 → 03 §3.1 + 01 N14：捕获 SIGPIPE，信封写失败 stderr 告警+非零退出。
+9. 08 退出码常量表不完整 → 08 §4 补 `ExitCancelled = ExitGeneric`（1）与 code→exit 全映射注释。
+10. Windows 优雅退出触发面未写清（taskkill/服务停止不发 CTRL_C_EVENT）→ 06 §5.2 best-effort 注明。
+
+### Round 2 修订执行
+
+- 全部 H 级（A6 + B9 合并去重后共 8 项）、M 级（A11 + B7 合并去重后共 13 项）、低项（A10 + B10 合并去重后共 18 项）已在 01–08 + README 落地（2026-11-28）。合并项以 A 编号为准列档。
+- 新增决策：**ADR-010**（进程/instance 路由 + 超时取消粒度，02 §5）；**ADR-009** 增补保留 flag + `--wait` 时限分离；**ADR-005** 增补退出码二分与 N5 澄清；**ADR-007** 增补 host→sdk 依赖方向。
+- **结论**：R2 已修订完毕（所有【高】项 closed），文档集已自洽。进入 Round 3 就绪度核查。
+
+---
+
+## Round 3：实现就绪度核查
+
+- 检查项与结果：
+
+| # | 检查项 | 结果 |
+|---|---|---|
+| 1 | **验收标准可测性** | ✅ M1–M5 每个验收标准对应可执行断言（golden/语料/退出码/混沌测试/钩子），无"主观完成"型表述；跨阶段依赖已解除（M2 引入 guard-mock db 插件，不依赖 M3 真实 DB） |
+| 2 | **选型事实复核** | ✅ 2026-11-28 联网复核：go-plugin v1.7.0（MIT）；jsonschema/v6 v6.0.3 支持 draft-7/6/4 + 2019-09/2020-12（BSD-2，L6 关闭）；go-ora v3.0.1（MPL-2.0）；go-redis v9（BSD-2）；paho.mqtt.golang（EPL-2.0 + EDL-1.0）；golangci-lint（**GPL-3.0，构建期工具不进产物**，已记录 07 §1 注记）；全部协议驱动纯 Go（N7/CGO=0 可达） |
+| 3 | **M1 起步条件** | ✅ go.work 多模块（07 §2）、host 信封/退出码常量（08 §2/§4）、SDK Serve 签名 + stdout 握手（ADR-006/08 §3）、echo 插件 + golden 归一化（06 §4）、体积断言脚本（07 §3）齐备 |
+| 4 | **跨文档一致性复查** | ✅ grep 验证：`write_allowed`/`WriteAllowed` 语义统一、exit_code 恒等、退出码 3/4 二分、`guard.sqlParam`、`--wait` 保留 flag、ADR-010 进程模型、R3 fail-closed 等全部跨 01–08 + README 一致 |
+| 5 | **RTM 完整性** | ✅ README 矩阵每个 F/N 有实现引用与验收所在；新决策（ADR-009/010）已映射 |
+
+- **结论**：✅ **可开工**。三轮评审完成（R1 自我一致性全绿 → R2 对抗评审 H/M/L 全部修订落地 → R3 就绪度核查通过）。批准进入 Phase B（M1–M5 实现），依据 08-implementation.md；任何实现期偏离先走 ADR + N12 同步。
+
+---
+
+## 变更记录（N12）
+
+| 日期 | 变更 | 影响文档/需求 |
+|---|---|---|
+| 2026-11-28 | 文档集初版（00–08 + README） | 全部 |
+| 2026-11-28 | Round 2 对抗评审修订落地：N5/F8 语义重写、guard.sqlParam、分类器补全、operations 维度强制、退出码 3/4 二分、ADR-003 降级措辞、接口读写拆分、ADR-010、ADR-009 保留 flag/`--wait`、审计完整性、环境最小化、资源限制、stdout 握手、golden duration_ms、host→sdk 依赖方向等 | 01–08 + README（F5/F8/N4/N5/N9/N10/N13/N14/N15 + 全部 ADR） |
+| 2026-11-28 | **M1 实现 + ADR-011**：宿主自研 go-plugin 兼容客户端（internal/runtime + sdk/client 零协议库）；实测空载 5.93MB <10MB（N3）。**M2 规划 + ADR-012**：新增 `plugins/db-file` 文件型本地库插件（modernc.org/sqlite 纯 Go CGO=0，h2 文件模式等价物），走与 echo 相同的标准插件流程；sdk/plugin.Serve 支持 `"*"` 通配实例注册；db-file 取代 guard-mock 作为 M2 验收 fixture；M2 验收补 db-file 全链路/连接级只读/fail-closed/框架收敛项 | 02（ADR-011/012）、08（§1 布局、§2.1 标准流程、M1/M2 验收）、N3/N8/N13、M2 依赖序 |
+| 2026-11-28 | **M1 实现期 bug 修复（本 span，单测抓出）**：① guard 分类器两处真实缺陷——EXPLAIN[ANALYZE] 检查作用于首 token 且用填充空格 Contains 永不命中 → 改 `containsWord` 词边界匹配；`FOR UPDATE/FOR SHARE/FOR NO KEY UPDATE/FOR KEY SHARE/SELECT INTO` 等句尾 marker 因带空格 Contains 漏判 → 词边界重写；补 guard 语料（正反例 + 走私拒绝码断言）。② policy 两处真实缺陷——R5 Windows 下文件恒 0666 导致严格模式拒所有策略 → 按 06 §5.4 best-effort 跳过（`runtime.GOOS` 门）；wildcardMatch 硬编码 `/` 分隔符使 topic `orders.*` 误匹配多段 → 分隔符参数化（topic 用 `.`、path 用 `/`），`*` 单段、`**` 多段、无通配全等；补 R1–R6 单测。③ audit 链断链 bug——lockedAppend 写 `compactJSON`（剥离 hash/prev_hash）导致 Verify 永远 mismatch → 改 mustMarshal 写完整记录；补 verify/tamper/symlink/fail-closed 单测 | 05 §1.1/§1.2/§2.4/§4.2、06 §5.4、08 M2（guard 语料、policy R1–R6、audit verify 验收已含）、N15 |
+| 2026-11-28 | **M1 实现期补测试 + Windows 混沌修复**：新增宿主级集成测试（`internal/cli`）——golden 信封形状（version/echo/db.query）、豁免命令 instance/plugin 为空断言、混沌（LOOM_ECHO_CHAOS=1 stdout 污染 → PLUGIN_CRASHED exit 4）、db-file E2E；混沌修复——插件直写 fd1 在 Windows 静默失败 → 改 `fmt.Println` 走 go-plugin 捕获管道+mux 流（ADR-006 防线保持宿主侧独立校验） | 06 §4（golden）、08 M1（混沌测试）、ADR-006 |

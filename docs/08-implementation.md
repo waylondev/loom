@@ -1,0 +1,260 @@
+# loom 实现细节（模块布局 · 接口草案 · M1–M5 验收）
+
+- 状态：正式（Ratified）。**后续编码唯一施工依据**；任何偏离先走 ADR + N12 文档同步。
+- 覆盖需求：全部（本文件是 00–07 的具体化）。
+
+---
+
+## 1. 模块布局（go.work 多模块，ADR-007）
+
+```
+loom/
+├── go.work                  # use . ./sdk ./plugins/*
+├── go.mod                   # module github.com/loom-cli/loom；require loom-sdk（M7：唯一共享类型源，ADR-007）
+├── cmd/loom/main.go         # 入口：解析 → 路由 → 信封
+├── internal/
+│   ├── cli/                 # Cobra 命令树（root、db/mq/file 子命令、schema、plugin、audit、doctor、version、init、config）
+│   ├── config/              # 配置加载与校验（instances/plugins/policy/credentials）
+│   ├── registry/            # 插件发现、manifest 校验、index.json（含 SHA-256 校验，05 §0 T7）
+│   ├── runtime/             # go-plugin client 管理（spawn/handshake/退避/优雅关闭/强杀）
+│   ├── guard/               # 只读守卫（sql.go/redis.go/mq.go/file.go）
+│   ├── envelope/            # JSON 信封写出、退出码常量、脱敏
+│   ├── policy/              # 写策略加载、R1–R6、热重载、维度匹配（§2.4）
+│   ├── credentials/         # env:/file:/keyring: 解析、最小环境（05 §3.2.M）
+│   └── audit/               # 审计 JSONL 写入/检索/verify（prev_hash，05 §4.2）
+├── sdk/
+│   ├── go.mod               # module github.com/loom-cli/loom-sdk
+│   ├── plugin/              # Serve(meta, map)、handshake、stdout 保护、错误封装、类型
+│   ├── types/               # ConnConfig/QueryResult/PluginError/Consume/Publish/File 类型
+│   └── testing/             # mock host / mock plugin（插件作者单测）
+├── plugins/                 # 各独立 module：db-file（M2 验收用文件型本地库）、db-postgres、db-mysql、db-oracle、db-redis、mq-kafka、mq-mqtt、file-sftp
+├── docs/
+└── testdata/golden/
+```
+
+## 2. 宿主内部关键接口草案（Go）
+
+```go
+// internal/envelope
+type Envelope struct {
+    OK       bool         `json:"ok"`
+    Command  string       `json:"command"`
+    Instance string       `json:"instance"`
+    Plugin   string       `json:"plugin"`
+    Result   any          `json:"result"`
+    Warnings []string     `json:"warnings,omitempty"`
+    Error    *EnvError    `json:"error"`
+    Metrics  Metrics      `json:"metrics"`
+    ExitCode int          `json:"exit_code"` // 恒等于进程退出码：成功 0，失败按 03 §3（永不 omitempty）
+}
+type EnvError struct { Code, Message string }
+type Metrics struct { DurationMs int64 `json:"duration_ms"` }
+
+// internal/guard
+type Guard struct{ /* parsers per engine */ }
+// svc 如 db.query；params 为命令参数；sqlParam 来自 manifest guard.sqlParam（04 §3.5）
+// 返回分类后的语句类型供 db.write 维度比对（05 §1.1/§2.4）
+func (g *Guard) Check(ctx context.Context, svc string, params map[string]any, sqlParam string) *guard.Result
+// Result{ Allow bool; Reason string; StatementSummary string; Ops []string /* 每条语句类型 */ }
+
+// internal/runtime
+type Procs struct{ /* map[pluginID]*Client; 每 Client 内注册 instance 服务对象（ADR-010） */ }
+func (p *Procs) Call(ctx context.Context, pluginID, instanceID, svc string, in any) (any, error)
+// Call 内部：请求报文注入 InstanceID + DeadlineUnixNano；软取消 Cancel；宽限 2s 后 kill 进程（04 §6.4）
+
+// internal/policy
+type Policy struct{ Allow []AllowEntry }
+type AllowEntry struct {
+    Service    string   `yaml:"service"`
+    Instance   string   `yaml:"instance,omitempty"`
+    Operations []string `yaml:"operations,omitempty"`
+    Topics     []string `yaml:"topics,omitempty"`
+    Paths      []string `yaml:"paths,omitempty"`
+}
+func LoadPolicy(path string) (*Policy, error)          // R1 fail-closed
+func (p *Policy) Allows(service, instance, op string) bool   // 维度匹配（05 §2.4）：op 为空=读
+func (p *Policy) Watch(ctx context.Context)             // R6 热重载 + 撤销通知（05 §2 R6）
+```
+
+## 3. SDK 接口草案（对外，04 §4 的 Go 落地）
+
+```go
+// sdk/types
+type ConnConfig struct {
+    DSN          string
+    Params       map[string]string
+    WriteAllowed bool   // 宿主策略计算结果（ADR-005）；默认 false
+    Timeout      time.Duration
+}
+type QueryResult struct { Columns []string; Rows [][]any; RowCount int }
+type WriteResult struct { Affected int }
+type PluginError struct { Code, Message string }
+type ConsumeRequest struct { Topic string; Group string; MaxMessages int; Wait time.Duration } // Wait=能力语义时限（ADR-009）；宿主超时由 CLI --timeout 控制
+type ConsumeResult struct { Messages []Msg }
+type PublishRequest struct { Topic string; Key string; Value []byte }
+type PublishResult struct { Partition int32; Offset int64 }
+type ListRequest struct { Path string }
+type ListResult   struct { Entries []Entry }
+type OpenRequest  struct { Path string; MaxBytes int }
+type ReadResult   struct { Data []byte }
+type WriteRequest  struct { Path string; Data []byte }
+type DeleteRequest struct { Path string }
+type SchemaRequest struct{ /* 空；服务端按 instance 取元数据 */ }
+
+// 读接口（04 §4.1）——必实现
+type DBQuery interface {
+    Connect(ctx context.Context, instanceID string, cfg ConnConfig) error
+    Query(ctx context.Context, req QueryRequest) (*QueryResult, error)   // req 含 SQL/limit/InstanceID
+    Schema(ctx context.Context, req SchemaRequest) ([]Table, error)
+    Close(ctx context.Context, instanceID string) error
+}
+type DBWrite interface { Write(ctx context.Context, req WriteRequest) (*WriteResult, error) } // 可选（N13）
+
+type MQConsume interface {   // 读
+    Connect(ctx context.Context, instanceID string, cfg ConnConfig) error
+    Consume(ctx context.Context, req ConsumeRequest) (*ConsumeResult, error)
+    Close(ctx context.Context, instanceID string) error
+}
+type MQPublish interface { Publish(ctx context.Context, req PublishRequest) (*PublishResult, error) } // 可选
+
+type FileRead interface {    // 读
+    Connect(ctx context.Context, instanceID string, cfg ConnConfig) error
+    List(ctx context.Context, req ListRequest) (*ListResult, error)
+    Open(ctx context.Context, req OpenRequest) (*ReadResult, error)
+    Close(ctx context.Context, instanceID string) error
+}
+type FileWrite interface {   // 可选
+    Write(ctx context.Context, req WriteRequest) (*WriteResult, error)
+    Delete(ctx context.Context, req DeleteRequest) (*Result, error)
+}
+
+// sdk/plugin
+// meta 提供 kind/driver/版本（日志前缀+握手元数据，L5）
+// impls 按 instanceID 映射各自实现（ADR-010：每 instance 独立服务对象/连接/ConnConfig）
+func Serve(meta Meta, impls map[string]any) // 类型断言探测写接口；未实现则不注册写 RPC
+```
+
+- **Stdout 物理保护（H8，顺序关键）**：`Serve` 第一行**先捕获** `fd1 := os.NewFile(1, "stdout")` 并交给 go-plugin 握手输出配置（magic-cookie/监听地址行写 fd1），**然后**才 `os.Stdout = os.Stderr`（并 `log.SetOutput(os.Stderr)`）重定向应用层输出，最后注册服务。顺序颠倒掐断握手（消息正文置 04 §5.2）。
+- **错误封装**：插件返回 `error` → SDK 转 `PluginError`（内置 `E_*` 常量映射 03 §3.2 code）。
+- **handshake**：首个 RPC `SdkVersion()` → 宿主比对 manifest 范围（04 §3.3）。
+- **deadline 重建**：RPC 请求报文携带 `DeadlineUnixNano`；SDK 服务端 `context.WithDeadline(context.Background(), d)` 重建 ctx（ADR-010，04 §5.6）。
+
+### 2.1 标准插件流程（一切皆插件 · 宿主零驱动）
+
+所有能力（db / mq / file / echo）在宿主侧共享**唯一一条执行路径**，任何 driver 都只是这条流程上的一个"实现端点"：
+
+```
+config.Instance（plugin:kind:driver + config + credentials）
+  → registry.Find(kind, driver) 定位 loom-plugin-<kind>-<driver>[.exe]
+  → registry.ReadManifest（`validate` 子命令，manifest.Validate fail-closed：db 类必须声明 guard.sql_param）
+  → guard.Check + policy 维度放行（宿主强制，插件无判定权）
+  → runtime.Spawn：cookie env + 协议行 + yamux/netrpc + Dispense("loom") + SdkVersion 握手
+  → sdk/client 能力 RPC（Plugin.*）
+  → 单 JSON 信封（stdout 纯净校验，污染 → PLUGIN_CRASHED）
+```
+
+- 宿主**不带任何驱动**：驱动 = 插件（ADR-012："一切皆插件"）。M1 echo、M2 db-file 与未来 M3 db-postgres/mq-kafka/file-sftp 全部在这条流程上扩展，宿主代码零改动。
+- 插件侧对称：sdk/plugin.Serve 是唯一服务端入口，manifest `validate` 子命令是唯一自述入口——两条标准的"插件协议面"。
+- 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（sdk/types，ADR-007）；流程各步单一职责（registry=发现、guard=判定、policy=授权、runtime=进程、envelope=输出）；跨模块不复制类型。
+
+## 4. 退出码常量表（03 §3 的 Go 实现）
+
+```go
+package envelope
+const (
+    ExitOK                = 0
+    ExitGeneric           = 1   // 含 POLICY_INVALID
+    ExitBadArgument       = 2
+    ExitReadOnlyViolation = 3   // 守卫拒绝：READONLY_VIOLATION | PATH_VIOLATION
+    ExitPluginUnavailable = 4   // PLUGIN_UNAVAILABLE/SDK_VERSION_MISMATCH/SERVICE_NOT_AVAILABLE/CREDENTIAL_*/PLUGIN_CRASHED
+    ExitConnectFailed     = 5
+    ExitTimeout           = 6
+    ExitCancelled         = ExitGeneric // 命令执行中被信号打断 → CANCELLED（N14），退出码 1；不设独立码
+)
+```
+
+- **code→exit 映射（全部）**：`READONLY_VIOLATION`→3、`PATH_VIOLATION`→3（守卫拒绝路径逃逸，05 §1.7）；`SERVICE_NOT_AVAILABLE`→4（能力未声明/写接口未实现/kind 不存在——退出码二分，05 §2.3）；`TIMEOUT`→6；`CANCELLED`→1；`PLUGIN_CRASHED`→4。
+- 路径相关参数错误（路径为空/非法格式）→ exit 2（BAD_ARGUMENT），**不是** PATH_VIOLATION。
+
+## 5. M1–M5 分阶段（每阶段独立可演示，验收引用本文件）
+
+### M1 骨架（宿主 + SDK + go-plugin 打通）
+
+- 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
+- 验收：
+  - [ ] `go build -ldflags="-s -w" -o loom .` 后 `loom version` 输出信封；空载体积 <10MB（**实测 5.93MB**，ADR-011：宿主自研 go-plugin 兼容客户端、零协议库，记录到 §1）
+  - [ ] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07 schema
+  - [ ] `loom status` 显示 echo 插件 discovered/ready（04 §7）
+  - [ ] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
+  - [ ] **stdout 混沌测试（H8/ADR-006）**：echo 插件内 `fmt.Println("hello")`/写 os.Stdout/slog 直出，断言不破坏握手与信封唯一性；非 JSON stdout → 宿主判 PLUGIN_CRASHED
+  - [ ] 豁免命令（version/status/plugin/audit/doctor/init）信封 `instance`/`plugin` 为空串 `""`（03 §2.3）
+  - [ ] Taskfile/Makefile 的 build/test/lint 目标可跑（07）
+  - [ ] CI ubuntu：lint+vet+test+build+体积+golden（07 §3）
+
+### M2 只读守卫 + 文件型本地库（基于文件的 h2 等价验证）
+
+- 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，功能对位 H2 文件模式；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG（M6 fixture 定位，命名避用正式 `db-*` 驱动的生态语义）。
+- 验收：
+  - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)，stderr 有 guard 审计（05 §1）
+  - [x] 多语句 `SELECT 1; DELETE ...` 被整批拒绝（splitter 逐条）
+  - [x] `SELECT ... FOR UPDATE`（含 NO KEY UPDATE/KEY SHARE）/ `WITH ... DELETE` / `EXPLAIN ANALYZE UPDATE` / `DO $$` / `SELECT INTO` / `/*! DELETE */` / `ANALYZE` 均拒绝（回归语料层已由 guard 单测跑齐：`internal/guard/guard_test.go` TestDBReadReject/TestDBWriteReject 覆盖上述全部反例）
+  - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（M3 redis 插件接入后整链验证；守卫单测先行）
+  - [ ] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料
+  - [x] **db-file 实测**：`initdb` + `INSERT`（策略放行）→ `SELECT` → 信封 rows/affected 正确；WriteAllowed=false 时连接只读参数生效（读写路径验证）
+  - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝（H2）；缺失/非字符串同样拒绝（registry.Validate 强制）
+  - [x] **框架收敛（ADR-011/012）**：db-file 与 echo 走完全相同的标准插件流程；宿主零驱动（不 import go-plugin/gRPC/protobuf）
+
+### M3 第一方插件（纯 Go）
+
+- 交付：db-postgres、db-redis、mq-kafka、file-sftp（+ mysql/oracle/mqtt 视需要）。
+- 验收：
+  - [ ] `loom db query`（pgx）连本地 PG 返回信封 rows；`WriteAllowed=false` 时连接带只读参数
+  - [ ] `loom db schema`（redis）返回键列表；白名单拦截
+  - [ ] `loom mq consume`（kafka-go）一次性返回消息（ADR-009）
+  - [ ] `loom file list`（pkg/sftp）返回条目；root 归一化校验生效（05 §1.7）；SFTP 远端符号链接不受本地校验约束（05 §1.7）——集成测试注明为文档事实
+  - [ ] **Oracle 专项**：`SET TRANSACTION READ ONLY` + 自治事务 DML 的守卫限制用例（05 §1.4）
+  - [ ] 插件都是独立 module，import 审查通过（04 §8）
+  - [ ] 插件进程环境最小化断言：`/proc/<pid>/environ` 无 `env:VAR` 凭据与 `LOOM_WRITE_POLICY`（05 §3.2.M/T9）
+
+### M4 生态工具
+
+- 交付：`loom plugin init/build/install/uninstall/status/doctor`、sdk/testing、plugin-guide.md。
+- 验收：
+  - [ ] `loom plugin init --kind db --driver mydb` 生成可运行骨架（含 plugin.yaml）
+  - [ ] `loom plugin build && loom plugin install` 后 `loom schema` 立即可见新能力
+  - [ ] 第三方插件（示例）1 小时内从 init 到 schema 可见（文档口径）
+  - [ ] sdk/testing 的 mock host 让插件无 loom 跑单测
+  - [ ] `loom plugin install` 从 index.json 校验 SHA-256，篡改二进制 → 拒绝拉起（05 §0 T7）
+
+### M5 策略与自省+凭据+审计
+
+- 交付：写策略（R1–R6+热重载+维度匹配）、`loom schema` 完整（含实时 writable、service/instance 配对的 policy.writable）、凭据 provider 链（env/file/keyring-tag）、审计（含 prev_hash 链 + verify）、`loom audit`。
+- 验收：
+  - [ ] 策略文件放行 `db.write INSERT/UPDATE` 后，对应 instance 的写服务可用；审计有 write_allow 记录（05 §2/§4）
+  - [ ] **维度强制（H4）**：`db.write --sql "DELETE ..."` 在 allow.operations 无 DELETE 时被拒（READONLY_VIOLATION）；`mq.publish --topic` 未命中 topics 拒绝；`file.write --path` 未命中 paths 拒绝——均宿主 guard 强制（05 §1.1/§2.4）
+  - [ ] **DDL 拒绝（H9）**：`db.write --sql "CREATE TABLE ..."` 无论策略如何一律拒绝（operations 枚举外，05 §1.2 写上下文）
+  - [ ] 策略来源解析按 05 §2：`LOOM_WRITE_POLICY` 优先，其次默认路径；两者皆无 ⇒ 全只读；默认路径存在即自动加载
+  - [ ] 损坏策略 → 启动拒绝（POLICY_INVALID）；热重载失败保持旧策略（R1/R6）；撤销写授权 → 命令级立即拒绝 + 通知插件重建只读连接（R6/M8）
+  - [ ] `env:VAR`/`file:path` 解析；`keyring:` 在无 tag 构建下明确报错（05 §3）
+  - [ ] DSN 含 `secret123` 时 stdout/stderr/审计无该串；guard_deny 语句摘要截断 + secret 形状脱敏（05 §3.3）
+  - [ ] `loom audit --filter event=guard_deny` 可检索；`loom audit verify` 可检出中间篡改；审计写失败拒绝写放行（05 §4.2）
+  - [ ] 资源限制（05 §3.6）：db.query limit 上限、file open maxbytes 上限、consume max-messages 上限生效
+  - [ ] 三平台 CI：golden + 体积 + CGO=0 全绿
+
+## 6. 实现顺序与依赖
+
+```
+M1 (go.work + host + sdk + echo) 
+  → M2 (guard 对接 M1 的路由；guard-mock db 插件 M6 供守卫验收)
+    → M3 (插件按 guard 接口接入)
+      → M4 (生态工具依赖 registry/runtime；index SHA-256 T7)
+        → M5 (policy/credentials/audit/schema 全量 + 维度强制 H4)
+```
+
+- M1 不依赖真实 DB；M2 用 **`plugins/db-file` 文件型 db 插件**（ADR-012，h2 文件模式等价物）验证守卫/写放行/连接只读参数/fail-closed，无需真实 PG；M3 集成测试需要 Docker 起 PG/Redis/Kafka/SFTP（CI 可选）。
+- 每阶段结束跑 07 §3 门禁；改动先同步 docs（N12）。
+
+## 7. 与评审日志的衔接
+
+- 任何对 00–08 的修订（含实现期微调改动）记录到 09-review-log.md 的变更条目，注明日期/原因/影响需求。
+- Round 2（对抗评审）的架构/安全修订已全部落到 01–08（2026-11-28），决策记录见 09-review-log.md Round 2 条目。

@@ -1,0 +1,83 @@
+// Command loom-plugin-echo 是测试专用插件（08 M1：打通链路 + golden + stdout 混沌）。
+// 不属于正式 kind，不参与生态能力定义；仅用于宿主自检与 M1 验收。
+//
+// 子命令：
+//   - validate：输出 manifest JSON（宿主 ReadManifest 调用；04 §3）
+//   - 无子命令：以 go-plugin 服务端身份启动（需 LOOM_AGENT_PLUGIN cookie）
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/loom-cli/loom-sdk/plugin"
+	"github.com/loom-cli/loom-sdk/types"
+)
+
+const (
+	kind       = "echo"
+	driver     = "echo"
+	version    = "0.1.0"
+	sdkVersion = "0.1.0"
+)
+
+// manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
+type manifest struct {
+	Kind         string   `json:"kind"`
+	Driver       string   `json:"driver"`
+	Version      string   `json:"version"`
+	SDKVersion   string   `json:"sdk_version"`
+	Capabilities []string `json:"capabilities"`
+	Guard        guard    `json:"guard"`
+}
+
+type guard struct {
+	SQLParam string `json:"sql_param"`
+}
+
+// echoImpl 是 echo 能力实现。
+type echoImpl struct{}
+
+func (e *echoImpl) Echo(ctx context.Context, message string) (string, error) {
+	// M1 stdout 混沌测试：LOOM_ECHO_CHAOS=1 时在 RPC 处理期间向 stdout 写一行
+	// 非 JSON 文本。go-plugin 已把 os.Stdout swap 成捕获管道（mux stdstream[0]），
+	// 该行经 mux 流到宿主独立管道校验 → 非 `{` 开头 = 污染 → PLUGIN_CRASHED（ADR-006）。
+	// 注意：不能用 os.NewFile(1,...) 直写 fd1——Windows 上句柄 1 无效，写入静默失败。
+	if os.Getenv("LOOM_ECHO_CHAOS") == "1" {
+		fmt.Println("NOT-A-JSON-LINE")
+	}
+	if message == "" {
+		return "", types.E(types.ErrBadArgument, "echo: empty message")
+	}
+	return "echo: " + message, nil
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "validate" {
+		// validate：输出 manifest JSON（宿主 registry.ReadManifest 读取）
+		m := manifest{
+			Kind:       kind,
+			Driver:     driver,
+			Version:    version,
+			SDKVersion: sdkVersion,
+			Capabilities: []string{
+				"echo.echo",
+			},
+			Guard: guard{SQLParam: ""}, // echo 无 SQL 能力；留空合法
+		}
+		b, _ := json.Marshal(m)
+		fmt.Println(string(b))
+		return
+	}
+
+	plugin.Serve(plugin.Meta{
+		Kind:       kind,
+		Driver:     driver,
+		Version:    version,
+		SDKVersion: sdkVersion,
+	}, map[string]any{
+		"main": &echoImpl{},
+	})
+}
