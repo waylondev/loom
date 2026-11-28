@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
 	"github.com/loom-cli/loom-sdk/types"
 )
@@ -401,6 +402,10 @@ func Serve(meta Meta, impls map[string]any) {
 		Plugins: map[string]plugin.Plugin{
 			"loom": &goPluginImpl{s},
 		},
+		// go-plugin 内部以 hclog JSON 格式把调试行写到 stderr（每次调用 2~4 行）。
+		// 宿主已通过信封承载全部可观测信息，这些行对使用者只是噪音，故静默。
+		// 注意：只关日志，不动 stdout（握手行必须留在 stdout，见上方 H8 说明）。
+		Logger: hclog.NewNullLogger(),
 	})
 	// 永不返回（除非进程退出）
 }
