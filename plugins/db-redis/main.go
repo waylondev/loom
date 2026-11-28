@@ -1,7 +1,7 @@
 // Command loom-plugin-db-redis 是内存 Redis 数据库插件（ADR-012 流程 + ADR-013 redis 方言）。
 //
 // 能力：
-//   - db.query / db.write / db.schema（manifest guard.sql_param=sql，H2 fail-closed；
+//   - db.query / db.write / db.schema（manifest guard.sql_param=sql 必填；
 //     guard.dialect=redis，ADR-013：守卫按 Redis 命令白名单分类，05 §1.3）
 //   - 引擎：github.com/alicebob/miniredis/v2（内存 Redis，RESP 协议真实、零外部服务）。
 //     本插件用于**协议级 E2E 验证**——连接/命令走真实 RESP 协议，验证"新驱动 = 新增
@@ -382,7 +382,7 @@ func main() {
 					"additionalProperties": false
 				}`),
 			},
-			Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // H2 fail-closed + ADR-013
+			Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // fail-closed + ADR-013
 		}
 		b, _ := json.Marshal(m)
 		fmt.Println(string(b))

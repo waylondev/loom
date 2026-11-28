@@ -54,7 +54,7 @@ func TestConnectWriteAllowed(t *testing.T) {
 	}
 }
 
-// TestConnectWriteAllowedTrue 写模式连接可读写（H2 等价：rwc 自动建库）。
+// TestConnectWriteAllowedTrue 写模式连接可读写（rwc 自动建库）。
 func TestConnectWriteAllowedTrue(t *testing.T) {
 	ctx := context.Background()
 	i, dir := newImpl(t)

@@ -26,7 +26,7 @@
 
 ### 1.1 判定位置与流程（数据流见 02 §3）
 
-宿主对**每一个**到达插件的命令先执行 Guard.Check。SQL 文本的取位以 manifest `guard.sqlParam` 声明为准（04 §3.5）：宿主从参数中取该键的字符串值作为待分类语句；**含 SQL 的能力未声明 `sqlParam`，或声明了但参数缺失/非字符串 ⇒ fail-closed 拒绝**（H2 防参数改名走私；第三方插件必须声明才能被守卫正确分类）。
+宿主对**每一个**到达插件的命令先执行 Guard.Check。SQL 文本的取位以 manifest `guard.sqlParam` 声明为准（04 §3.5）：宿主从参数中取该键的字符串值作为待分类语句；**含 SQL 的能力未声明 `sqlParam`，或声明了但参数缺失/非字符串 ⇒ fail-closed 拒绝**（防参数改名走私；第三方插件必须声明才能被守卫正确分类）。
 
 ```
 Guard.Check(service, instance, params, dialect)

@@ -113,7 +113,7 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema、生命周期 status、Taskfile/CI 全齐） | ✅ 完成 |
-| **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file 文件型插件（SQLite 本地验证，非 Java H2）+ db-redis 真实协议接入 + config_schemas | ✅ 完成 |
+| **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file 文件型插件（SQLite 本地验证）+ db-redis 真实协议接入 + config_schemas | ✅ 完成 |
 | **M3** | 第一方驱动插件：db-postgres / db-redis / mq-kafka / file-sftp（+ mysql/oracle 视需要） | 🚧 进行中（db-redis ✅，其余待做） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall/status/doctor` | ⏳ 未开始 |
 | **M5** | 策略与自省 + 凭据 + 审计闭环 | 🚧 部分（写策略/凭据已实现；审计落盘未接线） |

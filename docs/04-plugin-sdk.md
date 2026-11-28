@@ -36,7 +36,7 @@ description: "PostgreSQL database plugin"
 capabilities:
   - service: "db.query"            # 能力名（同一能力可被宿主实例化为多个 instance）
     readOnly: true                 # SDK 定义的只读能力
-    guard:                         # 宿主守卫取值声明（H2：守卫从哪个参数取 SQL 文本）
+    guard:                         # 宿主守卫取值声明（守卫从哪个参数取 SQL 文本）
       sqlParam: "sql"              # 必填（含 SQL 语句的能力）；守卫解析该参数并按 05 §1 分类
       dialect: "generic"           # 可选；db 能力文法方言（ADR-013）：generic/postgres/mysql/oracle/redis
                                    #   缺省 generic（向后兼容，fail-closed）；redis 表示命令文法而非 SQL
@@ -65,7 +65,7 @@ capabilities:
 2. `readOnly` 只是**能力声明**，供宿主与 Agent 了解意图；真正的守卫在宿主（N5）。
 3. `sdkVersion` 用 SemVer 约束（`>=1.0.0 <2.0.0`），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。
 4. `configSchema` 必须能被**宿主进程**执行 JSON Schema 校验（draft-07 子集：type/required/properties/items/enum/const 等，见 08 §4）。`configSchema` 定义**入参**结构；**出参（`output`）由 SDK 类型（如 `types.QueryResult`）经 `loom schema` 合成，插件不重复声明**（03 §4.2 锚点）。
-5. `guard.sqlParam`：宿主据此定位 SQL 文本参数并做守卫分类（05 §1.1）。含 SQL 语句的能力**必须**声明它，未声明的 SQL 参数将被守卫视为"无法判定"而 fail-closed（H2 防走私）；无 SQL 的能力（如 `db.schema`、MQ/File）不需声明。
+5. `guard.sqlParam`：宿主据此定位 SQL 文本参数并做守卫分类（05 §1.1）。含 SQL 语句的能力**必须**声明它，未声明的 SQL 参数将被守卫视为"无法判定"而 fail-closed（防参数改名走私）；无 SQL 的能力（如 `db.schema`、MQ/File）不需声明。
 6. `guard.dialect`（ADR-013）：db 能力声明的**文法方言**，取值 `generic`/`postgres`/`mysql`/`oracle`/`redis`。缺省 `generic`（fail-closed，向后兼容）。`redis` 表示该能力入参是 **Redis 命令**而非 SQL，守卫对 `sqlParam` 指向的参数按 Redis 白名单/拒绝表逐行分类（05 §1.3）；`db.schema`（无命令入参）不受影响。**写策略词表随方言联动（ADR-015）**：策略 `operations` 允许的值集合 = `guard.WriteOps()`（SQL 写动词 ∪ Redis 写命令，单一来源），新方言的写动词扩展分类器即自动进入策略词表，宿主 policy 零改动。任何新文法（MongoDB 查询 DSL、Cassandra CQL 等）需扩展枚举与分类器并走 ADR。
 7. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且**前缀等于 manifest 声明的 `Kind`**——`db` 插件只能声明 `db.*`（`db.query`/`db.write`/`db.schema`…），`mq` 插件只能声明 `mq.*`，依此类推。宿主 `registry.Validate` **不按已知能力名枚举拒绝新能力**：新增 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀归属正确即可通过加载；是否具备宿主处理链路属 ADR-014（注册表驱动装配）。格式上两个段均非空、只含 `[a-z0-9._-]`、`.` 恰好一个；违规（如 `dbquery`、`query`、`mq:consume`、`db.run` 却声明 `Kind: db`）→ 拒绝加载。
 8. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；插件 `configSchema` 属性**不得**与之同名。manifest 校验时冲突 → 拒绝加载（宿主退出码 2，BAD_ARGUMENT 变体）。能力语义时限（如 consume 的等待窗）用宿主保留语义的次选名（如 `wait`）或自定义名，但不能占用 `--timeout`、`--instance`。
@@ -181,10 +181,11 @@ loom plugin build                             # 2. 构建
 loom plugin install                           # 3. 安装 → loom schema 立即可见
 ```
 
-## 8. 与宿主零耦合（N8）强制
+## 8. 与宿主零耦合（N8）+ 插件间完全独立（强制）
 
 - 插件 `go.mod` **只能** require `github.com/loom-cli/loom-sdk`（+ 所需协议驱动），**不得** require 宿主（路径或 module）。
-- CI 对插件模块做 import 审查：包路径不得匹配 `cmd/loom` / `internal/*`（宿主内部）。
+- **插件间零依赖（完全独立）**：每个插件是独立的 Go module（`github.com/loom-cli/loom-plugin-<kind>-<driver>`）与独立二进制，**不得** import 其他插件（module 或包路径）、不得共享状态/全局变量/文件；插件间唯一的交流面是宿主（config/信封/写策略），插件彼此不可见、不可调用、不可感知对方存在。删除/替换任一插件不影响其余插件与宿主。
+- CI 对插件模块做 import 审查：包路径不得匹配 `cmd/loom` / `internal/*`（宿主内部），亦不得匹配 `loom-plugin-*`（其他插件）。
 - SDK 本身不含任何协议驱动；插件自行引入（DRY，N8）。
 
 ## 9. 错误码与日志（对插件作者的要求）

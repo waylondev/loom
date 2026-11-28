@@ -192,11 +192,9 @@ const (
   - [x] Taskfile/Makefile 的 build/test/lint 目标可跑（07；Taskfile.yml + Makefile 提供 build/test/lint/fuzz/golden/release）
   - [x] CI ubuntu：lint+vet+test+build+体积+golden（07 §3；ci.yml 三平台 + lint job（gofmt+govulncheck）+ fuzz-smoke job）
 
-### M2 只读守卫 + 文件型嵌入式 SQL 库（SQLite 本地验证，非 Java H2）
+### M2 只读守卫 + 文件型嵌入式 SQL 库（SQLite 本地验证）
 
 - 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，真实落盘 SQLite；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`、`guard.dialect=generic`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG。
-
-> **与 Java H2 无实现关系（用户澄清，ADR-012 决策 2）**：H2（`jdbc:h2:file:`）是 JVM 数据库；loom 插件全纯 Go（ADR-002），db-file 用现代 SQLite（modernc）填充"嵌入式单文件 SQL"功能位。此前文档"h2 文件模式等价物"表述易误导（暗示与 H2 有实现关联），已删除——db-file 与 H2 仅功能位相似，零实现/依赖关系。
 - 验收：
   - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)（错误信封实测；05 §1）
   - [x] 多语句 `SELECT 1; DELETE ...` 被整批拒绝（splitter 逐条）
@@ -207,7 +205,7 @@ const (
   - [x] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料（ci.yml fuzz-smoke job：`go test -fuzz=FuzzCheckDBSQL -fuzztime=60s`）
   - [x] **config_schemas（ADR-016）**：插件 manifest 声明能力入参 draft-07（echo/db-file/db-redis 全部声明）；`registry.Validate` 校验无幽灵 schema（能力名必须在 capabilities）+ JSON 合法；宿主 `loom schema` 按此合成 draft-07 schema
   - [x] **db-file 实测**：`initdb` + `INSERT`（策略放行）→ `SELECT` → 信封 rows/affected 正确；WriteAllowed=false 时连接只读参数生效（读写路径验证）
-  - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝（H2）；缺失/非字符串同样拒绝（registry.Validate 强制）
+  - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝；缺失/非字符串同样拒绝（registry.Validate 强制）
   - [x] **框架收敛（ADR-011/012）**：db-file 与 echo 走完全相同的标准插件流程；宿主零驱动（不 import go-plugin/gRPC/protobuf）
 
 ### M3 第一方插件（纯 Go）

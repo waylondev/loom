@@ -183,9 +183,9 @@ instances:
 
 - **问题**：M2 守卫验收需要 db 插件，但不可依赖真实 PG/MySQL 才能跑通全链路；需求要求"基于文件验证"——即插件骨架/守卫/写策略/连接级只读链路能在**本机无外部 DB 服务**时完成真实验证。
 - **决策**：
-  1. **`plugins/db-file`**：用 modernc.org/sqlite（**纯 Go、CGO_ENABLED=0**）实现文件型嵌入式 SQL 库插件，单文件持久化 `.db`、嵌入式、SQL 子集、进程内。能力声明 `db.query` / `db.write` / `db.schema`，manifest `guard.sql_param=sql`（H2 fail-closed 必填）。提供 `initdb` 子命令建库（插件进程内执行）。
-  2. **与 Java H2 无实现关系**：H2（`jdbc:h2:file:`）是 JVM 数据库；loom 插件是全纯 Go（ADR-002），且纯 Go 生态中现代 SQLite 驱动（modernc）恰好填充同一功能位（嵌入式单文件 SQL）。**db-file 与 Java H2 的耦合点仅是"功能位相似"，不存在任何实现/依赖/转换关系**；"基于文件验证"由 SQLite 担当，引擎选型属插件内部细节（决策 3）。
-  3. **引擎是插件内部细节**：宿主只按标准插件流程拉取能力，对"SQLite / PG / MySQL / Oracle"零感知；后续任意 db 驱动（PG、MySQL、Oracle、OceanBase 等）按同一模式扩展，宿主零改动——"一切皆插件、宿主零驱动"的实证。
+  1. **`plugins/db-file`**：用 modernc.org/sqlite（**纯 Go、CGO_ENABLED=0**）实现文件型嵌入式 SQL 库插件，单文件持久化 `.db`、嵌入式、SQL 子集、进程内。能力声明 `db.query` / `db.write` / `db.schema`，manifest `guard.sql_param=sql`（fail-closed 必填）。提供 `initdb` 子命令建库（插件进程内执行）。
+  2. **引擎是插件内部细节、选型即现有实现**：SQLite 是纯 Go 生态中最成熟的**嵌入式单文件 SQL 引擎**（零进程外依赖、进程内运行、单文件持久化，满足"基于文件本地验证"）；它是 db-file 插件的**现有实现载体**，与任何外部数据库驱动无实现/依赖/转换关系。"基于文件验证"由 SQLite 担当，引擎选型属插件内部细节（决策 3），后续可在插件内部替换为任何存储引擎而宿主零感知。
+  3. **宿主对引擎零感知**：宿主只按标准插件流程拉取能力，对"SQLite / PG / MySQL / Oracle"零感知；后续任意 db 驱动（PG、MySQL、Oracle、OceanBase 等）按同一模式扩展，宿主零改动——"一切皆插件、宿主零驱动"的实证。
   4. **通配实例注册（ADR-010 细化）**：sdk/plugin 的 `Serve(meta, impls)` 支持注册键 `"*"`（通配）：查表时先精确匹配，未命中再回退通配实现（插件内部按 `instanceID` 自管 per-instance 连接表）。单进程服务任意多实例的插件的标准写法；echo 等固定实例插件不受影响（向后兼容）。
 - **理由**：db 驱动可以各自 Cert 不同、实现不同，但都必须走同一条标准插件流程（manifest → 握手 → Plugin.* RPC → 信封）；文件库验证守卫/写放行/连接级只读，不依赖 Docker 与真实服务。
 - **代价**：SQLite 与 PG/MySQL 的 SQL 方言存在差异，守卫分类器采用 DialectGeneric（05 §1.2 已定义），测试用例避免方言专属语法。
