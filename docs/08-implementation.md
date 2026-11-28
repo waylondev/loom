@@ -201,6 +201,7 @@ const (
   - [x] `SELECT ... FOR UPDATE`（含 NO KEY UPDATE/KEY SHARE）/ `WITH ... DELETE` / `EXPLAIN ANALYZE UPDATE` / `DO $$` / `SELECT INTO` / `/*! DELETE */` / `ANALYZE` 均拒绝（回归语料层已由 guard 单测跑齐：`internal/guard/guard_test.go` TestDBReadReject/TestDBWriteReject 覆盖上述全部反例）
   - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（守卫单测已先行：`internal/guard` TestRedisDialect 覆盖 `guard.dialect=redis` 分派 + 白名单/拒绝/未知命令；M3 redis 插件接入后整链验证）
   - [ ] **方言分派（ADR-013）**：`guard.Check` 按 `manifest guard.dialect` 分派——`redis` 走 Redis 命令白名单分类器；`generic`（缺省）走 SQL 分类器；非法 dialect → manifest 校验拒绝（PLUGIN_UNAVAILABLE）；db-file 沿用不声明即 `generic` 行为不变
+  - [ ] **能力名机制化校验（ADR-013）**：`registry.Validate` 不按已知能力名枚举拒绝新能力——只校验 `<kind>.<name>` 格式（两段非空、仅 `[a-z0-9._-]`、`.` 恰好一个）+ 前缀等于 manifest `Kind`（`db` 插件不得声明 `mq.consume`）；新能力（如 `nosql.query`）加载通过，宿主装配走 ADR-014
   - [ ] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料
   - [x] **db-file 实测**：`initdb` + `INSERT`（策略放行）→ `SELECT` → 信封 rows/affected 正确；WriteAllowed=false 时连接只读参数生效（读写路径验证）
   - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝（H2）；缺失/非字符串同样拒绝（registry.Validate 强制）

@@ -144,14 +144,14 @@ func TestDBWritePass(t *testing.T) {
 
 func TestDBWriteReject(t *testing.T) {
 	writeReject(t,
-		`SELECT * FROM users`,                       // 读混入写
-		`SELECT 1; INSERT INTO users VALUES(1)`,     // 混合批次
-		`CREATE TABLE t (id INT)`,                   // DDL
-		`DROP TABLE users`,                          // DDL
-		`WITH a AS (SELECT 1) SELECT * FROM a`,      // 纯读 CTE 在写路径
-		`SELECT * FROM users FOR UPDATE`,            // 锁
-		`EXPLAIN ANALYZE SELECT 1`,                  // 真实执行
-		`;;;`,                                       // 空
+		`SELECT * FROM users`,                   // 读混入写
+		`SELECT 1; INSERT INTO users VALUES(1)`, // 混合批次
+		`CREATE TABLE t (id INT)`,               // DDL
+		`DROP TABLE users`,                      // DDL
+		`WITH a AS (SELECT 1) SELECT * FROM a`,  // 纯读 CTE 在写路径
+		`SELECT * FROM users FOR UPDATE`,        // 锁
+		`EXPLAIN ANALYZE SELECT 1`,              // 真实执行
+		`;;;`,                                   // 空
 	)
 }
 
@@ -294,5 +294,80 @@ func TestDialectNotRedis(t *testing.T) {
 	if _, err := Check(context.Background(), "db.query",
 		map[string]any{"sql": "GET k"}, "sql", Dialect("")); err == nil {
 		t.Error("empty dialect should default to generic and reject non-SQL")
+	}
+}
+
+// ---- ADR-013：postgres/mysql/oracle 方言放行/拒绝用例 ----
+//
+// MVP（05 §1.2）：postgres/mysql/oracle 分类器先与 generic 一致（细分走后续 ADR），
+// 但**分派链路**必须成立——dialect != redis 一律走 SQL 分类器，且：
+//   - 标准读写放行（SELECT/INSERT…）行为与 generic 一致；
+//   - 方言专属语法的危险面仍被 fail-closed 拦截（SELECT INTO、FOR UPDATE、EXPLAIN ANALYZE、
+//     DDL、未知动词）。
+func TestDialectSQLFamily(t *testing.T) {
+	for _, d := range []Dialect{DialectGeneric, DialectPostgres, DialectMySQL, DialectOracle} {
+		// 读放行
+		for _, sql := range []string{
+			"SELECT * FROM users WHERE id=1",
+			"SELECT name FROM t ORDER BY id LIMIT 10",
+			"VALUES (1, 2)",
+			"WITH x AS (SELECT 1) SELECT * FROM x",
+		} {
+			if _, err := Check(context.Background(), "db.query",
+				map[string]any{"sql": sql}, "sql", d); err != nil {
+				t.Errorf("%s db.query should pass %q: %v", d, sql, err)
+			}
+		}
+		// 写放行（db.write）
+		for _, sql := range []string{
+			"INSERT INTO t (a) VALUES (1)",
+			"UPDATE t SET a=1 WHERE id=1",
+			"DELETE FROM t WHERE id=1",
+			"MERGE INTO t USING s ON (t.id=s.id) WHEN MATCHED THEN UPDATE SET t.a=s.a",
+		} {
+			if _, err := Check(context.Background(), "db.write",
+				map[string]any{"sql": sql}, "sql", d); err != nil {
+				t.Errorf("%s db.write should pass classify %q: %v", d, sql, err)
+			}
+		}
+		// 危险面 fail-closed（所有 SQL 方言一致拒绝）
+		for _, sql := range []string{
+			"SELECT * INTO new_t FROM old_t", // SELECT INTO
+			"SELECT * FROM t FOR UPDATE",     // FOR 锁
+			"SELECT * FROM t FOR SHARE",
+			"EXPLAIN ANALYZE SELECT * FROM t", // 真实执行
+			"CREATE TABLE t (id int)",         // DDL（写接口外）
+			"DROP TABLE t",
+			"TRUNCATE t",
+			"DO $$ BEGIN NULL; END $$", // 过程块
+			"GET k",                    // 未知动词（命令误作 SQL）
+		} {
+			if _, err := Check(context.Background(), "db.query",
+				map[string]any{"sql": sql}, "sql", d); err == nil {
+				t.Errorf("%s db.query should reject %q", d, sql)
+			}
+		}
+	}
+}
+
+// TestDialectSQLFamilyRedisIsolation redis 方言不进 SQL 路径（命令不误当 SQL 动词）。
+func TestDialectSQLFamilyRedisIsolation(t *testing.T) {
+	// generic/postgres/mysql/oracle：命令文本是 SQL 上下文 → 未知动词拒绝
+	for _, d := range []Dialect{DialectGeneric, DialectPostgres, DialectMySQL, DialectOracle} {
+		for _, cmd := range []string{"GET k", "SET k v", "DEL k"} {
+			if _, err := Check(context.Background(), "db.query",
+				map[string]any{"sql": cmd}, "sql", d); err == nil {
+				t.Errorf("%s db.query should reject non-SQL %q", d, cmd)
+			}
+		}
+	}
+	// redis：同样文本走命令分类器 → GET 放行（读）、SET 拒绝（写命令在 db.query）
+	if _, err := Check(context.Background(), "db.query",
+		map[string]any{"sql": "GET k"}, "sql", DialectRedis); err != nil {
+		t.Errorf("redis db.query should pass GET %v", err)
+	}
+	if _, err := Check(context.Background(), "db.query",
+		map[string]any{"sql": "SET k v"}, "sql", DialectRedis); err == nil {
+		t.Error("redis db.query should reject SET")
 	}
 }

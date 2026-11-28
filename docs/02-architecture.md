@@ -197,6 +197,7 @@ instances:
   2. **缺省 `generic` fail-closed**：未声明即按 `generic` 处理（与现行为一致，向后兼容）；`redis` 是**命令文法**（非 SQL），`guard.sql_param` 指向的入参按 Redis 命令按行分类（05 §1.3）。
   3. **守卫分派在宿主**：`guard.Check(ctx, svc, params, sqlParam, dialect)`；`db.query`/`db.write` 在 `dialect=redis` 时走 Redis 白名单/拒绝表（已实现 `classifyRedis`，M3 前接线），其余方言走 SQL 分类器（按方言选择分类精度，MVP 先 `generic` 与 `redis`，PG/MySQL/Oracle 细化为后续 ADR）。
   4. **能力面保持三 kind 不变**：`db`/`mq`/`file` 是宿主命令面（CLI 子树），`guard.dialect` 是插件自述，不新增宿主命令。
+  5. **能力名机制化校验（而非枚举白名单）**：`registry.Validate` 对 `capabilities` 不再使用"已知能力名枚举"拒绝新能力——新 kind/新能力（`nosql.query`、`cache.get`…）只需满足**格式 + 归属**即通过：每个能力名必须是 `<kind>.<name>`（两个非空段，仅 `[a-z0-9._-]`，`.` 恰好一个），且**前缀必须等于 manifest 声明 `Kind`**（`db` 插件不得声明 `mq.consume`，防跨 kind 伪装）。是否"该能力名有宿主处理链路"属于 ADR-014（注册表驱动装配），本 ADR 不承载。
 - **理由**：守卫语法必须由插件自述而非宿主猜测，与 ADR-012 "引擎是插件内部细节"对称——宿主对 SQL 方言零感知，真正实现"一切皆插件"。dialect 是枚举而非自由字符串，防止 typo 静默回退到 generic（fail-closed）。
 - **代价**：manifest 新增必填/可选字段；sdk 与插件样例需同步声明；未来出现新文法（如 MongoDB 查询 DSL、Cassandra CQL）需扩展枚举 + 分类器（走新 ADR，不动宿主架构）。
 
