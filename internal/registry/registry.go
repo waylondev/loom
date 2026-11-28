@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/loom-cli/loom/internal/guard"
 )
 
 // Manifest 是插件自述（04 §3 权威）。
@@ -35,6 +37,10 @@ type Guard struct {
 	// SQLParam 声明哪个 config 参数持有 SQL 文本（05 §1.1 fail-closed）。
 	// 举例：db 类 query/write 能力 MUST 声明；缺失 → 拒绝加载。
 	SQLParam string `json:"sql_param"`
+
+	// Dialect 声明 db 能力的文法方言（ADR-013）：generic/postgres/mysql/oracle/redis。
+	// 宿主 guard.Check 按它分派分类器（redis = 命令文法）。缺省 generic（fail-closed）。
+	Dialect string `json:"dialect,omitempty"`
 }
 
 // Capability 名常量（04 §4/§5 权威）。
@@ -145,6 +151,19 @@ func (m *Manifest) Validate() error {
 	}
 	if declaresSQL && m.Guard.SQLParam == "" {
 		return fmt.Errorf("manifest declares db capability but guard.sql_param is empty (fail-closed, 05 §1.1)")
+	}
+	// ADR-013：db 能力声明的 guard.dialect 必须是合法枚举（generic/postgres/mysql/oracle/redis）。
+	// 校验范围是**插件级**（任一 db 能力即可）：dialect 是插件自述文法，db.schema-only 插件
+	// 声明非法值同样拒绝（防 typo 静默回退 generic）。缺省 "" 合法 = generic（向后兼容）。
+	declaresDB := false
+	for _, c := range m.Capabilities {
+		if c == CapDBQuery || c == CapDBWrite || c == CapDBSchema {
+			declaresDB = true
+			break
+		}
+	}
+	if declaresDB && m.Guard.Dialect != "" && !guard.ValidDialect(m.Guard.Dialect) {
+		return fmt.Errorf("manifest declares db capability with invalid guard.dialect %q (ADR-013: generic/postgres/mysql/oracle/redis)", m.Guard.Dialect)
 	}
 	return nil
 }

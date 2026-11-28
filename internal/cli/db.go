@@ -57,21 +57,22 @@ func loadConfigFor(env env, instance string) (*config.File, *config.Instance, er
 
 // dbPrepare 加载配置/定位插件/读 manifest/守卫检查/策略放行，返回共享执行上下文。
 type dbExec struct {
-	start    time.Time
-	cmd      *cobra.Command
-	env      env
-	instance string
+	start      time.Time
+	cmd        *cobra.Command
+	env        env
+	instance   string
 	capability string
-	wantWrite bool
-	cfg      *config.File
-	inst     *config.Instance
-	bin      string
-	driver   string
-	sqlParam string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	pol      *policy.Policy
-	gres     *guard.Result
+	wantWrite  bool
+	cfg        *config.File
+	inst       *config.Instance
+	bin        string
+	driver     string
+	sqlParam   string
+	dialect    guard.Dialect // ADR-013：manifest guard.dialect（缺省 generic）
+	ctx        context.Context
+	cancel     context.CancelFunc
+	pol        *policy.Policy
+	gres       *guard.Result
 }
 
 // newDBExec 执行公共准备（不启动插件）。
@@ -121,6 +122,8 @@ func newDBExec(cmd *cobra.Command, instance, capability string, wantWrite bool) 
 			envelope.ExitPluginUnavailable, time.Since(e.start).Milliseconds())
 	}
 	e.sqlParam = m.Guard.SQLParam // H2：db 能力已由 registry.Validate fail-closed 保证非空
+	// ADR-013：db 能力文法方言（manifest guard.dialect；缺省 generic，registry.Validate 已保证合法）
+	e.dialect = guard.Dialect(m.Guard.Dialect)
 
 	e.ctx, e.cancel = runtime.ContextWithTimeout(context.Background(), mustTimeout(cmd))
 	return e, nil
@@ -129,7 +132,7 @@ func newDBExec(cmd *cobra.Command, instance, capability string, wantWrite bool) 
 // grandWait 守卫检查 + 写策略放行（R3）。
 func (e *dbExec) guardAndPolicy(sqlText string) (*envelope.Envelope, *guard.Result) {
 	params := map[string]any{"sql": sqlText}
-	gres, gerr := guard.Check(e.ctx, e.capability, params, e.sqlParam)
+	gres, gerr := guard.Check(e.ctx, e.capability, params, e.sqlParam, e.dialect)
 	if gerr != nil {
 		code := typesCode(gerr)
 		return envelope.Fail(e.capability, code, gerr.Error(),

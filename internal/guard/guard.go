@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/loom-cli/loom-sdk/types"
 )
@@ -20,27 +21,30 @@ type Result struct {
 	RejectReason string
 }
 
-// Check 是宿主守卫入口（08 §2 Guard.Check(ctx, svc, params, sqlParam)）。
+// Check 是宿主守卫入口（08 §2 Guard.Check(ctx, svc, params, sqlParam, dialect)）。
 //
 // 参数：
 //   - svc: 能力名（db.query / db.write / mq.publish / mq.consume / file.open / file.write …）
 //   - params: 命令参数映射（含 sql/text/topic/path/max_rows/max_bytes/max_messages 等）
 //   - sqlParam: manifest 声明的 guard.sqlParam（H2：SQL 文本所在参数名）
+//   - dialect: manifest 声明的 guard.dialect（ADR-013）：generic/postgres/mysql/oracle/redis；
+//     缺省 generic（fail-closed）；redis 表示入参是 Redis 命令而非 SQL，走 §1.3 白名单分类器
 //
 // 行为（fail-closed）：
 //   - db 写/查询能力：sqlParam 必须声明且在 params 中为非空字符串，否则拒绝（H2）；
 //   - SQL 逐句分类：仅放行读（db.query）或显式写（db.write 且策略已放行）；
+//   - Redis 命令分类：仅放行白名单读（db.query）或白名单写（db.write 且策略已放行）；
 //   - 资源限额：宿主 clamp 并返回 BAD_ARGUMENT（05 §3.6、03 §5.3）。
-func Check(ctx context.Context, svc string, params map[string]any, sqlParam string) (*Result, error) {
+func Check(ctx context.Context, svc string, params map[string]any, sqlParam string, dialect Dialect) (*Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	switch svc {
 	case "db.query":
-		return checkDBSQL(params, sqlParam, false)
+		return checkDBSQL(params, sqlParam, false, dialect)
 	case "db.write":
-		return checkDBSQL(params, sqlParam, true)
+		return checkDBSQL(params, sqlParam, true, dialect)
 	case "mq.publish":
 		return checkMQPublish(params)
 	case "mq.consume":
@@ -70,10 +74,12 @@ func okResult(c Class, op string) *Result {
 // ---- db ----
 
 // checkDBSQL 校验 db.query / db.write。
+// checkDBSQL 校验 db.query / db.write。
 // wantWrite=true 表示 db.write 能力：语句必须全为显式写类别（INSERT/UPDATE/DELETE/MERGE）。
 // wantWrite=false 表示 db.query：语句必须全为读类别（SELECT 家族）。
 // 任一语句为 Reject → 整体拒绝（fail-closed）。
-func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool) (*Result, error) {
+// dialect（ADR-013）：redis 时按 Redis 命令文法逐行分类（checkRedisCommands），其余按 SQL。
+func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool, d Dialect) (*Result, error) {
 	// H2：sqlParam 必须声明且参数存在且为非空字符串
 	if sqlParam == "" {
 		return nil, types.E(types.ErrPolicyInvalid,
@@ -84,20 +90,28 @@ func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool) (*Result
 		return nil, types.E(types.ErrPolicyInvalid,
 			"guard: sql param "+sqlParam+" missing from params (H2 fail-closed)")
 	}
-	sqlText, ok := raw.(string)
-	if !ok || sqlText == "" {
+	text, ok := raw.(string)
+	if !ok || text == "" {
 		return nil, types.E(types.ErrPolicyInvalid,
 			"guard: sql param "+sqlParam+" must be a non-empty string (H2 fail-closed)")
 	}
 
-	stmts := SplitSQL(sqlText)
+	// ADR-013：redis 方言 = 命令文法（按行分类，05 §1.3）；其余按 SQL splitter + 方言分类器
+	if d == DialectRedis {
+		return checkRedisCommands(text, wantWrite)
+	}
+	if d == "" {
+		d = DialectGeneric // 缺省 generic（fail-closed，与 ADR-013 一致）
+	}
+
+	stmts := SplitSQL(text)
 	if len(stmts) == 0 {
 		return nil, types.E(types.ErrPolicyInvalid, "guard: empty SQL (H2 fail-closed)")
 	}
 
 	res := &Result{Class: ClassRead, Ops: []string{}}
 	for _, stmt := range stmts {
-		cls, verb := classifySQL(stmt, DialectGeneric)
+		cls, verb := classifySQL(stmt, d)
 		if cls == ClassReject {
 			return nil, types.E(types.ErrReadOnlyViolation,
 				fmt.Sprintf("guard: SQL rejected: %s (statement: %.60s)", verb, stmt))
@@ -120,6 +134,44 @@ func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool) (*Result
 			res.Class = ClassWrite
 			break
 		}
+	}
+	if wantWrite {
+		res.Class = ClassWrite
+	}
+	return res, nil
+}
+
+// checkRedisCommands 按 Redis 命令文法分类入参（ADR-013：manifest guard.dialect=redis）。
+// Redis 命令以换行分隔（redis-cli/脚本批模式），逐行取首 token 匹配 白名单/拒绝表（05 §1.3）。
+func checkRedisCommands(text string, wantWrite bool) (*Result, error) {
+	lines := strings.Split(text, "\n")
+	res := &Result{Class: ClassRead, Ops: []string{}}
+	nonEmpty := 0
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		nonEmpty++
+		cls, verb := classifyRedis(ln)
+		if cls == ClassReject {
+			return nil, types.E(types.ErrReadOnlyViolation,
+				fmt.Sprintf("guard: redis command rejected: %s (command: %.60s)", verb, ln))
+		}
+		if wantWrite && cls != ClassWrite {
+			return nil, types.E(types.ErrReadOnlyViolation,
+				fmt.Sprintf("guard: db.write only allows write commands, got %s: %.60s",
+					cls.String(), ln))
+		}
+		if !wantWrite && cls != ClassRead {
+			return nil, types.E(types.ErrReadOnlyViolation,
+				fmt.Sprintf("guard: db.query only allows read commands, got %s: %.60s",
+					cls.String(), ln))
+		}
+		res.Ops = append(res.Ops, verb)
+	}
+	if nonEmpty == 0 {
+		return nil, types.E(types.ErrPolicyInvalid, "guard: empty redis command (H2 fail-closed)")
 	}
 	if wantWrite {
 		res.Class = ClassWrite

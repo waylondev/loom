@@ -14,7 +14,7 @@ import (
 func readPass(t *testing.T, sqls ...string) {
 	t.Helper()
 	for _, sql := range sqls {
-		res, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql")
+		res, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql", DialectGeneric)
 		if err != nil {
 			t.Errorf("db.query should pass %q: %v", sql, err)
 			continue
@@ -29,7 +29,7 @@ func readPass(t *testing.T, sqls ...string) {
 func readReject(t *testing.T, sqls ...string) {
 	t.Helper()
 	for _, sql := range sqls {
-		if _, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql"); err == nil {
+		if _, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql", DialectGeneric); err == nil {
 			t.Errorf("db.query should reject %q", sql)
 		} else if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrReadOnlyViolation {
 			t.Errorf("db.query %q: want READONLY_VIOLATION, got %v", sql, err)
@@ -41,7 +41,7 @@ func readReject(t *testing.T, sqls ...string) {
 func writePass(t *testing.T, sqls ...string) {
 	t.Helper()
 	for _, sql := range sqls {
-		res, err := Check(context.Background(), "db.write", map[string]any{"sql": sql}, "sql")
+		res, err := Check(context.Background(), "db.write", map[string]any{"sql": sql}, "sql", DialectGeneric)
 		if err != nil {
 			t.Errorf("db.write should pass classify %q: %v", sql, err)
 			continue
@@ -56,7 +56,7 @@ func writePass(t *testing.T, sqls ...string) {
 func writeReject(t *testing.T, sqls ...string) {
 	t.Helper()
 	for _, sql := range sqls {
-		if _, err := Check(context.Background(), "db.write", map[string]any{"sql": sql}, "sql"); err == nil {
+		if _, err := Check(context.Background(), "db.write", map[string]any{"sql": sql}, "sql", DialectGeneric); err == nil {
 			t.Errorf("db.write should reject %q", sql)
 		}
 	}
@@ -122,12 +122,12 @@ func TestDBReadReject(t *testing.T) {
 // TestDBRejectCode 拒绝错误码必须是 READONLY_VIOLATION（非 POLICY_INVALID）
 func TestDBRejectCode(t *testing.T) {
 	// 只有 H2 结构性问题才是 POLICY_INVALID；语句分类拒绝是 READONLY_VIOLATION
-	_, err := Check(context.Background(), "db.query", map[string]any{"sql": "DELETE FROM t"}, "sql")
+	_, err := Check(context.Background(), "db.query", map[string]any{"sql": "DELETE FROM t"}, "sql", DialectGeneric)
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrReadOnlyViolation {
 		t.Fatalf("statement reject must be READONLY_VIOLATION, got %v", err)
 	}
 	// H2：sqlParam 缺失 → POLICY_INVALID
-	_, err = Check(context.Background(), "db.query", map[string]any{"sql": "SELECT 1"}, "")
+	_, err = Check(context.Background(), "db.query", map[string]any{"sql": "SELECT 1"}, "", DialectGeneric)
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrPolicyInvalid {
 		t.Fatalf("missing sqlParam must be POLICY_INVALID, got %v", err)
 	}
@@ -163,7 +163,7 @@ func TestOmittedQuotedReject(t *testing.T) {
 
 // TestEmptySQL SQL 为空 → POLICY_INVALID（H2 fail-closed）
 func TestEmptySQL(t *testing.T) {
-	_, err := Check(context.Background(), "db.write", map[string]any{"sql": ""}, "sql")
+	_, err := Check(context.Background(), "db.write", map[string]any{"sql": ""}, "sql", DialectGeneric)
 	if err == nil {
 		t.Fatal("empty sql must fail")
 	}
@@ -181,5 +181,118 @@ func TestSplitter(t *testing.T) {
 	stmts = SplitSQL(`DELETE FROM t`)
 	if len(stmts) != 1 {
 		t.Fatalf("expected 1 statement, got %d", len(stmts))
+	}
+}
+
+// ---- ADR-013：guard.dialect=redis 分派（05 §1.3 白名单接线） ----
+
+// redisCheck 按 Redis 方言执 db.query / db.write 断言。
+func redisCheck(t *testing.T, wantWrite bool, cmd string) (*Result, error) {
+	t.Helper()
+	svc := "db.query"
+	if wantWrite {
+		svc = "db.write"
+	}
+	return Check(context.Background(), svc, map[string]any{"sql": cmd}, "sql", DialectRedis)
+}
+
+func TestRedisDialectRead(t *testing.T) {
+	// dialiect=redis 时 SELECT 不再被当 SQL 分类（未知动词），而是走 Redis 命令白名单
+	for _, cmd := range []string{
+		"GET k", "MGET a b", "KEYS *", "HGETALL h", "LRANGE l 0 -1",
+		"ZRANGE z 0 -1", "XREAD COUNT 5 STREAMS s 0", "PING", "TYPE k", "EXISTS k",
+	} {
+		res, err := redisCheck(t, false, cmd)
+		if err != nil {
+			t.Errorf("db.query(redis) should pass %q: %v", cmd, err)
+			continue
+		}
+		if res.Class != ClassRead {
+			t.Errorf("db.query(redis) %q: expected read, got %s", cmd, res.Class)
+		}
+	}
+}
+
+func TestRedisDialectReadReject(t *testing.T) {
+	// 写命令在 db.query 下拒绝（READONLY_VIOLATION）
+	for _, cmd := range []string{
+		"SET k v", "INCR c", "DEL k", "LPUSH l a", "HSET h f v", "SORT k STORE out",
+	} {
+		if _, err := redisCheck(t, false, cmd); err == nil {
+			t.Errorf("db.query(redis) should reject write command %q", cmd)
+			continue
+		}
+	}
+	// 拒绝表：执行/管理命令在任何上下文拒绝（05 §1.3）
+	for _, cmd := range []string{
+		"EVAL 'return 1' 0", "EVALSHA abc 0", "FCALL f 0", "FLUSHALL",
+		"CONFIG GET *", "SHUTDOWN NOSAVE", "DEBUG SLEEP 1", "ACL WHOAMI",
+	} {
+		if _, err := redisCheck(t, false, cmd); err == nil {
+			t.Errorf("db.query(redis) should reject denied command %q", cmd)
+		}
+	}
+	// 未知命令 fail-closed
+	if _, err := redisCheck(t, false, "FOOBAR k"); err == nil {
+		t.Error("db.query(redis) should reject unknown command")
+	}
+	// 空命令 → POLICY_INVALID（H2 fail-closed）
+	_, err := redisCheck(t, false, "   \n ")
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrPolicyInvalid {
+		t.Fatalf("empty redis command must be POLICY_INVALID, got %v", err)
+	}
+}
+
+func TestRedisDialectWrite(t *testing.T) {
+	// db.write(redis) 只放行写命令
+	for _, cmd := range []string{
+		"SET k v", "INCR c", "DEL k", "MSET a 1 b 2", "EXPIRE k 100", "RENAME a b",
+	} {
+		res, err := redisCheck(t, true, cmd)
+		if err != nil {
+			t.Errorf("db.write(redis) should pass %q: %v", cmd, err)
+			continue
+		}
+		if res.Class != ClassWrite {
+			t.Errorf("db.write(redis) %q: expected write, got %s", cmd, res.Class)
+		}
+	}
+	// 读命令混入写 → 拒绝
+	for _, cmd := range []string{
+		"GET k", "KEYS *", "PING", "TYPE k",
+	} {
+		if _, err := redisCheck(t, true, cmd); err == nil {
+			t.Errorf("db.write(redis) should reject read command %q", cmd)
+		}
+	}
+}
+
+func TestRedisDialectMultiLine(t *testing.T) {
+	// 批模式：多命令按行分类；任一拒绝 → 整体拒绝（H3 多语句防绕过）
+	if _, err := redisCheck(t, false, "GET a\nGET b"); err != nil {
+		t.Errorf("multi read lines should pass: %v", err)
+	}
+	if _, err := redisCheck(t, false, "GET a\nSET b 1"); err == nil {
+		t.Error("multi lines with write should reject in db.query")
+	}
+	// 首行非读（写命令）在 db.query 下拒绝
+	if _, err := redisCheck(t, false, "SET a 1\nGET a"); err == nil {
+		t.Error("leading write line should reject in db.query")
+	}
+}
+
+// TestDialectNotRedis 非 redis 方言（generic 缺省）不把命令当 Redis 处理 —— fail-closed 仍成立。
+func TestDialectNotRedis(t *testing.T) {
+	// generic 下 GET 是未知 SQL 动词 → 拒绝（FOOBAR 同路径）
+	for _, sql := range []string{"GET k", "SET k v", "DEL k"} {
+		if _, err := Check(context.Background(), "db.query",
+			map[string]any{"sql": sql}, "sql", DialectGeneric); err == nil {
+			t.Errorf("generic db.query should reject non-SQL %q", sql)
+		}
+	}
+	// 缺省 dialect（""）在 checkDBSQL 内被归一为 generic
+	if _, err := Check(context.Background(), "db.query",
+		map[string]any{"sql": "GET k"}, "sql", Dialect("")); err == nil {
+		t.Error("empty dialect should default to generic and reject non-SQL")
 	}
 }

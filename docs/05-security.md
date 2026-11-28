@@ -29,18 +29,19 @@
 宿主对**每一个**到达插件的命令先执行 Guard.Check。SQL 文本的取位以 manifest `guard.sqlParam` 声明为准（04 §3.5）：宿主从参数中取该键的字符串值作为待分类语句；**含 SQL 的能力未声明 `sqlParam`，或声明了但参数缺失/非字符串 ⇒ fail-closed 拒绝**（H2 防参数改名走私；第三方插件必须声明才能被守卫正确分类）。
 
 ```
-Guard.Check(service, instance, params)
+Guard.Check(service, instance, params, dialect)
   ├─ 能力级：service 是写能力（manifest readOnly:false）
   │     → 策略匹配（§2）失败 → READONLY_VIOLATION(3)  【不进传输层】
   │     → 策略匹配成功 → 进入语句级（见下，operations 强制）
-  ├─ SQL 语句级（db.query / db.write，语句取 guard.sqlParam；db.schema 无 SQL 参数）：
-  │     → splitter 按语句切分（支持多语句）→ 逐条 classifier（§1.2）
-  │     ├─ db.query：任一语句非只读 → READONLY_VIOLATION(3)
-  │     └─ db.write：classifier 输出每条语句类型 → 与策略 allow 条目的 operations 比对
-  │           · 语句类型 ∈ operations → 放行；∉ operations → READONLY_VIOLATION(3)
-  │           · 边界类/过程类语句（INSERT 之外的 DDL/COPY/FOR UPDATE/过程块）无论策略如何一律拒绝（§1.2 写上下文）
-  ├─ Redis（db-redis）：
-  │     → 白名单（§1.3）之外 → READONLY_VIOLATION(3)
+  ├─ db.query / db.write（语句取 guard.sqlParam，按 manifest guard.dialect 分派分类器，ADR-013）：
+  │     ├─ dialect ∈ {generic, postgres, mysql, oracle}：SQL 语句级（db.schema 无 SQL 参数）：
+  │     │     → splitter 按语句切分（支持多语句）→ 逐条 classifier（§1.2）
+  │     │     ├─ db.query：任一语句非只读 → READONLY_VIOLATION(3)
+  │     │     └─ db.write：classifier 输出每条语句类型 → 与策略 allow 条目的 operations 比对
+  │     │           · 语句类型 ∈ operations → 放行；∉ operations → READONLY_VIOLATION(3)
+  │     │           · 边界类/过程类语句（INSERT 之外的 DDL/COPY/FOR UPDATE/过程块）无论策略如何一律拒绝（§1.2 写上下文）
+  │     └─ dialect = redis（db-redis）：
+  │           → 入参按 **Redis 命令**逐行分类（§1.3）；白名单/拒绝表之外 → READONLY_VIOLATION(3)
   ├─ MQ：consume 只读（默认放行）；publish 走能力级策略（topics 匹配见 §2.4）
   └─ File：list/open 目标根内校验（§1.7）；write/delete 走能力级策略（paths 匹配见 §2.4）
 ```
@@ -48,6 +49,8 @@ Guard.Check(service, instance, params)
 **命令级二分（与 ADR-005、03 §3.2 一致）**：能力在 manifest 声明且接口已实现、但策略未放行 → `READONLY_VIOLATION`(3)（本流程，命令不进传输层）；能力未声明/写接口未实现/kind 不存在 → `SERVICE_NOT_AVAILABLE`(4)（宿主根本不装配该服务）。
 
 ### 1.2 SQL 分类器规则（PG/MySQL/Oracle）
+
+> 分类器按 manifest `guard.dialect` 选择（ADR-013）：`generic` 为默认（SQL-92 公共面），`postgres`/`mysql`/`oracle` 允许按方言细化（MVP 先与 generic 一致，细化走后续 ADR）；`redis` 走 §1.3 命令白名单。
 
 | 类别 | 判定 | 示例 |
 |---|---|---|
@@ -65,7 +68,7 @@ Guard.Check(service, instance, params)
 
 ### 1.3 Redis 白名单（db-redis 只读判定）
 
-> 作用对象：`db.query` 能力的入参为**一条 Redis 命令**（如 `GET k`、`EVAL ...`），非 SQL；守卫取命令首 token 后小写化匹配白名单。`db.schema` 能力（键列表/类型统计）由插件按只读指令实现，无需命令入参。
+> 作用对象：`db.query` 能力的入参为**一条 Redis 命令**（如 `GET k`、`EVAL ...`），非 SQL；守卫生效链路：manifest `guard.dialect=redis`（ADR-013）→ `guard.Check` 对 `sqlParam` 指向的参数按行切分并对每行 `classifyRedis`（§1.2 的 SQL splitter 不适用于命令文法）。`db.schema` 能力（键列表/类型统计）由插件按只读指令实现，无需命令入参。
 
 白名单命令（仅这些放行，其余拒绝）：`GET MGET EXISTS TYPE TTL PTTL SCAN HGETALL HKEYS HVALS HMGET HGET HLEN STRLEN LLEN SMEMBERS SCARD LRANGE ZRANGE ZRANGEBYSCORE ZSCORE ZCARD KEYS(限量) DBSIZE INFO CLIENT LIST` 等。
 
