@@ -45,10 +45,38 @@ func ValidDialect(s string) bool {
 	return false
 }
 
-// writeVerbs 是 SQL 写操作词表（H9：仅这些属于"已声明写"；其余全部拒绝）。
+// writeVerbs 是 SQL 写操作词表（ADR-023：DML + 可策略放行的 DDL 安全子集首动词）。
 // 注意：这是 guard 侧单一来源之一；策略侧写词表经 WriteOps 同源（ADR-015）。
 var writeVerbs = map[string]bool{
+	// DML（始终属于写上下文）
 	"INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true,
+	// DDL 安全子集首动词（ADR-023）：具体作用对象在 classifyDDL 中二次校验，
+	// 过程/权限/扩展类一律永久拒绝（见 ddlForbiddenObjects）
+	"CREATE": true, "DROP": true, "ALTER": true, "TRUNCATE": true, "RENAME": true,
+}
+
+// ddlSafeObjects 是 DDL 允许作用的对象类型（ADR-023）。
+// 只覆盖「只改结构、不引入可执行体」的元数据对象；白名单语义（fail-closed）：
+// 首个对象类型词不在本表 → 拒绝（FUNCTION/PROCEDURE/TRIGGER/SCHEMA/DATABASE/USER 等自然被拒）。
+var ddlSafeObjects = map[string]bool{
+	"TABLE": true, "INDEX": true, "VIEW": true, "SEQUENCE": true,
+}
+
+// ddlModifiers 是 DDL 首动词与对象类型之间可出现的修饰词（跳过后再取对象类型）。
+var ddlModifiers = map[string]bool{
+	"OR": true, "REPLACE": true, "UNIQUE": true, "TEMP": true, "TEMPORARY": true,
+	"IF": true, "NOT": true, "EXISTS": true, "MATERIALIZED": true, "RECURSIVE": true,
+	"FULLTEXT": true, "SPATIAL": true, "CONCURRENTLY": true, "ONLINE": true,
+	"CLUSTERED": true, "NONCLUSTERED": true, "COLUMN": true, "CONSTRAINT": true,
+	"UNLOGGED": true, "GLOBAL": true, "LOCAL": true, "VIRTUAL": true,
+}
+
+// ddlDangerousPhrases 是即便对象类型安全也**永久拒绝**的 DDL 子句（ADR-023）：
+// 它们能在结构变更中改变权限或安全策略（属 DCL 语义）。
+// 用短语而非单词匹配，避免 CREATE TABLE t (owner TEXT) 这类列名误伤。
+var ddlDangerousPhrases = []string{
+	"OWNER TO", "ROW LEVEL SECURITY", "SECURITY DEFINER", "SECURITY INVOKER",
+	"FORCE ROW LEVEL SECURITY", "SET SCHEMA",
 }
 
 // 读动词族（SELECT 及无副作用的派生；H9）。
@@ -57,11 +85,14 @@ var readVerbs = map[string]bool{
 	"VALUES": true, "TABLE": true,
 }
 
-// 边界动词：永远拒绝（DDL/DCL/事务/过程/复制/服务端执行/会话管理，05 §1.1/H9）。
+// 边界动词：永远拒绝（事务/过程/复制/服务端执行/会话管理，05 §1.1）。
+// DDL 首动词（CREATE/ALTER/DROP/TRUNCATE/RENAME）不在此表——它们经 writeVerbs +
+// classifyDDL 的对象白名单二次校验（ADR-023），仅安全子集可被策略放行。
 var boundaryVerbs = map[string]bool{
-	// DDL
-	"CREATE": true, "ALTER": true, "DROP": true, "TRUNCATE": true,
-	"RENAME": true, "COMMENT": true, "GRANT": true, "REVOKE": true,
+	// 元数据注释（可藏语义；保守拒绝）
+	"COMMENT": true,
+	// DCL（权限变更一律拒绝，ADR-023）
+	"GRANT": true, "REVOKE": true,
 	// 事务/会话控制
 	"BEGIN": true, "COMMIT": true, "ROLLBACK": true, "SAVEPOINT": true,
 	"RELEASE": true, "SET": true, "RESET": true, "USE": true,
@@ -74,6 +105,63 @@ var boundaryVerbs = map[string]bool{
 	"LOAD": true, "DISCARD": true, "IMPORT": true, "EXPORT": true,
 	"REFRESH": true, "SECURITY": true, "POLICY": true,
 	// 注意：WITH 不在边界表；单独处理（读 CTE / 写 CTE）。
+}
+
+// ddlVerbs 是 DDL 首动词（ADR-023）：命中后须经 classifyDDL 的对象白名单二次校验。
+var ddlVerbs = map[string]bool{
+	"CREATE": true, "DROP": true, "ALTER": true, "TRUNCATE": true, "RENAME": true,
+}
+
+// classifyDDL 对 DDL 语句做对象白名单校验（ADR-023）。
+//
+// 判定：取首动词后的首个「对象类型词」（跳过 ddlModifiers 修饰词），
+// 必须命中 ddlSafeObjects（TABLE/INDEX/VIEW/SEQUENCE）；否则拒绝（fail-closed）。
+// 再对整句做危险短语检测（OWNER TO / ROW LEVEL SECURITY …，DCL 语义）。
+//
+// 这样 FUNCTION/PROCEDURE/TRIGGER/SCHEMA/DATABASE/USER/EXTENSION 等自然落到拒绝侧，
+// 而 CREATE TABLE t (user TEXT, owner TEXT) 这类列名不会误伤。
+func classifyDDL(verb, lit string) (Class, string) {
+	upper := strings.ToUpper(lit)
+	for _, p := range ddlDangerousPhrases {
+		if containsWord(upper, p) {
+			return ClassReject, "DDL forbidden clause: " + p
+		}
+	}
+	// TRUNCATE 在 SQL 中只能作用于表，语法上可省略 TABLE（MySQL）
+	if verb == "TRUNCATE" {
+		return ClassWrite, verb
+	}
+	toks := headTokens(upper, 10)
+	for i := 1; i < len(toks); i++ {
+		t := toks[i]
+		if ddlModifiers[t] {
+			continue
+		}
+		if ddlSafeObjects[t] {
+			return ClassWrite, verb
+		}
+		return ClassReject, "DDL object not allowed: " + t + " (" + verb + ")"
+	}
+	return ClassReject, "DDL without object (" + verb + ")"
+}
+
+// headTokens 取语句头部至多 n 个词（按空白与括号切分），用于 DDL 对象定位。
+func headTokens(s string, n int) []string {
+	out := make([]string, 0, n)
+	i, lenS := 0, len(s)
+	for i < lenS && len(out) < n {
+		for i < lenS && (isSpaceByte(s[i]) || s[i] == '(' || s[i] == ';' || s[i] == ',') {
+			i++
+		}
+		start := i
+		for i < lenS && !isSpaceByte(s[i]) && s[i] != '(' && s[i] != ';' && s[i] != ',' {
+			i++
+		}
+		if start < i {
+			out = append(out, s[start:i])
+		}
+	}
+	return out
 }
 
 // classifySQL 分类单条 SQL 语句。
@@ -105,8 +193,11 @@ func classifySQL(stmt string, d Dialect) (Class, string) {
 		return ClassRead, verb
 	}
 
-	// 显式写词表（H9）
+	// 显式写词表（ADR-015/023）：DDL 需二次对象校验，DML 直接归写
 	if writeVerbs[upper] {
+		if ddlVerbs[upper] {
+			return classifyDDL(upper, lit)
+		}
 		return ClassWrite, verb
 	}
 

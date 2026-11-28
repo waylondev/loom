@@ -426,16 +426,29 @@ func buildDBRedis(t *testing.T, home string) string {
 	return bin
 }
 
-// redisConfig 写 config.yaml（db:redis 实例，无策略文件 → 全只读）。
-func redisConfig(t *testing.T, home string) {
+// requireRedis 门控 db-redis 的 CLI E2E：**必须真实 Redis**（ADR-024：db-redis 不再内置
+// 内存替代后端）。设置 LOOM_TEST_REDIS_DSN（建议指向独立 db index，测试会写入键）后运行：
+//
+//	LOOM_TEST_REDIS_DSN=redis://127.0.0.1:6379/15 go test ./internal/cli -run DBRedis
+func requireRedis(t *testing.T) string {
 	t.Helper()
-	writeConfig(t, home, `version: 1
+	dsn := os.Getenv("LOOM_TEST_REDIS_DSN")
+	if dsn == "" {
+		t.Skip("需要真实 Redis：设置 LOOM_TEST_REDIS_DSN=redis://host:6379/15（ADR-024）")
+	}
+	return dsn
+}
+
+// redisConfig 写 config.yaml（db:redis 实例，dsn 来自 LOOM_TEST_REDIS_DSN）。
+func redisConfig(t *testing.T, home, dsn string) {
+	t.Helper()
+	writeConfig(t, home, fmt.Sprintf(`version: 1
 instances:
   - id: demo
     plugin: "db:redis"
     config:
-      dsn: "mem://demo"
-`)
+      dsn: %q
+`, dsn))
 }
 
 // writeRedisPolicy 写写策略文件（R3 格式：instances → allow → operations）。
@@ -454,8 +467,9 @@ func TestDBRedisQueryE2E(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home)
+	redisConfig(t, home, dsn)
 
 	// 读命令（GET 缺失键 → nil）应放行，信封形状正确
 	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "GET k")
@@ -484,8 +498,9 @@ func TestDBRedisWriteE2E(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home)
+	redisConfig(t, home, dsn)
 	writeRedisPolicy(t, home, []string{"SET"}) // ADR-015：redis 写命令进策略词表
 
 	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
@@ -511,8 +526,9 @@ func TestDBRedisWriteNoPolicy(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home) // 无 write-policy.yaml → 全只读
+	redisConfig(t, home, dsn) // 无 write-policy.yaml → 全只读
 
 	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
 	m := parseEnv(t, out)
@@ -535,8 +551,9 @@ func TestDBRedisQueryWriteRejected(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home)
+	redisConfig(t, home, dsn)
 
 	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "SET k v")
 	m := parseEnv(t, out)
@@ -559,8 +576,9 @@ func TestDBRedisTTLQuery(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home)
+	redisConfig(t, home, dsn)
 
 	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "TTL k")
 	if code != 0 {
@@ -582,8 +600,9 @@ func TestDBRedisSchemaE2E(t *testing.T) {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
+	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home)
+	redisConfig(t, home, dsn)
 
 	out, code := runCLI("--home", home, "db", "schema", "--instance", "demo")
 	if code != 0 {

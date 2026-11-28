@@ -55,12 +55,19 @@ Guard.Check(service, instance, params, dialect)
 | 类别 | 判定 | 示例 |
 |---|---|---|
 | **只读放行（读上下文）** | SELECT（不含 FOR 各锁变体、不含 `SELECT ... INTO`）、SHOW/DESC、`EXPLAIN`（不含 `EXPLAIN ANALYZE <写>`）、`SET TRANSACTION READ ONLY`、安全的只读函数 | `SELECT a FROM t WHERE x=1`、`EXPLAIN SELECT ...` |
-| **明确拒绝** | INSERT/UPDATE/DELETE/MERGE/REPLACE/TRUNCATE/DROP/ALTER/CREATE/GRANT/REVOKE/CALL/DO/LOCK | `DELETE FROM ...` |
+| **明确拒绝（读/写上下文都拒绝）** | 绕过守卫语义的语句：`GRANT`/`REVOKE`（DCL）、`CALL`/`DO`/`EXECUTE`（过程执行）、`LOCK`、`COPY`、`SET`/`USE`/`BEGIN`/`COMMIT`（会话与事务控制——**连接由宿主管理，调用方不得接管**） | `GRANT ALL ON t TO x` |
 | **边界拒绝（读/写上下文都拒绝）** | `SELECT ... INTO`（PG 建表 / MySQL `OUTFILE|DUMPFILE` 服务端写文件 / Oracle PL/SQL 内写）、`SELECT ... FOR UPDATE / FOR SHARE / FOR NO KEY UPDATE / FOR KEY SHARE`（全部锁变体）、`WITH ... DELETE/INSERT/UPDATE`、`EXPLAIN ANALYZE <写>`、`COPY ... TO/FROM`、`ANALYZE`（写统计表，与 `EXPLAIN ANALYZE` 不同）、`VACUUM`/`REINDEX`/`CLUSTER`、PG 的 `pg_read_file`/`lo_*`、跨会话副作用函数（`dblink`/`dblink_exec`、Oracle `AUTONOMOUS_TRANSACTION` 函数——独立会话执行写，连接级只读拦不住） | `SELECT * INTO t2 FROM t`、`/*!50000 DELETE FROM t */` |
 | **可执行注释（MySQL `/*! ... */`）** | 服务器会真实执行注释内语句——splitter 不得剥离后放行；剥注释后为空的 `/*! ... */` 视为写拒绝；分类器先把 `/*!` 注释内容并入语句再分类（H3） | `/*!50000 DELETE FROM t */` |
 | **默认拒绝** | 无法分类的语句（fail-closed） | 自定义语法 |
 | **过程性语句** | PL/pgSQL `DO $$ ... $$`、`CREATE FUNCTION`、`CALL`——**一律拒绝（读/写上下文都拒绝）** | `DO $$ BEGIN ... END $$` |
-| **写上下文（db.write 唯一可写通道）** | `operations` 允许值 = **守卫写词表**（ADR-015：`guard.WriteOps()` 单一来源 = SQL 写动词 `INSERT`/`UPDATE`/`DELETE`/`MERGE` ∪ Redis 写命令）；仅这些语句类型且命中策略 allow 条目才放行；DDL（CREATE/DROP/ALTER/TRUNCATE）**不在写接口能力内**，无论策略如何一律拒绝（H9：避免写策略变死代码）。**非 SQL 方言（redis）的写命令同样进入策略词表**——`operations: [SET]` 即可放行 `db.write SET k v`（ADR-015：写策略词表随方言机制化，不再复制文法枚举） | `INSERT INTO t ...`（ops 含 INSERT 时放行）；`db.write "--sql SET k v"`（ops 含 SET 时放行） |
+| **写上下文（db.write 唯一可写通道）** | `operations` 允许值 = **守卫写词表**（ADR-015：`guard.WriteOps()` 单一来源）；命中策略 allow 条目才放行。词表 = DML（`INSERT`/`UPDATE`/`DELETE`/`MERGE`）∪ **DDL 安全子集**（`CREATE`/`DROP`/`ALTER`/`TRUNCATE`/`RENAME`，ADR-023）∪ Redis 写命令。**非 SQL 方言（redis）的写命令同样进入策略词表**——`operations: [SET]` 即可放行 `db.write SET k v`（ADR-015） | `INSERT INTO t ...`（ops 含 INSERT 时放行）；`db.write "--sql SET k v"`（ops 含 SET 时放行） |
+| **DDL 安全子集（ADR-023，修订 H9）** | 仅作用于 `TABLE`/`INDEX`/`VIEW`/`SEQUENCE` 的 DDL 可被策略放行（含 `IF [NOT] EXISTS`、`OR REPLACE`、`UNIQUE`、`TEMP` 修饰）。判定 = 首动词 ∈ {CREATE,DROP,ALTER,TRUNCATE,RENAME} ∧ 首个对象类型词 ∈ 白名单 ∧ 不含危险短语。**对象不在白名单 ⇒ 永久拒绝**（`FUNCTION`/`PROCEDURE`/`TRIGGER`/`EVENT`/`EXTENSION`/`DATABASE`/`SCHEMA`/`USER`/`ROLE`/`FOREIGN`/`TABLESPACE`），**危险短语 ⇒ 永久拒绝**（`OWNER TO`/`ROW LEVEL SECURITY`/`SECURITY DEFINER|INVOKER`/`SET SCHEMA`） | `CREATE TABLE t (...)`（ops 含 CREATE 时放行）；`CREATE FUNCTION f()`、`DROP DATABASE d`、`ALTER TABLE t OWNER TO u` 恒拒 |
+
+> **H9 修订（ADR-023）**：H9 原为「DDL 无论策略如何一律拒绝（避免写策略变死代码）」。该语义使 agent **无法建表**，
+> 与"完整 CLI 客户端"目标冲突。现修订为：DDL 作为写词表子集，**默认仍只读**（无策略 ⇒ 全只读，R1 不变），
+> **策略显式放行 `CREATE`/`DROP`/… 才可执行**，且受对象白名单与危险短语双重约束。
+> H9 的原始意图（DDL 不得绕过 operations 词表）以"词表控制"方式保留。
+
 
 > **fail-closed**：解析失败或无法确定语义的语句一律视为写，拒绝。剥注释的 splitter 必须保留 `/*!` 内容供分类（H3）。
 
@@ -167,7 +174,7 @@ operations/topics/paths 的匹配**由宿主 guard 强制执行**，不是插件
 |---|---|---|
 | `env:<VAR>` | 从环境变量读取 | `dsn: "env:PROD_PG_DSN"` |
 | `file:<path>` | 从 0600 文件读取（首行去空白，含环境变量展开：`file:$HOME/.secrets/pg` 与 `file:${XDG_RUNTIME_DIR}/pg`）| `dsn: "file:$HOME/.secrets/pg_dsn"` |
-| `keyring:<name>` | OS 钥匙串（仅 `-tags keyring` 构建；默认构建明确报错，05 §3.5） | `dsn: "keyring:prod-pg-dsn"` |
+| `keyring:<name>` | OS 钥匙串（`zalando/go-keyring`，服务名 `loom`；默认构建即支持，05 §3.5 / ADR-024） | `dsn: "keyring:prod-pg-dsn"` |
 | 内联明文 | 允许，但仅限 0600 配置文件内 | `dsn: "postgres://..."` |
 
 解析优先级：`env:` → `file:` → `keyring:` 按引用出现顺序求值；未找到 ⇒ `CREDENTIAL_NOT_FOUND`(4)（不让插件看到明文）。
@@ -189,9 +196,13 @@ operations/topics/paths 的匹配**由宿主 guard 强制执行**，不是插件
 - **服务端强制（M1，T8 唯一物理防线）**：**MUST**（严格环境；SHOULD 于一般环境）为 DB 账号配置只读角色/ACL（PG `REVOKE` + `GRANT SELECT`、MySQL 只读账号、Oracle 只读 profile、Redis ACL `+@read`、SFTP chroot/jail、Kafka consumer 天然只读）——这是插件自建 socket 直连写库时**唯一**能拦截的防线（T8）。评估合规/高安全环境时由部署方保证。
 - 即使有策略授权，DB 账号锁定为只读可把 `db.write` 的能力级放行降级为"不会真正写成"（运维可刻意为之）。
 
-### 3.5 keyring 版本化与降级（dbx 教训，ADR-003）
+### 3.5 keyring 实现与降级（dbx 教训，ADR-003 / ADR-024）
 - 凭据记录带 `version`；读取时不匹配版本 → 显式错误 `CREDENTIAL_VERSION_MISMATCH`（不静默失败、不猜测迁移）。
-- 默认构建（无 `-tags keyring`）下 `keyring:` 引用 → 明确报错并建议 `loom doctor` 指引安装 tags 版本，**绝不降级为读取明文**。
+- **实现**：`keyring:<name>` 经 **`zalando/go-keyring`**（ADR-024：用成熟库，不自研系统凭据访问）读取，
+  服务名固定 `loom`，`name` 作账号；默认构建即支持（Windows Credential Manager / macOS Keychain /
+  Linux Secret Service），无需 build tag。
+- 取不到（`keyring.ErrNotFound`）或后端不可用 → 明确报错 `CREDENTIAL_NOT_FOUND`(4)，
+  **绝不降级为读取明文或环境变量**（fail-closed）。
 - 参考：[dbx #10188](https://github.com/t8y2/dbx/issues/10188)（CLI 读不到 Keychain 密钥）——我们的对策是版本化 + fail-closed + 可诊断。
 
 ### 3.6 资源限制（防 Agent 滥用放大）

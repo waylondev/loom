@@ -223,3 +223,80 @@ gofmt -l .            # 必须为空
 # 存量 13 个 hardening 回归
 go test ./internal/cli -run 'TestExitCodeIdentity|TestEnvelopeFieldSetConstant|TestPluginErrorCodeSurvivesRPC|TestCorruptPolicyRejected|TestPolicySpecFormatE2E|TestFilePathViolationHostSide|TestFileMissingRootIsBadArgument|TestUnknownInstance|TestPluginEnvNoPolicyLeak|TestConfigDocShapeE2E|TestFailureEnvelopeCarriesInstance|TestInlineCredentialRefE2E|TestFileMQConnectDispatch'
 ```
+
+---
+
+# 第三轮：「完整 CLI 客户端」验收（2026-11-28）
+
+> 触发：M1/M2/M3 复核时发现 **agent 无法建表、多语句 `affected` 失真、redis 不是真客户端**——
+> 根因不是单点 bug，而是**验收口径**错：只验了"能跑通一条 happy path"，没验"能否当完整客户端用"。
+> 本轮先把口径固化成可执行脚本（`scripts/acceptance-db.sh`），再按脚本红灯修。
+
+## 8.1 验收口径（七组，31 项）
+
+| 组 | 覆盖 | 判定标准 |
+|---|---|---|
+| **A 连接** | 缺 instance / 未知 instance / 坏地址 | exit 2 `BAD_ARGUMENT` / exit 2 `UNKNOWN_INSTANCE` / exit 5 `CONNECT_FAILED` |
+| **B DDL** | CREATE TABLE / INDEX / ALTER ADD COLUMN / DROP TABLE | 策略放行后 exit 0，结构变更对后续读写生效 |
+| **C DML** | INSERT 单条 / 多行 VALUES / **多语句** / UPDATE / DELETE | `affected` 必须等于真实影响行数之和 |
+| **D 查询** | SELECT / `db.schema` / 聚合 | `columns`/`rows`/`row_count` 齐全 |
+| **E 原子性** | 多语句中第 2 条失败 | 整体失败且第 1 条**无残留** |
+| **F 安全** | 默认只读 / 策略粒度 / DDL 越界永久拒 / 读通道拒写 / 跨实例隔离 | 一律 exit 3 `READONLY_VIOLATION` |
+| **G 协议** | exit_code 恒等 / 失败信封定位 / stdout 单行 | 进程码 == 信封码；`instance`/`plugin` 非空；stdout 仅一行 |
+
+## 8.2 结果：31 PASS / 0 FAIL
+
+```
+$ bash scripts/acceptance-db.sh sqlite
+0. 构建    宿主: 6.1M   模式: sqlite
+A. 连接          PASS A1 A2
+F. 安全          PASS F1(默认只读) F2(无策略拒 CREATE) F3(只读下可查)
+C. DML           PASS C1(1) C2(2) C3(多语句→2) C4(1) C5(1)
+D. 查询          PASS D1 D2 D3
+                 PASS F4(只放 DML→CREATE 仍拒) F5(读通道拒写) F6(跨实例隔离)
+B. DDL           PASS B1(CREATE TABLE) B2(CREATE INDEX) B3(ALTER) B4(新表可写) B5(新列可查)
+E. 原子性        PASS E1(整体失败) E2(第 1 条已回滚)
+F. 越界 DDL      PASS F7(CREATE FUNCTION) F8(DROP DATABASE) F9(GRANT) F10(DO 块)
+                 PASS B6(DROP TABLE) B7(DROP 后查询→GENERIC 而非连接错)
+G. 协议          PASS G1(exit_code 恒等) G2(失败信封定位)
+====== 结果 ======   PASS: 31   FAIL: 0
+```
+
+## 8.3 本轮抓出并修复的缺陷（6 个，全部有回归）
+
+| # | 缺陷 | 症状 | 修复 |
+|---|---|---|---|
+| 1 | **agent 无法建表**（能力上限） | `CREATE TABLE` 无论策略如何一律 `READONLY_VIOLATION` —— 不是完整客户端 | ADR-023：DDL 安全子集进写词表，策略显式放行；越界对象永久拒 |
+| 2 | **`affected` 失真** | `INSERT a; INSERT b` 实插 2 行报 `affected:1` | ADR-022：`WriteRequest.Statements` 逐条执行累加 |
+| 3 | **判定集 ≠ 执行集**（安全） | 宿主切分逐条判定，插件把原始整串交驱动**再切一次** | 同上：下发同一份语句序列，插件不重新切分 |
+| 4 | **redis 不是真客户端** | 配 `redis://192.0.2.99:6379` 仍 `ok:true`——`DSN` 被忽略，自起空内存库 | ADR-024：改 `go-redis/v9` 真连，连不上即 `CONNECT_FAILED` |
+| 5 | **语句错误报成连接错误** | 约束冲突 / 表不存在 → `CONNECT_FAILED`(5)，agent 会按"重试连接"处理 | 改 `GENERIC`(1)；语义写入 04 §9 |
+| 6 | **keyring 该用库却未实现** | `keyring:` 默认构建直接报"不支持" | ADR-024：`zalando/go-keyring` 真实现（体积 +0.09MB） |
+
+## 8.4 依赖选型治理（AGENTS §6）
+
+按用户指令「非必要不自研、用流行库、一切皆插件」立规并回溯审计：
+
+| 项 | 结论 |
+|---|---|
+| 已批准库（12 项） | cobra / yaml.v3 / yamux / go-plugin / modernc-sqlite / pgx / go-redis / kafka-go / pkg-sftp / x/crypto / go-keyring |
+| 必要自研（6 项，均登记 ADR + 否决候选） | go-plugin 客户端（体积/依赖方向）、SQL 分类器、splitter、写策略匹配、审计哈希链、凭据语法解析 |
+| 本轮整改 | db-redis（自研 RESP → go-redis）、credentials keyring（未实现 → go-keyring） |
+
+## 8.5 门槛复测
+
+| 项 | 实测 |
+|---|---|
+| 宿主体积 | **6.1 MB**（`-ldflags="-s -w"`, CGO=0）< 10MB ✅ |
+| `gofmt -l .` | 空 ✅ |
+| 宿主 `go vet` / `go test ./...` | 通过 / 全绿 ✅ |
+| 7 个 module（GOWORK=off） | 全绿 ✅ |
+| db-redis CLI E2E | 需真实 Redis（`LOOM_TEST_REDIS_DSN`），未设置时 skip 并注明原因（宿主不引入 miniredis，保持依赖方向干净） |
+
+## 8.6 复现
+
+```bash
+bash scripts/acceptance-db.sh sqlite            # 零依赖，31 项
+REDIS_DSN=redis://127.0.0.1:6379/0 bash scripts/acceptance-db.sh redis   # 真连 Redis
+LOOM_TEST_REDIS_DSN=redis://127.0.0.1:6379/15 go test ./internal/cli -run DBRedis
+```

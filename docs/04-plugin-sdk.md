@@ -93,6 +93,16 @@ type DBWrite interface {
 ```
 
 - `Connect` 以 `instanceID` 区分连接；每一 instance 一份 `ConnConfig`（含各自 `WriteAllowed`）；同一进程内多个 instance 互不串连（ADR-010）。
+- **`types.WriteRequest` 的字段（ADR-022）**：
+
+  | 字段 | 语义 | 插件责任 |
+  |---|---|---|
+  | `SQL string` | 调用方原始输入（审计/错误消息用） | 仅用于展示，**不要**据此切分后执行 |
+  | `Statements []string` | 宿主守卫**已放行**的语句序列（切分、分类、过策略的同一份） | 非空时**按序逐条执行**（同一事务、累加 `affected`）；**不得重新切分/增删/重排** |
+
+  非空 `Statements` 是常态（宿主总会填）；为空仅用于兼容旧宿主，此时回退 `SQL` 单串。
+  该字段的存在使「守卫判定的语句集 == 插件执行的语句集」成为协议级保证，而不是靠两边切分器"碰巧一致"。
+
 - `types.ConnConfig` 含 `WriteAllowed bool`（宿主计算的策略结果，见 ADR-005）。**这是插件感知"当前是否放行写"的唯一通道**，且是宿主给予的结论（判定过程与输入对插件不可见——N5 语义）。
 - **`types.ConnConfig` 的字段与来源（ADR-018）**：
 
@@ -209,6 +219,18 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 
 - 插件返回 `error`；不自行设计错误码体系（SDK 转译）。需要给出**具体**错误码时用 `types.E(code, msg)`，码值取 03 §3.2 稳定清单，其余情况交给 SDK 转译。
 - **错误码跨进程保真（ADR-017）**：net/rpc（gob）只传 error 的**文本**，故 SDK 约定错误文本为 `<CODE>: <message>`；宿主 `sdk/client` 用 `types.DecodeWireError` 还原为 `*PluginError`（未知前缀降级 `GENERIC`）。插件侧**无需做任何事**——照旧 `return types.E(...)` 即保住 code→exit 映射。
+- 错误语义要**可判**：连接/握手失败用 `CONNECT_FAILED`，语句执行为失败（约束冲突、类型错误）用 `GENERIC`——不得把语句错误报成连接错误，否则 agent 会按"重试连接"语义处理（ADR-024 实测发现的问题）。
 - 禁止写 stdout；日志用 SDK logger（自动前缀到 stderr）。
 - 错误消息中禁止包含 DSN/密码（SDK 代脱敏，另见 05 §4.5）。
 - 插件不得读写 `~/.loom/` 配置或写策略文件。
+
+## 10. 驱动实现要求：官方/事实标准客户端（ADR-024 / AGENTS §6）
+
+- **插件必须用官方或事实标准客户端连接目标系统**，禁止自研协议实现（如自写 RESP/MySQL 握手/HTTP 分帧）。
+  已批准清单见 AGENTS.md §6.2（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite）。
+- **禁止"本地替代后端"**：插件不得自起内存服务冒充连接（曾发生：db-redis 用 `miniredis` 自起空库并忽略 `DSN`，
+  对外表现为"能连 Redis"但实际未拨号）。测试可用内存服务端，但**生产代码路径只允许真连 `ConnConfig.DSN`**。
+- **连接失败必须 fail-closed**：`DSN` 缺失 → `BAD_ARGUMENT`(2)；连不上 → `CONNECT_FAILED`(5)；不得静默降级到本地/默认地址。
+- **按 `WriteRequest.Statements` 逐条执行（ADR-022）**：非空时按序执行、同一事务、累加 `affected`；
+  空时回退 `SQL` 单串（兼容旧宿主）。**不得自行重新切分语句**——切分是宿主职责（否则判定集 ≠ 执行集）。
+- 若确实需要自研（无库可用），须按 AGENTS.md §6.1 在 `docs/02` 立 ADR 并登记否决候选。

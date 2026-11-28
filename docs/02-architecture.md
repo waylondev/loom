@@ -275,6 +275,75 @@ instances:
 - **理由**：错误码是 agent 的决策输入，"谁的错"必须稳定可判；插件安装状态属于环境噪声，不能参与输入合法性的判定。echo 作为样板必须与生产插件同构，否则收敛命题在文档上是勾选的、在代码上是假的。
 - **代价**：`echo` 从"免配置自检"变为"需配置实例"（M1 冒烟需先写 config；docs/10 验收用例同步）；`session` 增加 `bind` 阶段与 `needConnect`/`extraEnv` 两个字段；命令面需显式调用 `bind()`（漏调即无 manifest，`guardSQL` 会 panic——由 CLI 回归测试兜住）。
 
+### ADR-021 配置面按文档归一（映射形态 / 裸写 plugin 引用 / 内联凭据引用）
+
+- **决策**：`config.yaml` 同时接受三种文档已声明的写法，解析后归一为同一 `[]Instance`：
+  1. `instances` **映射形态**（02 §4 示例：`instances: { id: {...} }`）与数组形态（`- id:`）等价；
+  2. `plugin` 可**裸写驱动名**（`plugin: db-postgres`），kind 由驱动推断并与命令所属 kind 比对；仍兼容 `kind:driver`；
+  3. instance `config` 内的值可**内联凭据引用**（`dsn: "env:PROD_PG_DSN"`、`brokers: ["env:KAFKA_BROKERS"]`），
+     由宿主在组装 `ConnConfig` 时解析；明文**只进 RPC 报文**，绝不进插件 `cmd.Env`（T9 不变）。
+- **理由**：文档是契约，实现只支持数组 + `kind:driver` + 独立 `credentials:` 段 ⇒ **照文档写配置起不来**。
+  这是文档与实现的直接冲突，必须收敛到文档侧。
+- **代价**：`config.ParsePluginRef` 需从驱动名推断 kind（推断失败 → `SERVICE_NOT_AVAILABLE`）；
+  内联引用使"凭据声明位置"从一处变为两处（instance 级 `credentials:` 与内联），文档需明确二者并集语义。
+
+### ADR-022 写请求下发「守卫已放行的语句序列」（切分单一来源）
+
+- **决策**：`types.WriteRequest` 增加 `Statements []string`。宿主用 `guard.SplitSQL` 切分、逐条分类、
+  逐条过策略后，把**同一份语句序列**随请求下发；插件按序执行、不重新切分、不增删，`affected` 为各条之和
+  （多语句在同一事务内执行，任一失败整体回滚）。`Statements` 为空时插件回退为按 `SQL` 单串执行（兼容旧宿主）。
+- **理由**：修复两个缺陷，同一根因。
+  1. **判定集 ≠ 执行集**（安全）：宿主切分逐条分类，但下发的是原始整串，引擎/驱动会**再切一次**；
+     两套切分规则一旦有差异，被守卫放行的语句与真正执行的语句就不是同一组。fail-closed 必须保证二者恒等。
+  2. **`affected` 失真**（正确性）：引擎对多语句 `Exec` 只返回一条语句的 `RowsAffected`
+     （实测 `INSERT a; INSERT b` 实际插入 2 行却报 `affected:1`），信封不再"即真值"。
+- **替代方案**：插件内复制一份切分器 —— **否决**：引入第二套切分规则，反而放大第 1 个缺陷。
+- **代价**：SDK 报文增大（语句序列重复一次 SQL 文本）；`Statements` 语义成为协议契约的一部分
+  （04 §4.1 已补）；第三方插件若不读 `Statements` 则退化为旧行为（单串执行，`affected` 不保证累加）。
+
+### ADR-023 DDL 策略化放行（修订 H9：从"一律拒绝"到"安全子集 + 策略显式放行"）
+
+- **决策**：DDL 首动词（`CREATE`/`DROP`/`ALTER`/`TRUNCATE`/`RENAME`）进入**写词表**（`guard.WriteOps()`），
+  可由写策略 `operations` 显式放行；但必须通过 `classifyDDL` 的**对象白名单**二次校验：
+  - **可放行**：作用于 `TABLE` / `INDEX` / `VIEW` / `SEQUENCE` 的 DDL（含 `IF [NOT] EXISTS`、`OR REPLACE`、
+    `UNIQUE`、`TEMP` 等修饰词）；
+  - **永久拒绝（即便策略放行）**：能引入可执行体、越权或越出实例边界的语句 ——
+    `CREATE FUNCTION/PROCEDURE/TRIGGER/EVENT`、`CREATE EXTENSION`、`CREATE/DROP DATABASE|SCHEMA`、
+    `CREATE USER|ROLE`、`GRANT`/`REVOKE`、`ALTER TABLE … OWNER TO`、`ENABLE ROW LEVEL SECURITY`、`CREATE POLICY`、
+    `CREATE FOREIGN TABLE`。
+- **H9 新语义**：H9 由「DDL 无论策略如何一律拒绝」修订为「DDL 仅当**对象在安全子集内**且**策略显式放行**
+  时才可执行」。**默认仍然只读**（无策略文件 ⇒ 全只读，R1 不变）。
+- **理由**：H9 原设计的意图是"避免写策略变死代码"（DDL 绕过 operations 词表），代价是 agent 无法建立自己的
+  表结构——**不能建表就不是完整客户端**，agent-first 的核心能力（自主建表、改结构、清理）全部缺失。
+  把 DDL 纳入写词表后，H9 的意图以"词表控制"方式保住了：不放行 `CREATE` 就依然建不了表。
+- **代价**：放行 `CREATE`/`DROP` 意味着策略作者承担结构变更风险（可破坏既有数据）；文档需明确
+  "DDL 授权应按 instance 单独授予，不与 DML 合并"；`ALTER TABLE … OWNER TO` 等经短语检测拦截，
+  属语法层启发式，非语义解析（已知局限，记录于 05 §1.2）。
+
+### ADR-024 依赖选型：非必要不自研（M1–M5 回溯适用）
+
+- **决策**：**能用成熟库解决的一律用成熟库**；自研仅当"无库"或"库违反硬约束（CGO=0 / 体积 <10MB / 依赖方向）"
+  时才允许，并必须在 ADR 中登记「被否决的候选库 + 否决理由」。完整条款与自研登记表见
+  **AGENTS.md §6**（协作契约层）与本 ADR（架构决策层）。
+- **本 ADR 直接促成的两处整改**：
+  1. **db-redis**：原实现为 `miniredis` 自起内存 Redis + 插件内自研 RESP 客户端（`respFrame`/`respRead`），
+     且 **`ConnConfig.DSN` 被完全忽略**——配任何地址都不会连过去，数据不跨调用持久。
+     违反"有成熟库却自研协议"且属"本地替代后端冒充真实客户端"。
+     → 改用 **`redis/go-redis/v9`**（事实标准客户端），真连 `DSN`，连不上即 `CONNECT_FAILED`（不做降级）；
+     `miniredis` 仅作为**测试服务端**保留（测试依赖，不进生产路径）。
+  2. **credentials `keyring:`**：原实现"默认构建明确不支持"——属"该用库却未实现"。
+     → 改用 **`zalando/go-keyring`**（Windows Credential Manager / macOS Keychain / Secret Service），
+     宿主体积 5.96MB → 6.05MB（仍远低于 10MB）；**无自动降级**语义保留（ADR-003）。
+- **理由**：用户明确要求"DRY、用流行库、非必要不自研、一切皆插件（插件系统也用成熟库）"。
+  自研协议实现把维护责任和协议风险留在自己手里，且极易像 db-redis 那样在"能跑通"的表象下
+  缺失真实能力。
+- **必要自研（保留）与理由**：宿主 go-plugin 客户端（`internal/runtime`，go-plugin 客户端库会引入
+  gRPC + protobuf 破体积与依赖方向）、SQL 方言分类器与切分器（无 CGO=0 + 五方言覆盖的库）、
+  写策略维度匹配（私有语义）、审计哈希链（私有事件模型）。**逐项登记见 AGENTS.md §6.3**。
+- **代价**：宿主新增两个纯 Go 依赖（`go-keyring` 及其 `wincred`/`dbus` 适配），体积 +0.09MB；
+  db-redis 语义变更（从"内存玩具"变为"真客户端"），原有依赖"任意占位 DSN"的用法不再有效，
+  docs/10 的相关验收结论需同步修订。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

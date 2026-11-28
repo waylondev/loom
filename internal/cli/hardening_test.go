@@ -105,10 +105,19 @@ instances:
       dsn: '%s'
 `, dsn))
 
-	// SQL 语法/对象错误由 plugin 侧返回 CONNECT_FAILED("db-file: query failed…")：
-	// 若错误码在 wire 上丢失，宿主会退化 GENERIC(1)。
-	out, code := runCLI("--home", home, "db", "query", "--instance", "demo",
-		"--sql", "SELECT * FROM no_such_table")
+	// 用**插件侧真实连接失败**验证错误码保真：DSN 指向不存在的父目录 → open 失败
+	// → 插件返回 CONNECT_FAILED。若 ADR-017 的 `<CODE>: <message>` 编码失效，
+	// 宿主会退化为 GENERIC(1) —— 该码是可判的"非默认值"，故能证明保真。
+	badDSN := strings.ReplaceAll(filepath.Join(home, "no_such_dir", "demo.db"), `\`, `/`)
+	writeConfig(t, home, fmt.Sprintf(`version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+`, badDSN))
+
+	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "SELECT 1")
 	m := parseEnv(t, out)
 	errObj, _ := m["error"].(map[string]any)
 	if errObj == nil {
@@ -119,6 +128,25 @@ instances:
 	}
 	if code != 5 {
 		t.Errorf("process exit=%d (want 5, code→exit 映射)", code)
+	}
+
+	// 语句执行失败（表不存在）→ GENERIC(1)：语句错误不是连接错误，agent 不应重试连接
+	writeConfig(t, home, fmt.Sprintf(`version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+`, dsn))
+	out, code = runCLI("--home", home, "db", "query", "--instance", "demo",
+		"--sql", "SELECT * FROM no_such_table")
+	m = parseEnv(t, out)
+	errObj, _ = m["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "GENERIC" {
+		t.Errorf("statement error must be GENERIC(1), got %v", errObj["code"])
+	}
+	if code != 1 {
+		t.Errorf("process exit=%d (want 1 for GENERIC)", code)
 	}
 }
 

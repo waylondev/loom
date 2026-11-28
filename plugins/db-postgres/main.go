@@ -205,11 +205,29 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 		return nil, types.E(types.ErrReadOnlyViolation,
 			"db-postgres: connection is read-only (WriteAllowed=false)")
 	}
-	tag, err := c.c.Exec(ctx, req.SQL)
-	if err != nil {
-		return nil, queryErr("write", err)
+	// ADR-022：按宿主守卫放行的语句序列逐条执行，同一事务内 → 失败整体回滚，
+	// affected 为各条之和。空 Statements 时回退为 SQL 单串执行（兼容旧宿主）。
+	stmts := req.Statements
+	if len(stmts) == 0 {
+		stmts = []string{req.SQL}
 	}
-	return &types.WriteResult{Affected: int(tag.RowsAffected())}, nil
+	tx, err := c.c.Begin(ctx)
+	if err != nil {
+		return nil, queryErr("begin tx", err)
+	}
+	total := 0
+	for _, stmt := range stmts {
+		tag, err := tx.Exec(ctx, stmt)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, queryErr("write", err)
+		}
+		total += int(tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, queryErr("commit", err)
+	}
+	return &types.WriteResult{Affected: total}, nil
 }
 
 // Close 关闭 per-instance 连接。

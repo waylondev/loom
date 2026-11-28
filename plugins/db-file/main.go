@@ -167,7 +167,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	}
 	rows, err := e.db.QueryContext(ctx, req.SQL)
 	if err != nil {
-		return nil, types.E(types.ErrConnectFailed, "db-file: query failed: "+err.Error())
+		return nil, types.E(types.ErrGeneric, "db-file: query failed: "+err.Error())
 	}
 	defer rows.Close()
 	return rowsToResult(rows)
@@ -182,7 +182,7 @@ func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.Sche
 	rows, err := e.db.QueryContext(ctx,
 		`SELECT name, type FROM sqlite_master WHERE type IN ('table','view') ORDER BY name`)
 	if err != nil {
-		return nil, types.E(types.ErrConnectFailed, "db-file: schema query failed: "+err.Error())
+		return nil, types.E(types.ErrGeneric, "db-file: schema query failed: "+err.Error())
 	}
 	defer rows.Close()
 	res := &types.SchemaResult{}
@@ -197,6 +197,10 @@ func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.Sche
 }
 
 // Write 执行写语句（宿主策略放行 + 连接只读开关双重把关后才会到达）。
+//
+// ADR-022：优先按 req.Statements（宿主守卫已放行的语句序列）逐条执行，
+// 全部语句在同一事务内 → 任一失败整体回滚，affected 为各条之和。
+// 空 Statements 时回退为 SQL 单串执行（向后兼容旧宿主）。
 func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
 	e, err := i.connFor(req.InstanceID)
 	if err != nil {
@@ -207,12 +211,32 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 		return nil, types.E(types.ErrReadOnlyViolation,
 			"db-file: connection is read-only (WriteAllowed=false)")
 	}
-	r, err := e.db.ExecContext(ctx, req.SQL)
-	if err != nil {
-		return nil, types.E(types.ErrConnectFailed, "db-file: write failed: "+err.Error())
+	stmts := req.Statements
+	if len(stmts) == 0 {
+		stmts = []string{req.SQL}
 	}
-	n, _ := r.RowsAffected()
-	return &types.WriteResult{Affected: int(n)}, nil
+
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, types.E(types.ErrConnectFailed, "db-file: begin tx failed: "+err.Error())
+	}
+	total := 0
+	for _, stmt := range stmts {
+		r, err := tx.ExecContext(ctx, stmt)
+		if err != nil {
+			_ = tx.Rollback()
+			// 语句执行失败（约束冲突/类型错误/语句非法）≠ 连接失败：归 GENERIC(1)，
+			// 否则 agent 会按 CONNECT_FAILED 语义做重试（语义误导）。
+			return nil, types.E(types.ErrGeneric, "db-file: write failed: "+err.Error())
+		}
+		if n, aerr := r.RowsAffected(); aerr == nil {
+			total += int(n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, types.E(types.ErrGeneric, "db-file: commit failed: "+err.Error())
+	}
+	return &types.WriteResult{Affected: total}, nil
 }
 
 // Close 关闭 per-instance 连接。

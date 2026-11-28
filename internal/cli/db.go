@@ -142,10 +142,14 @@ func runDBWrite(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	// 走到这里 = 每条语句的 op 均已获策略放行 → WriteAllowed=true（插件无判断权）
+	// 走到这里 = 每条语句的 op 均已获策略放行 → WriteAllowed=true（插件无判断权）。
+	// ADR-022：把守卫放行的语句序列原样下发，插件按同一序列执行 → affected 可累加、
+	// 判定集与执行集严格一致。
 	envelope.Emit(s.run(true, func(cl *runtime.Client) (any, error) {
 		res, err := cl.RPC().Write(s.ctx, types.WriteRequest{
-			InstanceRequest: s.instReq(), SQL: sqlText,
+			InstanceRequest: s.instReq(),
+			SQL:             sqlText,
+			Statements:      gres.Statements,
 		})
 		if err != nil {
 			return nil, err
