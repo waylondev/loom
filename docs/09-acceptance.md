@@ -22,7 +22,8 @@
 | M3 第一方插件 | ⚠️ 代码与单测通过；**真实 PG / Redis / Kafka 服务端 E2E 未跑**（本机无服务）；MySQL / Oracle / MQTT 未实现 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 扩展成本 | ✅ 新增驱动（pg / redis / kafka / sftp）宿主零改动 |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ⚠️（8/10：真实 PG/Kafka E2E、mysql/oracle/mqtt 未完成）· M4 ❌ 未开工 · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
+| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力 ⚠️ 需动 5 处（§8.2）；已知能力天花板 4 处（§8.3） |
 
 ## 2. 环境与产物
 
@@ -112,8 +113,45 @@
 | 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」 |
 | 2 | MySQL / Oracle / MQTT 插件 | 能力面不完整（F1/F2） | M3 剩余 |
 | 3 | 审计接线 | `boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入（仅 store + `audit verify/list`） | M5 剩余 |
-| 4 | 结果集上限 | 无需宿主实现：`--max-bytes`（≤16MB，file-sftp 用 `io.LimitReader` 截断并置 `trunc`）与 `--max-messages`（1..1000，kafka 按条数收敛）均已生效；行数上限 `--limit` **已按 ADR-032 删除**——限制行数写在 SQL 的 `LIMIT` 里，宿主不截断、不改写 | M5 只剩余审计侧上限 |
+| 4 | 单次响应上限 | `--max-bytes` 硬上限 **16 MiB**（`>16<<20` → `BAD_ARGUMENT`）、`--max-messages` 硬上限 **1000**；两者均**无续读参数**，故大文件/长消息流存在能力天花板（详见 §8.3） | 待修（见 §8.3 #1/#2） |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | `mq-kafka` 只建 PLAINTEXT `Dialer`，无 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls` 配置键 | 公网托管 Kafka 全要求 SASL_SSL → 免费云 Kafka 目前**连不上**；kafka-go 本身支持，属插件增量 |
+
+## 8. 扩展性与能力边界（实测口径）
+
+### 8.1 加驱动（同 kind 新后端）：宿主与 SDK 零改动
+
+已验证：`db-postgres` / `db-redis` / `mq-kafka` / `file-sftp` 四个 module 从零接入，宿主未加任何 driver 分支、未改一行装配代码。结构性取证：
+
+| 检查 | 结果 |
+|---|---|
+| `internal/` + `cmd/` 内出现具体驱动名/方言分支 | 0（唯一命中是报错文案里的示例字符串 `db:postgres`） |
+| `go list -deps ./cmd/loom` 含协议库 | 0（无 go-plugin / grpc / protobuf / pgx / modernc / go-redis / kafka-go / sftp） |
+| 插件 module 独立性与 import 方向 | 6 个 module 均不 require 宿主、不互 require、不 import `internal`/`cmd` |
+
+### 8.2 加能力（新 RPC 方法）：需要动 5 处
+
+能力是**编译期固定的 net/rpc 方法集**，不是运行期声明的。`sdk/plugin.`server 用 6 个按 instance 索引的 map（`db`/`mq`/`file` + 三个可选写接口）承载能力，`register()` 靠类型断言分派，每个能力对应一个固定方法名。因此新增能力（如 `file.mkdir`、`redis.scan`）必须同时改：
+
+| # | 位置 | 内容 |
+|---|---|---|
+| 1 | `sdk/types/types.go` | Request / Result 类型 |
+| 2 | `sdk/plugin/interfaces.go` | 能力接口 |
+| 3 | `sdk/plugin/serve.go` | `register()` 断言分支 + RPC 方法 |
+| 4 | `sdk/client/client.go` | 客户端方法 |
+| 5 | `internal/cli/` | cobra 命令 + `outschema.go` 能力→类型映射 |
+
+这 5 处是**同一份契约的五个落点**（`outschema.go` 已用反射从类型推导 `output`，故 schema 不会再单独漂移）。这是当前阶段的明确取舍：换来的是信封 `result` 结构对 agent 可预知、`loom schema` 能如实自述——若改成插件运行期自报任意方法 + 任意 JSON，契约就退化为不可预知。**新增 kind 属协议扩展，须走 ADR。**
+
+### 8.3 已知能力天花板（违反「不自限能力」，待修）
+
+| # | 天花板 | 证据 | 对照成熟客户端 |
+|---|---|---|---|
+| 1 | **读不完 >16 MiB 的文件** | `OpenRequest` 只有 `path`/`max_bytes`，**无 offset**；`ReadResult.Offset` 恒为 0（字段存在但无用）；`--max-bytes` >16 MiB 直接 `BAD_ARGUMENT` | `sftp get` 可传任意大小文件 |
+| 2 | **长消息流无法推进** | `--max-messages` ≤1000 且 `mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步，无 offset/commit 续读 | `kafka-console-consumer` 持续消费、可指定 `--offset`/group |
+| 3 | **公网 Kafka 连不上** | `Dialer{Timeout}` 仅 PLAINTEXT，manifest 无 SASL/TLS 键（§7 #8） | `librdkafka` 支持 SASL_PLAINTEXT/SASL_SSL |
+| 4 | **企业代理环境插件无法出网** | `inheritEnvKeys` 白名单不含 `HTTP(S)_PROXY`/`NO_PROXY`（安全设计副作用，非有意限制） | 任意 CLI 均可读宿主代理环境 |
+
+补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量，不是宿主限制。
