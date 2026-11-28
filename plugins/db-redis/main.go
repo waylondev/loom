@@ -1,11 +1,12 @@
-// Command loom-plugin-db-redis 是内存 Redis 数据库插件（ADR-012 流程 + ADR-013 redis 方言）。
+// Command loom-plugin-db-redis 是 Redis 数据库插件（ADR-012 流程 + ADR-013 redis 方言）。
 //
 // 能力：
 //   - db.query / db.write / db.schema（manifest guard.sql_param=sql 必填；
 //     guard.dialect=redis，ADR-013：守卫按 Redis 命令白名单分类，05 §1.3）
-//   - 引擎：github.com/alicebob/miniredis/v2（内存 Redis，RESP 协议真实、零外部服务）。
-//     本插件用于**协议级 E2E 验证**——连接/命令走真实 RESP 协议，验证"新驱动 = 新增
-//     插件 + 自述方言，宿主零改动"的架构命题（ADR-012/013/015）。
+//   - 引擎：github.com/redis/go-redis/v9（**官方事实标准客户端**，ADR-024：
+//     协议实现一律用成熟客户端，插件不自行实现 RESP 帧/解析）。
+//     连接目标由 ConnConfig.DSN 指定：`redis://[user:pass@]host:port[/db]`，
+//     也接受裸 `host:port`。连不上 → CONNECT_FAILED(5)，不做任何本地替代后端。
 //   - 连接级只读（ADR-005 双保险）：ConnConfig.WriteAllowed=false 时插件拒绝任何写命令
 //     （实现层兜底，即使守卫被绕过也拦写）。
 //
@@ -15,26 +16,24 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/loom-cli/loom-sdk/plugin"
 	"github.com/loom-cli/loom-sdk/types"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.1.0"
+	version    = "0.2.0"
 	sdkVersion = "0.1.0"
 
 	// manifest guard.sql_param：Redis 命令文本所在参数名（宿主守卫按此取命令，05 §1.3）。
@@ -60,11 +59,10 @@ type guard struct {
 	Dialect  string `json:"dialect,omitempty"` // ADR-013：db 能力文法方言
 }
 
-// engine 是每 instance 的内存 Redis 服务器（服务端）+ RESP 客户端（真实协议）。
+// engine 是每 instance 的 Redis 客户端（官方 go-redis，连接由 DSN 决定）。
 type engine struct {
-	srv          *miniredis.Miniredis // 内存 Redis 后端（RESP 协议真实）
-	conn         net.Conn             // 到 srv.Addr() 的 RESP 连接
-	rd           *bufio.Reader
+	cli          *redis.Client
+	addr         string
 	writeAllowed bool
 }
 
@@ -85,28 +83,26 @@ func (i *impl) connFor(instanceID string) (*engine, error) {
 	return e, nil
 }
 
-// Connect 创建 per-instance 内存 Redis 服务器 + RESP 客户端（幂等可重入）。
-// cfg.DSN 可以是任意占位（本插件无外部地址；mem 服务器自持）。WriteAllowed 来自
-// 宿主策略计算（ADR-005）：false → 插件拒绝写命令（连接级只读兜底）。
+// Connect 按 cfg.DSN 建立真实 Redis 连接（幂等可重入；同 instance 重连换新）。
+// DSN 缺失 → BAD_ARGUMENT；连不上 → CONNECT_FAILED（fail-closed，无本地替代后端）。
 func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
-	srv, err := miniredis.Run() // 起内存 TCP server（服务器语义真实）
+	opt, err := parseRedisDSN(cfg.DSN)
 	if err != nil {
-		return types.E(types.ErrConnectFailed, "db-redis: start mem server: "+err.Error())
+		return types.E(types.ErrBadArgument, "db-redis: "+err.Error())
 	}
-	conn, err := net.Dial("tcp", srv.Addr()) // 真实 RESP 协议连接
-	if err != nil {
-		srv.Close()
-		return types.E(types.ErrConnectFailed, "db-redis: dial "+srv.Addr()+": "+err.Error())
+	cli := redis.NewClient(opt)
+	if perr := cli.Ping(ctx).Err(); perr != nil {
+		_ = cli.Close()
+		return types.E(types.ErrConnectFailed,
+			"db-redis: ping "+opt.Addr+" failed: "+perr.Error())
 	}
+
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if old, ok := i.conn[instanceID]; ok {
-		old.srv.Close()
-		if old.conn != nil {
-			old.conn.Close()
-		}
+		_ = old.cli.Close()
 	}
-	i.conn[instanceID] = &engine{srv: srv, conn: conn, rd: bufio.NewReader(conn), writeAllowed: cfg.WriteAllowed}
+	i.conn[instanceID] = &engine{cli: cli, addr: opt.Addr, writeAllowed: cfg.WriteAllowed}
 	return nil
 }
 
@@ -115,97 +111,109 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if e, ok := i.conn[instanceID]; ok {
-		e.srv.Close()
-		if e.conn != nil {
-			e.conn.Close()
-		}
+		_ = e.cli.Close()
 		delete(i.conn, instanceID)
 	}
 	return nil
 }
 
-// respFrame 把命令 + 参数 编码为 RESP 数组帧（客户端写入）。
-func respFrame(parts []string) []byte {
-	var b []byte
-	b = append(b, []byte(fmt.Sprintf("*%d\r\n", len(parts)))...)
-	for _, p := range parts {
-		b = append(b, []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(p), p))...)
+// parseRedisDSN 把 DSN 解析为 go-redis 选项（ADR-024：交给官方 ParseURL）。
+// 支持 `redis://` / `rediss://` URL 形态与裸 `host:port`。
+func parseRedisDSN(dsn string) (*redis.Options, error) {
+	dsn = strings.TrimSpace(dsn)
+	if dsn == "" {
+		return nil, fmt.Errorf("dsn 必须提供（如 redis://127.0.0.1:6379/0）")
 	}
-	return b
+	if strings.HasPrefix(dsn, "redis://") || strings.HasPrefix(dsn, "rediss://") {
+		opt, err := redis.ParseURL(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("invalid redis dsn %q: %w", dsn, err)
+		}
+		return opt, nil
+	}
+	return &redis.Options{Addr: dsn}, nil
 }
 
-// respRead 读一个 RESP 回复（支持 + - : $ *；递归解析数组）。
-func (e *engine) respRead() (any, error) {
-	line, err := e.rd.ReadString('\n')
+// do 执行一条 Redis 命令行（如 `GET foo`、`SET foo bar`）。
+// 命令文本按 shell 风格切分（支持单/双引号），交由 go-redis 走真实 RESP 协议。
+func (e *engine) do(ctx context.Context, cmdline string) (any, error) {
+	parts, err := tokenize(cmdline)
 	if err != nil {
-		return nil, types.E(types.ErrGeneric, "db-redis: read RESP: "+err.Error())
+		return nil, types.E(types.ErrBadArgument, "db-redis: "+err.Error())
 	}
-	line = strings.TrimRight(line, "\r\n")
-	if line == "" {
-		return nil, types.E(types.ErrGeneric, "db-redis: empty RESP line")
-	}
-	switch line[0] {
-	case '+':
-		return line[1:], nil // 简单字符串（如 OK）
-	case ':':
-		n, err := strconv.ParseInt(line[1:], 10, 64)
-		if err != nil {
-			return nil, types.E(types.ErrGeneric, "db-redis: bad RESP int "+line)
-		}
-		return n, nil
-	case '-':
-		return nil, types.E(types.ErrGeneric, "redis error: "+line[1:])
-	case '$':
-		n, err := strconv.Atoi(line[1:])
-		if err != nil {
-			return nil, types.E(types.ErrGeneric, "db-redis: bad RESP bulk len "+line)
-		}
-		if n == -1 {
-			return nil, nil // nil bulk（GET 缺失键）
-		}
-		buf := make([]byte, n+2) // +CRLF
-		if _, err := io.ReadFull(e.rd, buf); err != nil {
-			return nil, types.E(types.ErrGeneric, "db-redis: read RESP bulk: "+err.Error())
-		}
-		return string(buf[:n]), nil
-	case '*':
-		n, err := strconv.Atoi(line[1:])
-		if err != nil {
-			return nil, types.E(types.ErrGeneric, "db-redis: bad RESP array len "+line)
-		}
-		if n == -1 {
-			return nil, nil
-		}
-		arr := make([]any, 0, n)
-		for i := 0; i < n; i++ {
-			el, err := e.respRead()
-			if err != nil {
-				return nil, err
-			}
-			arr = append(arr, el)
-		}
-		return arr, nil
-	}
-	return nil, types.E(types.ErrGeneric, "db-redis: unknown RESP type "+line)
-}
-
-// do 经真实 RESP 协议执行单条 Redis 命令。
-// 命令串按空白切词（引号内空格不受支持——Redis 客户端 argv 拆分）。
-func (e *engine) do(cmdline string) (any, error) {
-	parts := strings.Fields(cmdline)
 	if len(parts) == 0 {
 		return nil, types.E(types.ErrBadArgument, "db-redis: empty command")
 	}
-	cmd := strings.ToUpper(parts[0])
-	parts[0] = cmd
-	if _, err := e.conn.Write(respFrame(parts)); err != nil {
-		return nil, types.E(types.ErrConnectFailed, "db-redis: write RESP: "+err.Error())
+	parts[0] = strings.ToUpper(parts[0])
+	args := make([]any, len(parts))
+	for i, p := range parts {
+		args[i] = p
 	}
-	return e.respRead()
+	v, derr := e.cli.Do(ctx, args...).Result()
+	if derr != nil {
+		// key 不存在不是错误（GET 空的键 → nil）
+		if errors.Is(derr, redis.Nil) {
+			return nil, nil
+		}
+		var ne net.Error
+		if errors.As(derr, &ne) {
+			return nil, types.E(types.ErrConnectFailed,
+				"db-redis: "+e.addr+": "+derr.Error())
+		}
+		return nil, types.E(types.ErrGeneric, "db-redis: "+derr.Error())
+	}
+	return v, nil
 }
 
-// rowsFor 把 RESP 值摊平成信封 rows（列数 = 最深数组元素数；miniredis.Do 返回
-// string / int64 / []any 等）。
+// tokenize 按 shell 风格切分命令行：空白分隔，单/双引号保护含空格的值，
+// 双引号内支持 \" \\ 转义；未闭合引号 → 错误（fail-closed）。
+func tokenize(line string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	var inSingle, inDouble, quoted bool
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case inSingle:
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(c)
+			}
+		case inDouble:
+			if c == '"' {
+				inDouble = false
+			} else if c == '\\' && i+1 < len(line) {
+				i++
+				cur.WriteByte(line[i])
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'':
+			inSingle, quoted = true, true
+		case c == '"':
+			inDouble, quoted = true, true
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			if quoted || cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+				quoted = false
+			}
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	if inSingle || inDouble {
+		return nil, fmt.Errorf("unterminated quote in command")
+	}
+	if quoted || cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}
+
+// rowsFor 把 Redis 返回值摊平成信封 rows（列数 = 最深数组元素数）。
+// go-redis 返回 string / int64 / float64 / bool / []any / nil。
 func rowsFor(v any) ([]string, [][]any, int) {
 	switch tv := v.(type) {
 	case nil:
@@ -250,7 +258,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	if err != nil {
 		return nil, err
 	}
-	// 命令可多行（批模式）：逐行执行，行间互不影响（miniredis 无事务语义）
+	// 命令可多行（批模式）：逐行执行，行间互不影响（Redis 无隐式事务）
 	lines := strings.Split(req.SQL, "\n")
 	allCols := []string{}
 	allRows := [][]any{}
@@ -260,7 +268,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 		if ln == "" {
 			continue
 		}
-		v, derr := e.do(ln)
+		v, derr := e.do(ctx, ln)
 		if derr != nil {
 			return nil, derr
 		}
@@ -280,6 +288,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 
 // Write 执行写 Redis 命令（守卫已放行写命令 + 策略已放行操作）。
 // 连接级只读兜底：WriteAllowed=false 时拒绝（ADR-005 双保险）。
+// ADR-022：优先按 req.Statements（守卫放行的命令序列）执行，affected = 命令条数。
 func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
 	if req.SQL == "" {
 		return nil, types.E(types.ErrBadArgument, "db-redis: empty command")
@@ -292,14 +301,17 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 		return nil, types.E(types.ErrReadOnlyViolation,
 			"db-redis: connection is read-only (WriteAllowed=false, ADR-005)")
 	}
-	lines := strings.Split(req.SQL, "\n")
-	affected := 0
-	for _, ln := range lines {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
-			continue
+	stmts := req.Statements
+	if len(stmts) == 0 {
+		for _, ln := range strings.Split(req.SQL, "\n") {
+			if ln = strings.TrimSpace(ln); ln != "" {
+				stmts = append(stmts, ln)
+			}
 		}
-		if _, derr := e.do(ln); derr != nil {
+	}
+	affected := 0
+	for _, cmd := range stmts {
+		if _, derr := e.do(ctx, cmd); derr != nil {
 			return nil, derr
 		}
 		affected++
@@ -313,13 +325,12 @@ func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.Sche
 	if err != nil {
 		return nil, err
 	}
-	v, derr := e.do("KEYS *")
+	v, derr := e.do(ctx, "KEYS *")
 	if derr != nil {
 		return nil, derr
 	}
 	tables := []types.Table{}
-	switch tv := v.(type) {
-	case []any:
+	if tv, ok := v.([]any); ok {
 		for _, k := range tv {
 			if ks, ok := k.(string); ok {
 				tables = append(tables, types.Table{Name: ks, Kind: "key"})
@@ -395,7 +406,7 @@ func main() {
 		Version:    version,
 		SDKVersion: sdkVersion,
 	}, map[string]any{
-		// 通配实例（ADR-012）：单进程服务任意多 instance；per-instance mem 服务器自管
+		// 通配实例（ADR-012）：单进程服务任意多 instance；per-instance 客户端自管
 		"*": &impl{conn: map[string]*engine{}},
 	})
 }

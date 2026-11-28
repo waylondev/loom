@@ -3,9 +3,9 @@
 // 语法（05 §3.1）：
 //   - env:<VAR>       从宿主环境变量读取（值**不**进入插件进程；只在宿主组装配置）
 //   - file:<path>     从文件读取（要求 0600；$HOME / ${XDG_RUNTIME_DIR} 可展开）
-//   - keyring:<name>  系统凭据环（**本版本默认构建拒绝**，ADR-003：无自动降级）
+//   - keyring:<name>  系统凭据环（`zalando/go-keyring`，AGENTS.md §6.2：用成熟库）
 //
-// fail-closed：解析失败 → CREDENTIAL_NOT_FOUND（退出码 4）。
+// fail-closed：解析失败 → CREDENTIAL_NOT_FOUND（退出码 4）；**任何源都不得自动降级**（ADR-003）。
 package credentials
 
 import (
@@ -15,7 +15,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/zalando/go-keyring"
 )
+
+// keyringService 是系统凭据环中的服务名（`keyring:<name>` 的 name 作为账号）。
+const keyringService = "loom"
 
 // Source 是一个命名凭据的源字符串（如 "env:PROD_PG_DSN"）。
 type Source struct {
@@ -48,7 +53,8 @@ func Parse(raw string) (Source, error) {
 // Resolve 读取凭据值。
 // env:  从宿主环境变量取值（缺 → CREDENTIAL_NOT_FOUND）。
 // file: 读文件并校验权限（非 0600 → 拒绝；ADR-003 fail-closed）。
-// keyring: 本版本显式返回不支持的错误（绝不降级到 env/file，ADR-003）。
+// keyring: 经系统凭据环读取（`zalando/go-keyring`，服务名 loom）；
+// 取不到 → 显式报错，**绝不**降级到 env/file（ADR-003）。
 func Resolve(src Source) (string, error) {
 	switch src.Kind {
 	case "env":
@@ -63,9 +69,18 @@ func Resolve(src Source) (string, error) {
 		return readSecretFile(p)
 
 	case "keyring":
-		// ADR-003：默认构建不带 keyring 支持；缺省必须显式报错，禁止降级。
-		return "", fmt.Errorf("credential keyring:%s not supported in default build "+
-			"(build with -tags keyring; no auto-downgrade, ADR-003)", src.Ref)
+		v, err := keyring.Get(keyringService, src.Ref)
+		if err != nil {
+			if errors.Is(err, keyring.ErrNotFound) {
+				return "", fmt.Errorf("credential keyring:%s not found in system keyring (service %s)",
+					src.Ref, keyringService)
+			}
+			return "", fmt.Errorf("credential keyring:%s: %w", src.Ref, err)
+		}
+		if v == "" {
+			return "", fmt.Errorf("credential keyring:%s is empty", src.Ref)
+		}
+		return v, nil
 	}
 	return "", fmt.Errorf("credential source %q: unknown kind", src.Raw)
 }

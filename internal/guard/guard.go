@@ -17,6 +17,11 @@ type Result struct {
 	// Ops 是被批准执行的语句动词清单（审计/策略断言用）。
 	Ops []string
 
+	// Statements 是**本次放行的语句序列**（ADR-022）。
+	// 宿主据此下发 WriteRequest.Statements，插件按同一序列逐条执行——
+	// 保证「守卫判定的语句集 == 插件执行的语句集」，消除两层切分差异。
+	Statements []string
+
 	// RejectReason 是拒绝原因（fail-closed 消息）。
 	RejectReason string
 }
@@ -109,7 +114,7 @@ func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool, d Dialec
 		return nil, types.E(types.ErrPolicyInvalid, "guard: empty SQL (H2 fail-closed)")
 	}
 
-	res := &Result{Class: ClassRead, Ops: []string{}}
+	res := &Result{Class: ClassRead, Ops: []string{}, Statements: stmts}
 	for _, stmt := range stmts {
 		cls, verb := classifySQL(stmt, d)
 		if cls == ClassReject {
@@ -128,9 +133,9 @@ func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool, d Dialec
 		}
 		res.Ops = append(res.Ops, verb)
 	}
-	// 多语句混合读写统一按写处理（任一写 → 整体写）
+	// 多语句混合读写统一按写处理（任一写 → 整体写）；动词大小写归一后比对词表
 	for _, v := range res.Ops {
-		if writeVerbs[v] {
+		if writeVerbs[strings.ToUpper(v)] {
 			res.Class = ClassWrite
 			break
 		}
@@ -145,7 +150,7 @@ func checkDBSQL(params map[string]any, sqlParam string, wantWrite bool, d Dialec
 // Redis 命令以换行分隔（redis-cli/脚本批模式），逐行取首 token 匹配 白名单/拒绝表（05 §1.3）。
 func checkRedisCommands(text string, wantWrite bool) (*Result, error) {
 	lines := strings.Split(text, "\n")
-	res := &Result{Class: ClassRead, Ops: []string{}}
+	res := &Result{Class: ClassRead, Ops: []string{}, Statements: []string{}}
 	nonEmpty := 0
 	for _, ln := range lines {
 		ln = strings.TrimSpace(ln)
@@ -169,6 +174,7 @@ func checkRedisCommands(text string, wantWrite bool) (*Result, error) {
 					cls.String(), ln))
 		}
 		res.Ops = append(res.Ops, verb)
+		res.Statements = append(res.Statements, ln)
 	}
 	if nonEmpty == 0 {
 		return nil, types.E(types.ErrPolicyInvalid, "guard: empty redis command (H2 fail-closed)")

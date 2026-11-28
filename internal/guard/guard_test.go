@@ -142,12 +142,54 @@ func TestDBWritePass(t *testing.T) {
 	)
 }
 
+// TestDBWriteDDLPass 是 ADR-023 的正向断言：DDL 安全子集（作用于 TABLE/INDEX/VIEW/SEQUENCE）
+// 在 db.write 通道被放行——是否真正执行由写策略 operations 决定（命令层 enforceOps）。
+func TestDBWriteDDLPass(t *testing.T) {
+	writePass(t,
+		`CREATE TABLE t (id INT, user TEXT, owner TEXT)`, // 列名撞 DCL 关键词不应误伤
+		`CREATE TABLE IF NOT EXISTS t (id INT)`,
+		`CREATE TEMP TABLE t (id INT)`,
+		`CREATE UNIQUE INDEX idx ON users (name)`,
+		`CREATE INDEX idx ON users (name)`,
+		`CREATE VIEW v AS SELECT 1`,
+		`CREATE OR REPLACE VIEW v AS SELECT 1`,
+		`ALTER TABLE users ADD COLUMN age INT`,
+		`DROP TABLE users`,
+		`DROP TABLE IF EXISTS users`,
+		`DROP INDEX idx`,
+		`DROP VIEW v`,
+		`TRUNCATE TABLE users`,
+		`CREATE SEQUENCE s`,
+	)
+}
+
+// TestDBWriteDDLReject 是 ADR-023 的负向断言：能引入可执行体 / 越权 / 越出实例边界的
+// DDL-DCL 即便策略放行也必须被守卫拒绝（安全回归，不可回归到 H9 前的放行）。
+func TestDBWriteDDLReject(t *testing.T) {
+	writeReject(t,
+		`CREATE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql`,
+		`CREATE OR REPLACE PROCEDURE p() AS $$ BEGIN DELETE FROM t; END $$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER tr AFTER INSERT ON t EXECUTE FUNCTION f()`,
+		`CREATE SCHEMA s`,
+		`CREATE DATABASE d`,
+		`CREATE EXTENSION pgcrypto`,
+		`CREATE USER u`,
+		`CREATE ROLE r`,
+		`CREATE FOREIGN TABLE ft (id INT) SERVER s`,
+		`DROP DATABASE d`,
+		`DROP SCHEMA s CASCADE`,
+		`ALTER TABLE t OWNER TO other`,
+		`ALTER TABLE t ENABLE ROW LEVEL SECURITY`,
+		`CREATE POLICY p ON t USING (true)`,
+		`GRANT ALL ON t TO other`,
+		`REVOKE ALL ON t FROM other`,
+	)
+}
+
 func TestDBWriteReject(t *testing.T) {
 	writeReject(t,
 		`SELECT * FROM users`,                   // 读混入写
 		`SELECT 1; INSERT INTO users VALUES(1)`, // 混合批次
-		`CREATE TABLE t (id INT)`,               // DDL
-		`DROP TABLE users`,                      // DDL
 		`WITH a AS (SELECT 1) SELECT * FROM a`,  // 纯读 CTE 在写路径
 		`SELECT * FROM users FOR UPDATE`,        // 锁
 		`EXPLAIN ANALYZE SELECT 1`,              // 真实执行
@@ -273,14 +315,17 @@ func TestWriteOpsSingleSource(t *testing.T) {
 			t.Errorf("redis command %q in both read and write tables (TTL/PTTL 歧义回归)", v)
 		}
 	}
-	// DDL / 边界动词不在 WriteOps（写策略永远放行不了 DDL，H9）
-	for _, v := range []string{"CREATE", "DROP", "ALTER", "TRUNCATE", "SET"} {
-		if v == "SET" {
-			continue // redis 写命令 SET 应存在；SQL 动词 SET 不在
+	// DDL 首动词在 WriteOps（ADR-023：可在策略 operations 中显式放行），
+	// 但过程/权限类对象由 classifyDDL 永久拒绝（见 TestDBWriteDDLReject）。
+	for _, v := range []string{"CREATE", "DROP", "ALTER", "TRUNCATE"} {
+		if !seen[v] {
+			t.Errorf("WriteOps missing DDL verb %q (ADR-023)", v)
 		}
-		if seen[v] {
-			t.Errorf("boundary verb %q must not be in WriteOps", v)
-		}
+	}
+	// SQL 的会话动词 SET 不属于 SQL 写词表（redis 的 SET 是键写命令，另一命名空间；
+	// WriteOps 是两表并集，故此处直接查 writeVerbs 而非 seen）
+	if writeVerbs["SET"] {
+		t.Errorf("SQL session verb SET must not be in writeVerbs")
 	}
 }
 

@@ -97,9 +97,13 @@ func TestR1EmptyOrInvalid(t *testing.T) {
 	if _, err := Parse([]byte("instances: [unclosed"), "t.yaml"); err == nil {
 		t.Error("invalid yaml must fail (R1)")
 	}
-	// 非法 operation（不在词表）
-	if _, err := Parse([]byte("instances:\n  demo:\n    allow:\n      operations: [DROP]\n"), "t.yaml"); err == nil {
+	// 非法 operation（不在词表）。ADR-023 后 DDL 动词已入词表，故用 VACUUM（边界动词，永不在写词表）
+	if _, err := Parse([]byte("instances:\n  demo:\n    allow:\n      operations: [VACUUM]\n"), "t.yaml"); err == nil {
 		t.Error("operation outside WriteOps must fail")
+	}
+	// ADR-023：DDL 动词在写词表内，应可被策略声明（正向）
+	if _, err := Parse([]byte("allow:\n  - service: db.write\n    instance: demo\n    operations: [CREATE, DROP, ALTER, TRUNCATE]\n"), "t.yaml"); err != nil {
+		t.Errorf("DDL verbs must be allowed in operations (ADR-023): %v", err)
 	}
 	// 非法 service 名（规范写法）
 	if _, err := Parse([]byte("allow:\n  - service: \"dbwrite\"\n    operations: [INSERT]\n"), "t.yaml"); err == nil {

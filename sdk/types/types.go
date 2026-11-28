@@ -44,10 +44,21 @@ type QueryResult struct {
 // WriteRequest 是 db 写路径请求（写接口可选，宿主 policy 放行才装配）。
 type WriteRequest struct {
 	InstanceRequest
+
+	// SQL 是调用方原始输入（审计/错误消息用）。
 	SQL string `json:"sql"`
+
+	// Statements 是宿主守卫**已放行**的语句序列（ADR-022）。
+	//
+	// 非空时插件必须按此序列逐条执行（顺序不变、不重新切分、不增删），
+	// 保证「守卫判定的语句集 == 插件执行的语句集」；执行结果需累加 affected。
+	// 为空时回退为按 SQL 单串执行（向后兼容旧宿主；此时 affected 语义由引擎决定）。
+	Statements []string `json:"statements,omitempty"`
 }
 
+// WriteResult 是写路径结果。
 type WriteResult struct {
+	// Affected 是本次调用**全部语句**的受影响行数之和。
 	Affected int `json:"affected"`
 }
 

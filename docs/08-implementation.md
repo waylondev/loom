@@ -222,8 +222,9 @@ const (
 - 交付：db-postgres、db-redis、mq-kafka、file-sftp（+ mysql/oracle/mqtt 视需要）。
 - 验收：
   - [x] **db-postgres 接入（宿主全链已验，真实 PG 服务待环境）**：`plugins/db-postgres`（pgx v5，manifest `guard.dialect=postgres`、`guard.sql_param=sql`）；`WriteAllowed=false` 时连接注入 `default_transaction_read_only=on`（`buildConnConfig` 单测断言开/关两态）；CLI 全链实测：读语句放行后因无 PG 服务返回 `CONNECT_FAILED`(5)、写语句被宿主守卫拒 `READONLY_VIOLATION`(3)、无策略 `db.write` 拒 3、插件侧 `BAD_ARGUMENT`（缺 dsn）经 RPC 保真（ADR-017）。**真实 PG 实例的 rows 断言待有服务环境时补测**（当前本机无 PG/docker）
-  - [x] `loom db schema`（redis）返回键列表；白名单拦截（db-redis 插件 miniredis 内存后端；键列表语义由插件单测 TestSchemaKeys 覆盖，CLI E2E 验信封形状+跨进程空后端——ADR-010 每 instance 独立进程，内存后端不跨调用持久是既定语义）
-  - [x] **db-redis 真实协议接入（ADR-013/015 整链验证）**：`plugins/db-redis`（miniredis 内存 Redis 服务端 + 插件内自研最小 RESP 客户端，RESP 线协议真实）——`db.query GET/TTL/PTTL/KEYS/DBSIZE/TYPE` 放行（TTL/PTTL 归读，ADR-015 G2）；`db.write SET` 在写策略 `operations:[SET]` 下放行（affected=1，ADR-015 G1：redis 写命令进策略词表）；无策略 `db.write` → `READONLY_VIOLATION`(3)；`db.query SET`（写命令走读通道）→ `READONLY_VIOLATION`(3)；manifest `guard.dialect=redis` 生效；连接级只读双保险（WriteAllowed=false 插件引擎拒写）单测覆盖。新驱动 = 新增插件 + 自述方言，宿主零改动命题在 redis 上闭环
+  - [x] `loom db schema`（redis）返回键列表；白名单拦截（db-redis 用 `DSN` 连真实 Redis；键列表语义由插件单测 `TestSchemaKeys` 覆盖——单测以 miniredis 作**测试服务端**，生产路径只走 `go-redis`，ADR-024）
+  - [x] **db-redis 官方客户端接入（ADR-024 整改）**：`plugins/db-redis` 由「miniredis 内存后端 + 自研 RESP 客户端」改为 **`redis/go-redis/v9`** 真连 `ConnConfig.DSN`（`redis://[user:pass@]host:port[/db]` 或裸 `host:port`）；DSN 缺失 → `BAD_ARGUMENT`(2)、不可达 → `CONNECT_FAILED`(5)，**无本地替代后端**。守卫侧方言分派（ADR-013）与写命令词表（ADR-015）不变：`db.query GET/KEYS/TTL` 放行（TTL 归读）、`db.query SET` → `READONLY_VIOLATION`(3)、`db.write SET` 需 `operations:[SET]`；命令行支持单/双引号（`SET greeting "hello world"`），未闭合引号 → `BAD_ARGUMENT`。连接级只读双保险（`WriteAllowed=false` 插件拒写）保留
+  - [x] **多语句 affected 与原子性（ADR-022）**：`WriteRequest.Statements` 下发守卫放行的语句序列，插件逐条执行并累加 `affected`、同一事务内回滚。实测 db-file：`INSERT a; INSERT b` → `affected:2`（修复前报 1）；第 2 条主键冲突 → 整体回滚，第 1 条不留残留（`WHERE id=100` 计数 0）
   - [x] **mq-kafka 接入（协议单测已验，真实 broker 待环境）**：`plugins/mq-kafka`（kafka-go v0.4.49，manifest `brokers`/`topic_prefix`/`partition`）；`Consume` 一次性有界（`MaxMessages`≤1000 + `Wait` 能力语义时限，ADR-009）；`WriteAllowed=false` 时 `Publish` 在**插件侧**再拒一次（`READONLY_VIOLATION`，连接级双保险）；brokers 缺省/topic_prefix 拼接/不可达 broker → `CONNECT_FAILED` 单测覆盖。**真实 broker 的 messages 断言待有服务环境时补测**
   - [x] **file-sftp 接入（进程内真实 SSH+SFTP 服务端）**：`plugins/file-sftp`（pkg/sftp + x/crypto/ssh）；插件单测起**真实 SSH 服务端**验证 write→list→open→delete 全链、`MaxBytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning（错误 host key 拒连）、缺凭据 fail-closed；宿主侧 `guard.PathWithinRoot` 在**插件未安装时**即拒越界（ADR-020，`PATH_VIOLATION`(3)），缺 root → `BAD_ARGUMENT`(2)。SFTP 远端符号链接不受本地校验约束（05 §1.7 M11：宿主只做语法层归一化，符号链接由服务端解析）——此处为文档事实，不设本地 EvalSymlinks 断言
   - [ ] **Oracle 专项**：`SET TRANSACTION READ ONLY` + 自治事务 DML 的守卫限制用例（05 §1.4）
@@ -247,7 +248,7 @@ const (
 - 验收：
   - [ ] 策略文件放行 `db.write INSERT/UPDATE` 后，对应 instance 的写服务可用；审计有 write_allow 记录（05 §2/§4）
   - [ ] **维度强制（H4）**：`db.write --sql "DELETE ..."` 在 allow.operations 无 DELETE 时被拒（READONLY_VIOLATION）；`mq.publish --topic` 未命中 topics 拒绝；`file.write --path` 未命中 paths 拒绝——均宿主 guard 强制（05 §1.1/§2.4）
-  - [ ] **DDL 拒绝（H9）**：`db.write --sql "CREATE TABLE ..."` 无论策略如何一律拒绝（operations 枚举外，05 §1.2 写上下文）
+  - [x] **DDL 策略化（H9 修订，ADR-023）**：DDL 安全子集（作用 `TABLE`/`INDEX`/`VIEW`/`SEQUENCE`）进入写词表，须策略 `operations` 显式放行才执行；**默认仍只读**。实测：`operations:[CREATE]` 下 `CREATE TABLE/INDEX` 放行（exit 0）；策略仅 `[INSERT]` 时 `CREATE TABLE` → `READONLY_VIOLATION`(3)；即便放行 `CREATE`，`CREATE FUNCTION` / `DROP DATABASE` / `ALTER TABLE … OWNER TO` 恒拒（对象白名单 + 危险短语，`TestDBWriteDDLReject`）
   - [ ] 策略来源解析按 05 §2：`LOOM_WRITE_POLICY` 优先，其次默认路径；两者皆无 ⇒ 全只读；默认路径存在即自动加载
   - [ ] 损坏策略 → 启动拒绝（POLICY_INVALID）；热重载失败保持旧策略（R1/R6）；撤销写授权 → 命令级立即拒绝 + 通知插件重建只读连接（R6/M8）
   - [ ] `env:VAR`/`file:path` 解析；`keyring:` 在无 tag 构建下明确报错（05 §3）

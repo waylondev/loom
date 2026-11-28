@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/loom-cli/loom-sdk/types"
 )
 
@@ -13,25 +14,52 @@ func newTestImpl(t *testing.T) *impl {
 	return &impl{conn: map[string]*engine{}}
 }
 
+// testDSN 起一个真实 Redis 协议服务端（miniredis 仅作**测试服务端**，ADR-024：
+// 生产路径一律走官方 go-redis 客户端，插件不内置任何替代后端）。
+func testDSN(t *testing.T) string {
+	t.Helper()
+	srv := miniredis.RunT(t)
+	return "redis://" + srv.Addr() + "/0"
+}
+
+// connect 建立真实连接（DSN 指向测试服务端）。
+func connect(t *testing.T, i *impl, instance string, writeAllowed bool) {
+	t.Helper()
+	if err := i.Connect(context.Background(), instance, types.ConnConfig{
+		DSN:          testDSN(t),
+		WriteAllowed: writeAllowed,
+	}); err != nil {
+		t.Fatalf("Connect(%s): %v", instance, err)
+	}
+}
+
+// TestConnectRequiresDSN DSN 缺失 → BAD_ARGUMENT（fail-closed，不静默起替代后端）。
+func TestConnectRequiresDSN(t *testing.T) {
+	i := newTestImpl(t)
+	err := i.Connect(context.Background(), "demo", types.ConnConfig{WriteAllowed: true})
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("empty dsn must be BAD_ARGUMENT, got %v", err)
+	}
+}
+
+// TestConnectUnreachable 不可达地址 → CONNECT_FAILED（真实拨号，不降级）。
+func TestConnectUnreachable(t *testing.T) {
+	i := newTestImpl(t)
+	err := i.Connect(context.Background(), "demo", types.ConnConfig{
+		DSN: "redis://127.0.0.1:1/0", WriteAllowed: true,
+	})
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrConnectFailed {
+		t.Fatalf("unreachable dsn must be CONNECT_FAILED, got %v", err)
+	}
+}
+
 // TestConnectROWriteRejected 连接级只读双保险：
 // WriteAllowed=false → 插件层拒绝写命令（ADR-005；即使宿主守卫被绕过）。
 func TestConnectROWriteRejected(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	if err := i.Connect(ctx, "ro", types.ConnConfig{WriteAllowed: false}); err != nil {
-		t.Fatalf("Connect(ro): %v", err)
-	}
-	// 读命令放行
-	q, err := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "ro"},
-		SQL:             "SET k v", // 守卫会在宿主拦，但插件只读连接也应拒绝
-	})
-	// query 能力本身不校验写（守卫在宿主）；这里验证 write 通道的连接级只读
-	_ = q
-	if err != nil {
-		// SET 在 query 通道上出错（miniredis 不区分）→ 若失败也符合只读语义，但不断言
-		t.Logf("query SET on ro (expected possibly rejected): %v", err)
-	}
+	connect(t, i, "ro", false)
+
 	w, werr := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "ro"},
 		SQL:             "SET k v",
@@ -45,22 +73,18 @@ func TestConnectROWriteRejected(t *testing.T) {
 	_ = i.Close(ctx, "ro")
 }
 
-// TestRESPRoundTrip 真实 RESP 协议往返：SET → GET → KEYS → TYPE → DBSIZE。
-func TestRESPRoundTrip(t *testing.T) {
+// TestRoundTrip 真实协议往返：SET → GET → KEYS → TYPE → DBSIZE（走官方 go-redis）。
+func TestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	if err := i.Connect(ctx, "demo", types.ConnConfig{WriteAllowed: true}); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
+	connect(t, i, "demo", true)
 
-	// SET（写通道）
 	if _, err := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "SET foo bar",
 	}); err != nil {
 		t.Fatalf("write SET: %v", err)
 	}
-	// GET（读通道）
 	res, err := i.Query(ctx, types.QueryRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "GET foo",
@@ -74,7 +98,7 @@ func TestRESPRoundTrip(t *testing.T) {
 	if v, _ := res.Rows[0][0].(string); v != "bar" {
 		t.Fatalf("GET foo = %v, want bar", res.Rows[0][0])
 	}
-	// 重复 SET → 幂等
+	// 重复 SET → 覆盖
 	if _, err := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "SET foo baz",
@@ -88,7 +112,7 @@ func TestRESPRoundTrip(t *testing.T) {
 	if v, _ := res2.Rows[0][0].(string); v != "baz" {
 		t.Fatalf("GET foo after re-SET = %v, want baz", res2.Rows[0][0])
 	}
-	// KEYS（读通道）
+	// KEYS / TYPE / DBSIZE
 	kres, err := i.Query(ctx, types.QueryRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "KEYS *",
@@ -102,7 +126,6 @@ func TestRESPRoundTrip(t *testing.T) {
 	if v, _ := kres.Rows[0][0].(string); v != "foo" {
 		t.Fatalf("KEYS * should yield foo, got %v", kres.Rows[0][0])
 	}
-	// TYPE + DBSIZE
 	ty, _ := i.Query(ctx, types.QueryRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "TYPE foo",
@@ -120,8 +143,81 @@ func TestRESPRoundTrip(t *testing.T) {
 	_ = i.Close(ctx, "demo")
 }
 
-// TestWildcardInstance 通配实例注册：任意 instanceID 未连接 → UNKNOWN_INSTANCE；
-// connect 后命中（ADR-012）。
+// TestGetMissingKeyIsNil 不存在的键 → 一行 nil（不是错误）。
+func TestGetMissingKeyIsNil(t *testing.T) {
+	ctx := context.Background()
+	i := newTestImpl(t)
+	connect(t, i, "demo", true)
+	res, err := i.Query(ctx, types.QueryRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             "GET nope",
+	})
+	if err != nil {
+		t.Fatalf("GET missing key must not error: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0][0] != nil {
+		t.Fatalf("GET missing key = %+v, want [[nil]]", res.Rows)
+	}
+}
+
+// TestQuotedValues 命令行引号：含空格的值不被切碎（tokenize）。
+func TestQuotedValues(t *testing.T) {
+	ctx := context.Background()
+	i := newTestImpl(t)
+	connect(t, i, "demo", true)
+	if _, err := i.Write(ctx, types.WriteRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             `SET greeting "hello world"`,
+	}); err != nil {
+		t.Fatalf("write quoted SET: %v", err)
+	}
+	res, err := i.Query(ctx, types.QueryRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             "GET greeting",
+	})
+	if err != nil {
+		t.Fatalf("query GET: %v", err)
+	}
+	if v, _ := res.Rows[0][0].(string); v != "hello world" {
+		t.Fatalf("GET greeting = %q, want %q", res.Rows[0][0], "hello world")
+	}
+	// 未闭合引号 → BAD_ARGUMENT
+	if _, err := i.Write(ctx, types.WriteRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             `SET bad "unterminated`,
+	}); err == nil {
+		t.Fatal("unterminated quote must fail")
+	} else if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("unterminated quote must be BAD_ARGUMENT, got %v", err)
+	}
+}
+
+// TestWriteStatementsAffected ADR-022：按 Statements 逐条执行，affected = 条数。
+func TestWriteStatementsAffected(t *testing.T) {
+	ctx := context.Background()
+	i := newTestImpl(t)
+	connect(t, i, "demo", true)
+	w, err := i.Write(ctx, types.WriteRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             "SET a 1\nSET b 2\nSET c 3",
+		Statements:      []string{"SET a 1", "SET b 2", "SET c 3"},
+	})
+	if err != nil {
+		t.Fatalf("write statements: %v", err)
+	}
+	if w.Affected != 3 {
+		t.Fatalf("affected = %d, want 3", w.Affected)
+	}
+	res, _ := i.Query(ctx, types.QueryRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		SQL:             "DBSIZE",
+	})
+	if v, _ := res.Rows[0][0].(int64); v != 3 {
+		t.Fatalf("DBSIZE = %v, want 3", res.Rows[0][0])
+	}
+}
+
+// TestWildcardInstance 通配实例注册：未连接 → UNKNOWN_INSTANCE；连接后命中（ADR-012）。
 func TestWildcardInstance(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
@@ -129,15 +225,13 @@ func TestWildcardInstance(t *testing.T) {
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("connFor(demo) before connect should be UNKNOWN_INSTANCE, got %v", err)
 	}
-	if err := i.Connect(ctx, "demo", types.ConnConfig{WriteAllowed: true}); err != nil {
-		t.Fatalf("Connect(demo): %v", err)
-	}
+	connect(t, i, "demo", true)
 	e, err := i.connFor("demo")
 	if err != nil {
 		t.Fatalf("connFor after connect: %v", err)
 	}
-	if e.srv == nil {
-		t.Fatal("engine srv nil")
+	if e.cli == nil {
+		t.Fatal("engine client nil")
 	}
 	_ = i.Close(ctx, "demo")
 }
@@ -146,20 +240,14 @@ func TestWildcardInstance(t *testing.T) {
 func TestSchemaKeys(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	if err := i.Connect(ctx, "demo", types.ConnConfig{WriteAllowed: true}); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "SET a 1",
-	}); err != nil {
-		t.Fatalf("SET a: %v", err)
-	}
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "SET b 2",
-	}); err != nil {
-		t.Fatalf("SET b: %v", err)
+	connect(t, i, "demo", true)
+	for _, cmd := range []string{"SET a 1", "SET b 2"} {
+		if _, err := i.Write(ctx, types.WriteRequest{
+			InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+			SQL:             cmd,
+		}); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
 	}
 	s, err := i.Schema(ctx, types.SchemaRequest{InstanceRequest: types.InstanceRequest{InstanceID: "demo"}})
 	if err != nil {
@@ -185,17 +273,36 @@ func TestSchemaKeys(t *testing.T) {
 func TestUnknownInstance(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	// 直接经 connFor 断言（Query 的前置空命令检查不影响连接查找语义）
 	_, err := i.connFor("ghost")
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("connFor(ghost) expected UNKNOWN_INSTANCE, got %v", err)
 	}
-	// Query 走过连接查找路径也应有相同语义
 	_, err = i.Query(ctx, types.QueryRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "ghost"},
 		SQL:             "GET k",
 	})
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("Query(ghost) expected UNKNOWN_INSTANCE, got %v", err)
+	}
+}
+
+// TestParseRedisDSN DSN 形态：URL / 裸 host:port / 空。
+func TestParseRedisDSN(t *testing.T) {
+	opt, err := parseRedisDSN("redis://:secret@127.0.0.1:6390/2")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if opt.Addr != "127.0.0.1:6390" || opt.Password != "secret" || opt.DB != 2 {
+		t.Fatalf("parsed = %+v", opt)
+	}
+	opt, err = parseRedisDSN("127.0.0.1:6379")
+	if err != nil || opt.Addr != "127.0.0.1:6379" {
+		t.Fatalf("bare addr parsed = %+v, err=%v", opt, err)
+	}
+	if _, err := parseRedisDSN("  "); err == nil {
+		t.Fatal("empty dsn must error")
+	}
+	if _, err := parseRedisDSN("redis://bad url"); err == nil {
+		t.Fatal("invalid url must error")
 	}
 }
