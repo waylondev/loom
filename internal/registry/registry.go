@@ -133,37 +133,72 @@ func (m *Manifest) Validate() error {
 	if len(m.Capabilities) == 0 {
 		return fmt.Errorf("manifest must declare at least one capability")
 	}
+	// ADR-013 ①：能力名**机制化**校验（格式 + kind 归属），不再按已知能力名枚举拒绝新能力。
+	// 每个 capability 必须是 <kind>.<name>：两段非空、仅 [a-z0-9._-]、'.' 恰好一个；
+	// 且前缀必须等于 manifest 声明的 Kind（db 插件不得声明 mq.consume，防跨 kind 伪装）。
+	// 新 kind/能力（nosql.query、cache.get…）格式合法 + 前缀归属即通过（宿主装配见 ADR-014）。
+	declaresSQL := false
+	declaresDB := false
+	kindOK := validNameSegment(m.Kind)
 	for _, c := range m.Capabilities {
+		if !validCapability(m.Kind, c) {
+			if !kindOK {
+				return fmt.Errorf("manifest kind %q is invalid (need [a-z0-9._-], non-empty)", m.Kind)
+			}
+			return fmt.Errorf("invalid capability %q (ADR-013: must be %q.<name>, two non-empty [a-z0-9._-] segments, exactly one '.')",
+				c, m.Kind)
+		}
 		switch c {
-		case CapDBQuery, CapDBWrite, CapDBSchema,
-			CapMQConsume, CapMQPublish,
-			CapFileList, CapFileOpen, CapFileWrite, CapFileDel:
-		default:
-			return fmt.Errorf("unknown capability %q", c)
+		case CapDBQuery, CapDBWrite:
+			declaresSQL = true
+			declaresDB = true
+		case CapDBSchema:
+			declaresDB = true
 		}
 	}
 	// fail-closed：任何 SQL 承载能力必须声明 guard.sqlParam（05 §1.1）
-	declaresSQL := false
-	for _, c := range m.Capabilities {
-		if c == CapDBQuery || c == CapDBWrite {
-			declaresSQL = true
-		}
-	}
 	if declaresSQL && m.Guard.SQLParam == "" {
 		return fmt.Errorf("manifest declares db capability but guard.sql_param is empty (fail-closed, 05 §1.1)")
 	}
 	// ADR-013：db 能力声明的 guard.dialect 必须是合法枚举（generic/postgres/mysql/oracle/redis）。
 	// 校验范围是**插件级**（任一 db 能力即可）：dialect 是插件自述文法，db.schema-only 插件
 	// 声明非法值同样拒绝（防 typo 静默回退 generic）。缺省 "" 合法 = generic（向后兼容）。
-	declaresDB := false
-	for _, c := range m.Capabilities {
-		if c == CapDBQuery || c == CapDBWrite || c == CapDBSchema {
-			declaresDB = true
-			break
-		}
-	}
 	if declaresDB && m.Guard.Dialect != "" && !guard.ValidDialect(m.Guard.Dialect) {
 		return fmt.Errorf("manifest declares db capability with invalid guard.dialect %q (ADR-013: generic/postgres/mysql/oracle/redis)", m.Guard.Dialect)
 	}
 	return nil
+}
+
+// validNameSegment 校验 kind 段合法：非空且仅 [a-z0-9._-]。
+func validNameSegment(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validCapability 校验 capability 格式（ADR-013 ①）：<kind>.<name> 且前缀等于 kind。
+func validCapability(kind, c string) bool {
+	if !validNameSegment(c) {
+		return false
+	}
+	// '.' 恰好一个：前缀 = kind，后缀非空
+	i := -1
+	for j, r := range c {
+		if r == '.' {
+			if i != -1 {
+				return false // 多个 '.'
+			}
+			i = j
+		}
+	}
+	if i <= 0 || i == len(c)-1 {
+		return false // 无 '.' / 空前缀或空后缀
+	}
+	return c[:i] == kind
 }
