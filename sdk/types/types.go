@@ -3,18 +3,20 @@
 package types
 
 import (
+	"reflect"
 	"strings"
 	"time"
 )
 
 // ConnConfig 是宿主传给插件的连接描述符。
-// WriteAllowed 是宿主策略的计算结果（ADR-005）：判定过程与输入对插件不可见，
-// 插件得到的只有这个布尔结论。默认 false（只读）。
+//
+// 只有连接所需的事实（地址、参数、期限）。**没有权限结论**：能不能写由目标系统
+// 自身的账号权限决定，loom 不做二次授权判定——插件用官方客户端连上去，
+// 写不动就会拿到服务端的权限错误，这是唯一权威的答案。
 type ConnConfig struct {
-	DSN          string            `json:"dsn"`
-	Params       map[string]string `json:"params,omitempty"`
-	WriteAllowed bool              `json:"write_allowed"` // 宿主策略计算结论；false=只读
-	Timeout      time.Duration     `json:"timeout"`
+	DSN     string            `json:"dsn"`
+	Params  map[string]string `json:"params,omitempty"`
+	Timeout time.Duration     `json:"timeout"`
 }
 
 // InstanceRequest 是所有 RPC 请求的公共头部（ADR-010）。
@@ -32,7 +34,7 @@ func (r InstanceRequest) GetInstanceID() string { return r.InstanceID }
 type QueryRequest struct {
 	InstanceRequest
 	SQL   string `json:"sql"`
-	Limit int    `json:"limit,omitempty"` // 0=不限；宿主 guard 钳位上限（05 §3.6）
+	Limit int    `json:"limit,omitempty"` // 0=不限（结果集大小由调用方与驱动决定）
 }
 
 type QueryResult struct {
@@ -41,24 +43,18 @@ type QueryResult struct {
 	RowCount int      `json:"row_count"`
 }
 
-// WriteRequest 是 db 写路径请求（写接口可选，宿主 policy 放行才装配）。
+// WriteRequest 是写路径请求。
+//
+// SQL 原样交给插件与官方驱动：不切分、不改写。多语句与复合语句（触发器体、
+// 匿名块）的语义完全由驱动决定——与 psql / redis-cli 一致，宿主不插一手。
 type WriteRequest struct {
 	InstanceRequest
-
-	// SQL 是调用方原始输入（审计/错误消息用）。
 	SQL string `json:"sql"`
-
-	// Statements 是宿主守卫**已放行**的语句序列（ADR-022）。
-	//
-	// 非空时插件必须按此序列逐条执行（顺序不变、不重新切分、不增删），
-	// 保证「守卫判定的语句集 == 插件执行的语句集」；执行结果需累加 affected。
-	// 为空时回退为按 SQL 单串执行（向后兼容旧宿主；此时 affected 语义由引擎决定）。
-	Statements []string `json:"statements,omitempty"`
 }
 
 // WriteResult 是写路径结果。
 type WriteResult struct {
-	// Affected 是本次调用**全部语句**的受影响行数之和。
+	// Affected 是驱动报告的受影响行数。多语句时为驱动自身的统计口径。
 	Affected int `json:"affected"`
 }
 
@@ -164,7 +160,6 @@ const (
 	ErrGeneric             ErrorCode = "GENERIC"
 	ErrBadArgument         ErrorCode = "BAD_ARGUMENT"
 	ErrUnknownInstance     ErrorCode = "UNKNOWN_INSTANCE"
-	ErrReadOnlyViolation   ErrorCode = "READONLY_VIOLATION"
 	ErrPathViolation       ErrorCode = "PATH_VIOLATION"
 	ErrPluginUnavailable   ErrorCode = "PLUGIN_UNAVAILABLE"
 	ErrSdkVersionMismatch  ErrorCode = "SDK_VERSION_MISMATCH"
@@ -173,7 +168,6 @@ const (
 	ErrTimeout             ErrorCode = "TIMEOUT"
 	ErrCredentialNotFound  ErrorCode = "CREDENTIAL_NOT_FOUND"
 	ErrCancelled           ErrorCode = "CANCELLED"
-	ErrPolicyInvalid       ErrorCode = "POLICY_INVALID"
 	ErrPluginCrashed       ErrorCode = "PLUGIN_CRASHED"
 )
 
@@ -240,13 +234,39 @@ func DecodeWireError(err error) error {
 	return &PluginError{Code: ErrGeneric, Message: msg}
 }
 
+// NormalizeJSON 把解码结果里的 nil 切片替换为空切片（就地修改 dst 指向的结构体）。
+//
+// 为什么需要：gob 把零长切片编码成"长度 0"，解码后是 nil —— 到了 agent 眼里
+// 就是 JSON null，而契约要求数组字段恒为数组（03 §2.3 字段集恒定，agent 不做
+// 防御性解析）。在唯一的跨进程解码点调用一次，比在每个结果类型上重复处理更可靠。
+func NormalizeJSON(dst any) {
+	if dst == nil {
+		return
+	}
+	rv := reflect.ValueOf(dst)
+	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+		return
+	}
+	rv = rv.Elem()
+	if rv.Kind() != reflect.Struct {
+		return
+	}
+	for i := 0; i < rv.NumField(); i++ {
+		f := rv.Field(i)
+		if !f.CanSet() || f.Kind() != reflect.Slice || !f.IsNil() {
+			continue
+		}
+		f.Set(reflect.MakeSlice(f.Type(), 0, 0))
+	}
+}
+
 // IsKnownCode 判断 code 是否属于 03 §3.2 稳定清单（防误判普通文本前缀）。
 func IsKnownCode(code ErrorCode) bool {
 	switch code {
-	case ErrGeneric, ErrBadArgument, ErrUnknownInstance, ErrReadOnlyViolation,
+	case ErrGeneric, ErrBadArgument, ErrUnknownInstance,
 		ErrPathViolation, ErrPluginUnavailable, ErrSdkVersionMismatch,
 		ErrServiceNotAvailable, ErrConnectFailed, ErrTimeout,
-		ErrCredentialNotFound, ErrCancelled, ErrPolicyInvalid, ErrPluginCrashed:
+		ErrCredentialNotFound, ErrCancelled, ErrPluginCrashed:
 		return true
 	}
 	return false

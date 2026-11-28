@@ -23,11 +23,10 @@ func testDSN(t *testing.T) string {
 }
 
 // connect 建立真实连接（DSN 指向测试服务端）。
-func connect(t *testing.T, i *impl, instance string, writeAllowed bool) {
+func connect(t *testing.T, i *impl, instance string) {
 	t.Helper()
 	if err := i.Connect(context.Background(), instance, types.ConnConfig{
-		DSN:          testDSN(t),
-		WriteAllowed: writeAllowed,
+		DSN: testDSN(t),
 	}); err != nil {
 		t.Fatalf("Connect(%s): %v", instance, err)
 	}
@@ -36,7 +35,7 @@ func connect(t *testing.T, i *impl, instance string, writeAllowed bool) {
 // TestConnectRequiresDSN DSN 缺失 → BAD_ARGUMENT（fail-closed，不静默起替代后端）。
 func TestConnectRequiresDSN(t *testing.T) {
 	i := newTestImpl(t)
-	err := i.Connect(context.Background(), "demo", types.ConnConfig{WriteAllowed: true})
+	err := i.Connect(context.Background(), "demo", types.ConnConfig{})
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
 		t.Fatalf("empty dsn must be BAD_ARGUMENT, got %v", err)
 	}
@@ -46,38 +45,18 @@ func TestConnectRequiresDSN(t *testing.T) {
 func TestConnectUnreachable(t *testing.T) {
 	i := newTestImpl(t)
 	err := i.Connect(context.Background(), "demo", types.ConnConfig{
-		DSN: "redis://127.0.0.1:1/0", WriteAllowed: true,
+		DSN: "redis://127.0.0.1:1/0",
 	})
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrConnectFailed {
 		t.Fatalf("unreachable dsn must be CONNECT_FAILED, got %v", err)
 	}
 }
 
-// TestConnectROWriteRejected 连接级只读双保险：
-// WriteAllowed=false → 插件层拒绝写命令（ADR-005；即使宿主守卫被绕过）。
-func TestConnectROWriteRejected(t *testing.T) {
-	ctx := context.Background()
-	i := newTestImpl(t)
-	connect(t, i, "ro", false)
-
-	w, werr := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "ro"},
-		SQL:             "SET k v",
-	})
-	if werr == nil {
-		t.Fatalf("write on read-only connection must fail, got %+v", w)
-	}
-	if pe, ok := werr.(*types.PluginError); !ok || pe.Code != types.ErrReadOnlyViolation {
-		t.Fatalf("expected READONLY_VIOLATION, got %v", werr)
-	}
-	_ = i.Close(ctx, "ro")
-}
-
 // TestRoundTrip 真实协议往返：SET → GET → KEYS → TYPE → DBSIZE（走官方 go-redis）。
 func TestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 
 	if _, err := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
@@ -147,7 +126,7 @@ func TestRoundTrip(t *testing.T) {
 func TestGetMissingKeyIsNil(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 	res, err := i.Query(ctx, types.QueryRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "GET nope",
@@ -164,7 +143,7 @@ func TestGetMissingKeyIsNil(t *testing.T) {
 func TestQuotedValues(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 	if _, err := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             `SET greeting "hello world"`,
@@ -192,15 +171,14 @@ func TestQuotedValues(t *testing.T) {
 	}
 }
 
-// TestWriteStatementsAffected ADR-022：按 Statements 逐条执行，affected = 条数。
-func TestWriteStatementsAffected(t *testing.T) {
+// TestWriteMultiLineAffected 多行命令逐行执行（与 redis-cli 批模式一致），affected = 条数。
+func TestWriteMultiLineAffected(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 	w, err := i.Write(ctx, types.WriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		SQL:             "SET a 1\nSET b 2\nSET c 3",
-		Statements:      []string{"SET a 1", "SET b 2", "SET c 3"},
 	})
 	if err != nil {
 		t.Fatalf("write statements: %v", err)
@@ -225,7 +203,7 @@ func TestWildcardInstance(t *testing.T) {
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("connFor(demo) before connect should be UNKNOWN_INSTANCE, got %v", err)
 	}
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 	e, err := i.connFor("demo")
 	if err != nil {
 		t.Fatalf("connFor after connect: %v", err)
@@ -240,7 +218,7 @@ func TestWildcardInstance(t *testing.T) {
 func TestSchemaKeys(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
-	connect(t, i, "demo", true)
+	connect(t, i, "demo")
 	for _, cmd := range []string{"SET a 1", "SET b 2"} {
 		if _, err := i.Write(ctx, types.WriteRequest{
 			InstanceRequest: types.InstanceRequest{InstanceID: "demo"},

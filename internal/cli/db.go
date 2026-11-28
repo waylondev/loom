@@ -1,29 +1,31 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/guard"
 	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
 )
 
 // newDBCmd: `loom db query|write|schema --instance <name> [--sql ...]`。
+//
+// query / write 的区别是**结果形态**，不是权限：query 期望结果集（columns+rows），
+// write 期望受影响行数（affected）。两者都可执行驱动支持的任何语句——
+// 能否写由数据库账号权限决定，loom 不预判。
 func newDBCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "db",
 		Short: "数据库能力（query/write/schema）",
 	}
-	q := &cobra.Command{Use: "query", Short: "只读查询", RunE: runDBQuery}
-	w := &cobra.Command{Use: "write", Short: "写操作（需策略放行）", RunE: runDBWrite}
+	q := &cobra.Command{Use: "query", Short: "执行并返回结果集（SELECT 等）", RunE: runDBQuery}
+	w := &cobra.Command{Use: "write", Short: "执行并返回受影响行数（DML/DDL 等）", RunE: runDBWrite}
 	s := &cobra.Command{Use: "schema", Short: "读取库表结构", RunE: runDBSchema}
-	q.Flags().String("sql", "", "SQL 语句（只读）")
-	w.Flags().String("sql", "", "SQL 语句（写）")
+	q.Flags().String("sql", "", "SQL 语句")
+	w.Flags().String("sql", "", "SQL 语句")
 	root.AddCommand(q, w, s)
 	return root
 }
@@ -38,9 +40,8 @@ func findInstance(cfg *config.File, id string) *config.Instance {
 	return nil
 }
 
-// requireSQLText 是 L2 参数形状校验（ADR-020）：SQL 文本必须非空。
-// 不读 manifest，故先于 bind —— 空 --sql 直接 BAD_ARGUMENT，
-// 不因插件缺失被掩盖成 PLUGIN_UNAVAILABLE。
+// requireSQLText 是参数形状校验：SQL 文本必须非空。
+// 先于 bind，故空 --sql 直接 BAD_ARGUMENT，不因插件缺失被掩盖成 PLUGIN_UNAVAILABLE。
 func (s *session) requireSQLText(sqlText string) *envelope.Envelope {
 	if strings.TrimSpace(sqlText) == "" {
 		return s.fail("BAD_ARGUMENT", "--sql 必须提供非空语句")
@@ -48,34 +49,7 @@ func (s *session) requireSQLText(sqlText string) *envelope.Envelope {
 	return nil
 }
 
-// guardSQL 执行宿主守卫（05 §1.1：SQL 取位由 manifest guard.sql_param 声明）。
-// L4：依赖 manifest，必须在 bind 之后。
-func (s *session) guardSQL(sqlText string) (*guard.Result, *envelope.Envelope) {
-	gres, err := guard.Check(s.ctx, s.capability,
-		map[string]any{"sql": sqlText}, s.manifest.Guard.SQLParam,
-		guard.Dialect(s.manifest.Guard.Dialect))
-	if err != nil {
-		return nil, s.fail(typesCode(err), err.Error())
-	}
-	return gres, nil
-}
-
-// enforceOps 按 §2.4 逐条校验写维度（H4：任一语句/命令未放行 → 整批拒绝）。
-func (s *session) enforceOps(gres *guard.Result) *envelope.Envelope {
-	pol, fail := s.loadWritePolicy()
-	if fail != nil {
-		return fail
-	}
-	for _, op := range gres.Ops {
-		if !pol.CanWriteOp(s.capability, s.instance, op) {
-			return s.fail("READONLY_VIOLATION", fmt.Sprintf(
-				"write policy denies %s on instance %s (op=%s)", s.capability, s.instance, op))
-		}
-	}
-	return nil
-}
-
-// runDBQuery: `loom db query --instance <x> --sql "SELECT ..."`。
+// runDBQuery: `loom db query --instance <x> --sql "..."`。
 func runDBQuery(cmd *cobra.Command, args []string) error {
 	sqlText, _ := cmd.Flags().GetString("sql")
 	s, fail := newSession(cmd, "db", "db.query", instanceFlag(cmd))
@@ -85,7 +59,6 @@ func runDBQuery(cmd *cobra.Command, args []string) error {
 	}
 	defer s.cancel()
 
-	// L2 参数形状 → L3 插件绑定 → L4 方言守卫（ADR-020 顺序）
 	if fail := s.requireSQLText(sqlText); fail != nil {
 		envelope.Emit(fail)
 		return nil
@@ -94,12 +67,7 @@ func runDBQuery(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	if _, fail := s.guardSQL(sqlText); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	// query 恒 WriteAllowed=false（N5：连接级只读双保险）
-	envelope.Emit(s.run(false, func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
 		res, err := cl.RPC().Query(s.ctx, types.QueryRequest{
 			InstanceRequest: s.instReq(), SQL: sqlText,
 		})
@@ -115,7 +83,8 @@ func runDBQuery(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// runDBWrite: `loom db write --instance <x> --sql "INSERT ..."`。
+// runDBWrite: `loom db write --instance <x> --sql "..."`。
+// SQL 原样下发：多语句/复合语句由驱动原生执行，宿主不切分。
 func runDBWrite(cmd *cobra.Command, args []string) error {
 	sqlText, _ := cmd.Flags().GetString("sql")
 	s, fail := newSession(cmd, "db", "db.write", instanceFlag(cmd))
@@ -133,23 +102,10 @@ func runDBWrite(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	gres, fail := s.guardSQL(sqlText)
-	if fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	if fail := s.enforceOps(gres); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	// 走到这里 = 每条语句的 op 均已获策略放行 → WriteAllowed=true（插件无判断权）。
-	// ADR-022：把守卫放行的语句序列原样下发，插件按同一序列执行 → affected 可累加、
-	// 判定集与执行集严格一致。
-	envelope.Emit(s.run(true, func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
 		res, err := cl.RPC().Write(s.ctx, types.WriteRequest{
 			InstanceRequest: s.instReq(),
 			SQL:             sqlText,
-			Statements:      gres.Statements,
 		})
 		if err != nil {
 			return nil, err
@@ -159,7 +115,7 @@ func runDBWrite(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// runDBSchema: `loom db schema --instance <x>`（只读；无 SQL 入参 → 不过守卫）。
+// runDBSchema: `loom db schema --instance <x>`。
 func runDBSchema(cmd *cobra.Command, args []string) error {
 	s, fail := newSession(cmd, "db", "db.schema", instanceFlag(cmd))
 	if fail != nil {
@@ -172,7 +128,7 @@ func runDBSchema(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	envelope.Emit(s.run(false, func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
 		res, err := cl.RPC().Schema(s.ctx, types.SchemaRequest{InstanceRequest: s.instReq()})
 		if err != nil {
 			return nil, err
@@ -188,7 +144,7 @@ func runDBSchema(cmd *cobra.Command, args []string) error {
 
 // ---- 辅助 ----
 
-// instReq 构造公共请求头（ADR-010：instance 路由键 + 宿主 deadline）。
+// instReq 构造公共请求头（instance 路由键 + 宿主 deadline）。
 func (s *session) instReq() types.InstanceRequest {
 	return types.InstanceRequest{
 		InstanceID:       s.instance,

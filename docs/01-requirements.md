@@ -26,7 +26,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | 验收标准 |
 |---|
 | `loom schema` 在安装对应插件后列出四类数据库的服务 |
-| 每类数据库至少暴露 `query` 与 `schema` 两个能力 |
+| 每类数据库暴露 `query` / `write` / `schema`（驱动支持即实现，见 F7） |
 | 新建一个符合 SDK 规范的第三方数据库插件即可被自动发现（无需改宿主） |
 
 ### F2 多消息队列支持
@@ -36,7 +36,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | 验收标准 |
 |---|
 | `loom schema` 在安装对应插件后列出 `mq-kafka` 与 `mq-mqtt` |
-| 每类 MQ 至少暴露 `consume` 能力；`publish` 能力必须受写策略约束（见 N13） |
+| 每类 MQ 至少暴露 `consume` 能力；`publish` 是否可用由 broker 的 ACL 决定（N4） |
 
 ### F3 文件协议支持
 
@@ -45,7 +45,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | 验收标准 |
 |---|
 | `loom schema` 列出 `file-sftp` |
-| 暴露 `list` 与 `open` 能力；`write`/`delete` 能力必须受写策略约束（见 N13） |
+| 暴露 `list`/`open`/`write`/`delete`；可写范围由 `root` 边界与服务端权限决定（F8/N4） |
 
 ### F4 插件热装配
 
@@ -76,24 +76,25 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | `loom schema <service>` 输出该服务的 JSON Schema（draft-07），含入参 schema 与出参 envelope schema |
 | 输出遵循 [03-agent-contract.md](03-agent-contract.md) 的 JSON 信封；Agent 无需文档即可构造一个合法调用 |
 
-### F7 只读默认
+### F7 完整客户端能力
 
-**MUST** 所有连接默认 `read_only: true`；**MUST NOT** 存在任何默认可写的路径。
-
-| 验收标准 |
-|---|
-| 无写策略文件时，任何写性服务调用返回 `READONLY_VIOLATION`（exit 3） |
-| 审计日志记录每次被拦截的写尝试（见 N15） |
-
-### F8 宿主层只读守卫
-
-**MUST** 只读判定在宿主路由层执行；插件**MUST NOT** 绕过、影响或预见判定过程。
+**MUST** 让驱动支持的一切语法通过：SQL / 命令原样交给官方驱动执行；宿主 **MUST NOT** 维护动词白名单、对象黑名单或危险子句清单。
 
 | 验收标准 |
 |---|
-| 宿主对到达插件的所有命令首先执行只读守卫；违规命令不进传输层 |
-| 插件接口除宿主计算的连接属性 `WriteAllowed`（见 N5）外，不存在任何只读判定字段、判定输入或策略参数；插件无法影响判定结果 |
-| 写能力（如 `mq.publish`、`file.write`）在无策略时同样被守卫拦截 |
+| 同一 db 实例上 `CREATE TABLE` / `INSERT` / `UPDATE` / `DELETE` / `CREATE TRIGGER … BEGIN …; … END` / 多语句脚本 / 显式事务均执行成功 |
+| `db query` 与 `db write` 的区别只有结果形态（`columns+rows` vs `affected`），不承载权限语义 |
+| 宿主源码不存在 SQL/Redis 分类器与写策略引擎（ADR-027 已删除 `internal/guard`、`internal/policy`） |
+
+### F8 声明式边界（不是规则引擎）
+
+**MUST** 只执行两类**声明式**边界：文件类 instance 的 `root` 内路径判定；manifest 能力声明与接口实现的一致性。宿主 **MUST NOT** 对 SQL/命令做语义分类，也 **MUST NOT** 判断"这条语句该不该执行"。
+
+| 验收标准 |
+|---|
+| `file:*` 的 `open`/`write`/`delete` 目标越出 instance `root` → `PATH_VIOLATION` + exit 3 |
+| `db:*` 的任意 SQL（含 DDL/DCL/过程/维护语句）不产生宿主侧拒绝 |
+| 能力未声明/未实现 → `SERVICE_NOT_AVAILABLE` + exit 4（N13） |
 
 ### F9 故障隔离
 
@@ -113,7 +114,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 |---|
 | 宿主日志前缀 `[host]`；插件日志前缀 `[plugin:<kind>-<driver>]` |
 | 日志行格式固定（时间戳 + 级别 + 前缀 + 消息），可通过脚本过滤 |
-| 审计日志（仅读拦截、写放行、凭据加载）独立于普通日志可检索（见 N15） |
+| 审计日志（边界拒绝、写调用、凭据加载）独立于普通日志可检索（见 N15） |
 
 ### F11 插件生命周期管理
 
@@ -131,7 +132,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 ## 3. 非功能性需求（N）
 
-> 编号延续原方案 N1–N8，新增 N9–N15。每项均 MUST 级别（除非注明 SHOULD）。
+> 编号延续原方案 N1–N8，新增 N9–N17。每项均 MUST 级别（除非注明 SHOULD）。
 
 ### N1 Agent-First stdout
 
@@ -139,7 +140,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| `loom <command>` 在成功、失败、守卫拦截、超时等所有路径下，stdout 均为符合 03 契约的 JSON 信封 |
+| `loom <command>` 在成功、参数错误、驱动报错、超时、崩溃等所有路径下，stdout 均为符合 03 契约的 JSON 信封 |
 | 无任何明文日志、横幅、帮助文字泄漏到 stdout |
 | 自动化断言：抓取 stdout 并 `json.Unmarshal` 成功；stderr 非空时不影响 stdout 结构 |
 
@@ -159,29 +160,32 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| `loom version` 的空载二进制（无插件、无写策略，`-ldflags="-s -w"` 构建）压缩前 < 10 MB |
+| `loom version` 的空载二进制（无插件、无配置文件，`-ldflags="-s -w"` 构建）压缩前 < 10 MB |
 | 宿主 `go.mod` 不含任何协议驱动依赖（pgx / go-ora / kafka / sftp / redis 等） |
 | CI 在发布构建中对二进制体积做断言，超过即失败 |
 
-### N4 只读默认 + 写策略显式开启
+### N4 授权归目标系统
 
-**MUST** 所有连接默认只读；写操作**MUST** 通过独立写策略文件显式开启；命令行 flag **MUST NOT** 能提升写权限。
+**MUST NOT** 由 loom 的任何一层（宿主 / 插件 / CLI flag / 配置文件）执行写授权判定。**MUST** 由目标系统的账号与权限模型决定可执行范围：数据库账号权限、Redis ACL、Kafka ACL、SFTP chroot/只读角色。
 
-| 验收标准 |
-|---|
-| 无写策略文件（`LOOM_WRITE_POLICY` 或默认路径均无）时一切写性调用被守卫拦截 |
-| 策略文件按 §6.2 语法声明后，仅策略允许的服务/操作被放行 |
-| 对同一命令追加任意 flag 无法绕过策略（含 `--force` 等自造 flag 亦被忽略/拒绝） |
-
-### N5 宿主层守卫
-
-**MUST** 只读判定由宿主独占权限；插件**MUST NOT** 参与判定、不能让调用方指定判定结果、不能影响判定结论。插件可以接收宿主计算出的连接属性结果（`WriteAllowed`，见 05 §1.6 论证与 04 §4.1）——判定**过程与输入**对插件不可见，判定**结果**以布尔连接属性形式传递（这是连接级只读第二道防线的前提，ADR-005）。设计与实现的强制执行点在 [05-security.md](05-security.md)。
+> 需要"默认只读"时，给 loom 一个只读账号——这是唯一权威实现方式（§6）。
 
 | 验收标准 |
 |---|
-| 插件二进制与 SDK 不含任何只读判定代码（无解析器、无策略匹配、无判定输入） |
-| 对插件进程做行为审计：RPC 消息中除 `WriteAllowed`（宿主计算的布尔结论）外，无 `read_only`、无策略信息、无判定过程输入 |
-| 白盒测试：构造"忽略 WriteAllowed 强行写"的插件，宿主仍执行守卫并拦截（守卫是第一道防线，不依赖插件） |
+| 宿主源码不含写策略解析、写授权字段（`WriteAllowed`）、只读错误码（`READONLY_VIOLATION`） |
+| 仓库无 `write-policy.yaml` 相关代码与配置项（`LOOM_WRITE_POLICY` 已删除） |
+| 只读账号下写调用由目标系统拒绝：信封 `GENERIC` + 目标系统原文，非 loom 自造码 |
+| 无任何策略文件时 `db.write` 可直接执行（证明宿主未设闸门） |
+
+### N5 宿主与插件都不做授权判定
+
+**MUST** 保持"协议客户端"定位：插件只把请求交给官方驱动，宿主只做路由与信封化。**MUST NOT** 在 RPC 报文中携带任何写授权字段、策略信息或判定输入。设计与实现的强制执行点在 [05-security.md](05-security.md)。
+
+| 验收标准 |
+|---|
+| `types.ConnConfig` / `types.WriteRequest` 无任何授权字段（`WriteAllowed`、`Statements` 已删除） |
+| 插件二进制与 SDK 不含 SQL/Redis 分类器、策略匹配逻辑 |
+| 对插件进程做行为审计：RPC 报文中无 `write_allowed`、`read_only`、策略字段 |
 
 ### N6 故障隔离
 
@@ -253,15 +257,15 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | CI 检查 docs/README.md 追溯矩阵中的需求编号均有关联实现引用 |
 | 发布 changelog 引用需求编号 |
 
-### N13 写能力收口
+### N13 能力声明二分
 
-**MUST** 所有写能力（`db.write`、`mq.publish`、`file.write`、`file.delete` 等）在 SDK 接口层显式为**独立写接口**（Go 组成式接口：读接口 + 可选写接口，04 §4）；宿主按写策略决定是否装配写路径。
+**MUST** 对"能力是否存在"给出稳定二分：manifest 已声明且插件已实现 → 调用**进入执行**（成败由目标系统决定）；未声明 / 未实现 / kind 不存在 → `SERVICE_NOT_AVAILABLE`(4)，宿主不装配该服务。
 
 | 验收标准 |
 |---|
-| SDK 中读取类能力与写类能力为不同接口；插件若不实现写接口（类型断言不成立）则宿主不装配其写服务 |
-| 能力在 manifest 中声明但策略未放行 → `READONLY_VIOLATION` + exit 3（05 §1.1）；能力未声明/接口未实现/kind 不存在 → `SERVICE_NOT_AVAILABLE` + exit 4（两者语义二分，05 §2.3） |
-| 写能力清单与写策略 allow 列表的交集 = 实际可用的写服务 |
+| SDK 中读能力与写能力为不同 Go 接口；插件未实现写接口（类型断言不成立）则宿主不装配写服务 |
+| 已声明的写能力在任何授权状态下都进入执行路径（宿主不预拒） |
+| 未声明/未实现/kind 不存在的能力调用 → `SERVICE_NOT_AVAILABLE` + exit 4 |
 
 ### N14 优雅退出与信号
 
@@ -275,16 +279,38 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 ### N15 审计日志
 
-**MUST** 记录三类审计事件：只读拦截、写放行、凭据加载；审计日志与普通日志分离且可检索；审计记录防篡改、审计写失败时拒绝写放行（fail-closed，05 §4）。
+**MUST** 记录三类审计事件：边界拒绝（`PATH_VIOLATION`）、写调用与结果、凭据加载；审计日志与普通日志分离且可检索；记录含 prev_hash 哈希链。
+
+> 审计是**观测**，不是闸门：loom 不因审计写入失败而拒绝业务调用（ADR-027）。
 
 | 验收标准 |
 |---|
-| 每次 `READONLY_VIOLATION` 产生一条审计记录（时间/调用方/命令/目标/策略背景） |
-| 每次写放行产生一条审计记录（含策略匹配条目，不含查询内机密，05 §4） |
-| 每次凭据加载产生一条审计记录（不包含凭据本身） |
-| 审计写入独立文件或独立标记，可被 `loom audit` 检索；审计文件拒绝符号链接目标；记录含 prev_hash 哈希链（05 §4.2） |
+| 每次 `PATH_VIOLATION` 产生一条 `boundary_deny` 记录 |
+| 每次写调用产生 `write_invoke` / `write_result` 记录（不含查询内机密） |
+| 每次凭据加载产生 `credential_load` 记录（不包含凭据本身） |
+| 审计文件拒绝符号链接目标；`loom audit verify` 可检出链篡改（05 §4.2） |
 
-> N 系列总述：以上 15 项非功能需求为**硬性约束**，架构评审（02）、安全设计（05）、平台设计（06）、工程基线（07）与测试计划必须逐项覆盖。
+### N16 错误原样保真
+
+**MUST** 让 `error.message` 恒为目标系统/驱动/协议的**原始报错文本**：不截断、不改写、不加插件名前缀、不做"友好化"。类别只由 `error.code` 表达。唯一允许的改写：DSN 中的凭据密文替换为 `***`（ADR-028）。
+
+| 验收标准 |
+|---|
+| `error.message` 与驱动原始 `err.Error()` 逐字一致（除脱敏） |
+| 无 `"<plugin>: "`、`"write failed: "`、`"<CODE>: "` 前缀（`<CODE>: ` 只存在于跨进程线协议，不进入信封） |
+| 单测断言：主键冲突 / 表不存在 / 语法错误的信封 message 含数据库原文关键词且不含插件名前缀 |
+
+### N17 Library-First（不自研客户端）
+
+**MUST** 用官方或事实标准库与外部系统对话（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite …）。**MUST NOT** 自研协议实现：RESP 编解码、MySQL/PG 握手、HTTP 分帧、SQL 解析器、YAML 解析器。唯一记录的例外是宿主 go-plugin wire 兼容层（体积门禁，ADR-019）。
+
+| 验收标准 |
+|---|
+| 插件 `go.mod` 的协议依赖均为官方/事实标准库 |
+| 仓库不存在自写协议编解码（无手写 RESP / 握手帧 / SQL parser） |
+| 例外项在 `docs/02` 有 ADR 记录，写明体积/依赖理由与否决候选 |
+
+> N 系列总述：以上 17 项非功能需求为**硬性约束**，架构评审（02）、安全设计（05）、平台设计（06）、工程基线（07）与测试计划必须逐项覆盖。
 
 ---
 
@@ -292,7 +318,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 术语 | 定义 |
 |---|---|
-| 空载二进制 | 宿主源码 + cobra + go-plugin（net/rpc）+ yaml 解析；不含任何协议驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
+| 空载二进制 | 宿主源码 + cobra + yaml.v3 + yamux + SDK 客户端（自研 go-plugin wire 兼容层，ADR-019）；不含任何协议驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
 | 空载体积 | 上述二进制 `-ldflags="-s -w"` 构建后的文件大小（压缩前） |
 | 平台固有差异白名单 | 见 [06-platform.md](06-platform.md)：路径分隔符、换行符、可执行扩展名；除此之外行为必须一致 |
 
@@ -307,40 +333,42 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | E1 | MCP Server / MCP Client |
 | E2 | 桌面端 / GUI / Web UI |
 | E3 | 运行时动态加载 `.so`（禁止插件以共享库形式加载） |
-| E4 | 插件自行决定只读策略（只读判定只能由宿主执行） |
+| E4 | 任何一层自行决定或改写授权（授权只能来自目标系统） |
 | E5 | 宿主侧任何协议客户端直接调用（N8） |
-| E6 | 写操作在任何默认路径下可用（无策略即只读） |
+| E6 | 提供绕过目标系统授权的后门（强制可写开关、忽略 ACL 的连接参数等） |
 | E7 | 凭据明文落盘（N9 例外：0600 配置文件内联） |
 | E8 | 任何依赖引入 CGO/外部动态库（N7 白名单内例外需 ADR+评审；本项目唯一例外为 ADR-003 的 keyring `-tags` 构建，且不参与默认 CGO=0 断言） |
 
 ---
 
-## 6. 写策略语法（N4 的规范性定义）
+## 6. 授权模型（N4 的规范性定义）
 
-> 完整语义与实现细节在 [05-security.md](05-security.md) §2。
+> loom 没有"写策略文件"。授权表达在**连接的目标系统**上。
 
 ```yaml
-# LOOM_WRITE_POLICY 指向的文件（权威语法见 05-security.md §2，本处仅示例）
-allow:
-  - service: "db.write"            # 写能力名（与 loom schema 一致；只读能力如 db.query 无需也不应在此放行）
-    instance: "prod-pg"            # 可选；缺省=所有实例（审计标记宽泛授权）
-    operations: ["INSERT", "UPDATE"]
-  - service: "mq.publish"
-    instance: "events-test"
-    topics: ["events.test.*"]      # 通配符仅允许尾缀 *，逐段匹配
-  - service: "file.write"
-    instance: "upload-host"
-    paths: ["/data/upload/*"]
+# ~/.loom/config.yaml —— 这里没有"允许什么"，只有"连哪个账号"
+instances:
+  - id: prod-pg-ro
+    plugin: "db:postgres"
+    config:
+      dsn: "env:PROD_PG_RO_DSN"     # 该账号在 PG 侧只有 SELECT 权限
+  - id: prod-pg-rw
+    plugin: "db:postgres"
+    config:
+      dsn: "env:PROD_PG_RW_DSN"     # 迁移账号：DDL/DML 由 PG 授予
+  - id: cache-ro
+    plugin: "db:redis"
+    config:
+      dsn: "env:REDIS_RO_DSN"       # ACL SETUSER 只给 +@read
 ```
 
-规范性规则（权威语义见 05-security.md §2）：
+规范性规则（权威语义见 [05-security.md](05-security.md) §1）：
 
-1. **R1** 空策略/无文件 ⇒ 全只读；策略解析失败 ⇒ **拒绝启动**（fail-closed，绝不降级为全放行）。
-2. **R2** 命令行 flag 永远不能提升权限；`--force` 等未知 flag 直接拒绝。
-3. **R3** `operations`/`topics`/`paths` 缺省 ⇒ 该条拒绝放行该维度（fail-closed）；宽泛授权必须显式 `"*"`/`all` 并在审计标记。
-4. **R4** 通配符仅允许段尾 `*`（不跨段；多段子树用 `**`），任意位置 `*` 非法（R1 拒绝启动）。
-5. **R5** 策略文件权限要求 0600；启动校验 + 审计；不满足默认拒绝启动（可配置 `strict_perms` 放宽为告警）。
-6. **R6** 策略热重载：文件修改后宿主重新加载；加载失败保持上一有效版本并记录告警（绝不以空策略重启）；撤销写授权后宿主通知插件重建只读连接（05 §2 R6）。
+1. **G1** 宿主与插件**不得**解析或缓存任何"允许什么"的本地声明；能力是否存在只由 manifest 声明 + 接口实现决定（N13）。
+2. **G2** CLI flag **不得**提升权限：不存在 `--force` / `--allow-write` 之类开关；未知 flag → `BAD_ARGUMENT`。
+3. **G3** 只读语义的实现方式是**账号**：给 loom 只读账号，写调用由目标系统拒绝并原样返回其报错（N16）。
+4. **G4** 路径边界是声明式的：`file:*` 的 `root` 由 instance config 声明，越界 → `PATH_VIOLATION`；远程侧仍应以 chroot/jail 收敛（05 §2）。
+5. **G5** 审计不改变调用结果：审计失败只置健康标志，不拒绝业务调用（N15）。
 
 ---
 

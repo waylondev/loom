@@ -142,7 +142,7 @@ func TestExemptCommandsNoInstanceNoPlugin(t *testing.T) {
 	}
 }
 
-// TestSchemaEmptyInstance 无 instance 的 schema 省略 policy/writable（03 §4.1）。
+// TestSchemaEmptyInstance schema 输出合成 draft-07，且不含任何授权字段（ADR-027）。
 func TestSchemaEmptyInstance(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("需要构建 db-file 插件")
@@ -166,7 +166,7 @@ instances:
 	if dbq == nil {
 		t.Fatalf("db.query service missing: %v", services)
 	}
-	// 03 §4.2 draft-07 合成：$schema/properties/output/readonly 必须出现
+	// 03 §4.2 draft-07 合成：$schema/properties/output 必须出现
 	if dbq["$schema"] != "http://json-schema.org/draft-07/schema#" {
 		t.Errorf("$schema=%v (want draft-07)", dbq["$schema"])
 	}
@@ -180,14 +180,11 @@ instances:
 	if dbq["output"] == nil {
 		t.Errorf("output must be synthesized: %v", dbq["output"])
 	}
-	if dbq["readonly"] != true {
-		t.Errorf("readonly=%v (db.query is read)", dbq["readonly"])
-	}
-	if _, has := dbq["policy"]; has {
-		t.Errorf("no-instance schema must omit policy: %v", dbq)
-	}
-	if _, has := dbq["writable"]; has {
-		t.Errorf("no-instance schema must omit writable: %v", dbq)
+	// 授权归目标系统：宿主不自称 readonly/writable（ADR-027）
+	for _, f := range []string{"readonly", "writable", "policy"} {
+		if _, has := dbq[f]; has {
+			t.Errorf("schema must not carry authorization field %q: %v", f, dbq)
+		}
 	}
 	insts, _ := dbq["instances"].([]any)
 	if len(insts) != 1 || insts[0].(map[string]any)["id"] != "demo" {
@@ -196,7 +193,7 @@ instances:
 }
 
 // TestSchemaLegacyNoConfigSchema 旧插件不声明 config_schemas（或二进制缺失走 inferCaps
-// 兜底）→ schema 仍输出 $schema/output/readonly，properties 省略（ADR-016 向后兼容）。
+// 兜底）→ schema 仍输出 $schema/output，properties 省略（ADR-016 向后兼容）。
 func TestSchemaLegacyNoConfigSchema(t *testing.T) {
 	home := newTestHome(t)
 	// 二进制不存在 → serviceCatalog 走 inferCaps 兜底，无 config_schemas
@@ -221,12 +218,12 @@ instances:
 	if res["output"] == nil {
 		t.Errorf("output must be synthesized: %v", res)
 	}
-	if res["readonly"] != true {
-		t.Errorf("readonly=%v", res["readonly"])
+	if _, has := res["readonly"]; has {
+		t.Errorf("legacy schema must not claim readonly: %v", res)
 	}
 }
 
-// TestStatusLifecycleReady 构建 echo 插件 → status 显示 ready + 版本/能力/守卫。
+// TestStatusLifecycleReady 构建 echo 插件 → status 显示 ready + 版本/能力。
 func TestStatusLifecycleReady(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("echo 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
@@ -451,17 +448,7 @@ instances:
 `, dsn))
 }
 
-// writeRedisPolicy 写写策略文件（R3 格式：instances → allow → operations）。
-func writeRedisPolicy(t *testing.T, home string, ops []string) {
-	t.Helper()
-	opsYaml, _ := json.Marshal(ops)
-	body := fmt.Sprintf("instances:\n  demo:\n    allow:\n      operations: %s\n", opsYaml)
-	if err := os.WriteFile(filepath.Join(home, "write-policy.yaml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestDBRedisQueryE2E db.query + redis 方言：读命令放行，信封形状正确。
+// TestDBRedisQueryE2E db.query + redis 命令：结果转成 columns+rows 信封。
 func TestDBRedisQueryE2E(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
@@ -492,7 +479,8 @@ func TestDBRedisQueryE2E(t *testing.T) {
 	}
 }
 
-// TestDBRedisWriteE2E db.write + redis 方言 + 写策略 operations:[SET]：放行 affected=1。
+// TestDBRedisWriteE2E db.write 无需任何策略文件即直达 Redis：affected=1。
+// 授权由 Redis ACL/账号决定，宿主不设闸门（ADR-027）。
 func TestDBRedisWriteE2E(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
@@ -501,7 +489,6 @@ func TestDBRedisWriteE2E(t *testing.T) {
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
 	redisConfig(t, home, dsn)
-	writeRedisPolicy(t, home, []string{"SET"}) // ADR-015：redis 写命令进策略词表
 
 	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
 	if code != 0 {
@@ -520,33 +507,42 @@ func TestDBRedisWriteE2E(t *testing.T) {
 	}
 }
 
-// TestDBRedisWriteNoPolicy db.write 无策略 → READONLY_VIOLATION(3)。
-func TestDBRedisWriteNoPolicy(t *testing.T) {
+// TestDBRedisServerErrorPassthrough 目标系统的原始报错原样进信封（ADR-028）：
+// 不包装、不加插件名前缀，只由 code 表达类别。
+func TestDBRedisServerErrorPassthrough(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
-	redisConfig(t, home, dsn) // 无 write-policy.yaml → 全只读
+	redisConfig(t, home, dsn)
 
-	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
+	// SET 缺参数 → Redis 侧 arity 错误
+	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k")
 	m := parseEnv(t, out)
 	if m["ok"] != false {
-		t.Fatalf("write without policy must fail: %v", m)
+		t.Fatalf("bad arity must fail: %v", m)
 	}
-	err, _ := m["error"].(map[string]any)
-	if err["code"] != "READONLY_VIOLATION" {
-		t.Errorf("error.code=%v (want READONLY_VIOLATION)", err["code"])
+	errObj, _ := m["error"].(map[string]any)
+	msg, _ := errObj["message"].(string)
+	if !strings.Contains(msg, "wrong number of arguments") {
+		t.Errorf("message must be raw redis error, got %q", msg)
 	}
-	if m["exit_code"] != float64(3) {
-		t.Errorf("exit_code=%v (want 3 READONLY_VIOLATION)", m["exit_code"])
+	if strings.HasPrefix(msg, "db-redis:") || strings.HasPrefix(msg, "GENERIC:") {
+		t.Errorf("message must not be wrapped: %q", msg)
 	}
-	_ = code
+	if errObj["code"] != "GENERIC" {
+		t.Errorf("error.code=%v (want GENERIC)", errObj["code"])
+	}
+	if code != 1 || m["exit_code"] != float64(1) {
+		t.Errorf("exit=%d exit_code=%v (want 1/1)", code, m["exit_code"])
+	}
 }
 
-// TestDBRedisQueryWriteRejected db.query 通道发写命令 → 守卫拒绝（READONLY_VIOLATION 3）。
-func TestDBRedisQueryWriteRejected(t *testing.T) {
+// TestDBRedisQueryWritePassthrough db.query 与 db.write 的区别只是**结果形态**：
+// 写命令走 query 通道同样执行，返回 columns+rows，不存在"通道即权限"。
+func TestDBRedisQueryWritePassthrough(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
 	}
@@ -556,18 +552,17 @@ func TestDBRedisQueryWriteRejected(t *testing.T) {
 	redisConfig(t, home, dsn)
 
 	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "SET k v")
+	if code != 0 {
+		t.Fatalf("db.query(SET) exit=%d out=%s", code, out)
+	}
 	m := parseEnv(t, out)
-	if m["ok"] != false {
-		t.Fatalf("db.query(SET) must fail: %v", m)
+	if m["ok"] != true {
+		t.Fatalf("query channel must not gate by verb: %v", m)
 	}
-	err, _ := m["error"].(map[string]any)
-	if err["code"] != "READONLY_VIOLATION" {
-		t.Errorf("error.code=%v (want READONLY_VIOLATION)", err["code"])
+	res, _ := m["result"].(map[string]any)
+	if _, ok := res["rows"]; !ok {
+		t.Errorf("query result must carry rows: %v", res)
 	}
-	if m["exit_code"] != float64(3) {
-		t.Errorf("exit_code=%v (want 3 READONLY_VIOLATION)", m["exit_code"])
-	}
-	_ = code
 }
 
 // TestDBRedisTTLQuery TTL/PTTL 是读命令：db.query 放行（ADR-015 修正）。

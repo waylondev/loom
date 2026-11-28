@@ -45,7 +45,7 @@ func Run(args []string) int {
 		// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
 		if !envelope.Emitted() {
 			fmt.Fprintln(os.Stderr, "loom:", err)
-			envelope.Emit(envelope.Fail(commandForArgs(args), "BAD_ARGUMENT",
+			envelope.Emit(envelope.Fail(commandForArgs(root, args), "BAD_ARGUMENT",
 				err.Error(), envelope.ExitBadArgs, 0))
 		}
 	}
@@ -53,22 +53,20 @@ func Run(args []string) int {
 	return envelope.LastExit()
 }
 
-// commandForArgs 从原始参数推断信封 command 字段（仅用于宿主侧错误兜底）。
-func commandForArgs(args []string) string {
-	parts := make([]string, 0, 2)
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		parts = append(parts, a)
-		if len(parts) == 2 {
-			break
-		}
-	}
-	if len(parts) == 0 {
+// commandForArgs 解析信封 command 字段（仅用于 cobra 未进入 RunE 时的错误兜底）。
+//
+// 交给 cobra 的 Find 解析，而不是自己扫参数：flag 的值（如 `--home .`）会被误当成
+// 子命令名（曾产出 `"..db"`），自己写解析器等于复制一份 cobra 的规则（DRY/KISS）。
+func commandForArgs(root *cobra.Command, args []string) string {
+	c, _, err := root.Find(args)
+	if err != nil || c == nil {
 		return "loom"
 	}
-	return strings.Join(parts, ".")
+	path := strings.TrimSpace(strings.TrimPrefix(c.CommandPath(), c.Root().Name()))
+	if path == "" {
+		return "loom"
+	}
+	return strings.ReplaceAll(path, " ", ".")
 }
 
 // env 收集宿主运行环境。

@@ -40,7 +40,7 @@ func newEchoCmd() *cobra.Command {
 				s.extraEnv = append(s.extraEnv, "LOOM_ECHO_CHAOS=1")
 			}
 
-			envelope.Emit(s.run(false, func(cl *runtime.Client) (any, error) {
+			envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
 				got, err := cl.RPC().Echo(s.ctx, msg)
 				if err != nil {
 					return nil, err

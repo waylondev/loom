@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -150,89 +149,6 @@ instances:
 	}
 }
 
-// ---- R1：损坏策略 → POLICY_INVALID(1)，不是静默全只读 ----
-
-func TestCorruptPolicyRejected(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 db-file 插件构建")
-	}
-	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
-	dbPath := filepath.Join(home, "demo.db")
-	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
-		t.Fatalf("initdb: %v\n%s", err, b)
-	}
-	writeConfig(t, home, fmt.Sprintf(`version: 1
-instances:
-  - id: demo
-    plugin: "db:file"
-    config:
-      dsn: '%s'
-`, strings.ReplaceAll(dbPath, `\`, `/`)))
-	// 策略文件 YAML 破损
-	if err := os.WriteFile(filepath.Join(home, "write-policy.yaml"), []byte("allow: [unclosed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, code := runCLI("--home", home, "db", "write", "--instance", "demo",
-		"--sql", "INSERT INTO users (name) VALUES ('x')")
-	m := parseEnv(t, out)
-	errObj, _ := m["error"].(map[string]any)
-	if errObj == nil || errObj["code"] != "POLICY_INVALID" {
-		t.Fatalf("want POLICY_INVALID, got %s", out)
-	}
-	if code != 1 {
-		t.Errorf("process exit=%d (want 1)", code)
-	}
-}
-
-// ---- ADR-019：05 §2 规范写法（allow 列表 + service 维度）在真实链路上生效 ----
-
-func TestPolicySpecFormatE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 db-file 插件构建")
-	}
-	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
-	dbPath := filepath.Join(home, "demo.db")
-	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
-		t.Fatalf("initdb: %v\n%s", err, b)
-	}
-	writeConfig(t, home, fmt.Sprintf(`version: 1
-instances:
-  - id: demo
-    plugin: "db:file"
-    config:
-      dsn: '%s'
-`, strings.ReplaceAll(dbPath, `\`, `/`)))
-
-	// 规范写法：allow 列表 + service/instance/operations
-	policy := `version: 1
-allow:
-  - service: "db.write"
-    instance: "demo"
-    operations: ["INSERT"]
-`
-	if err := os.WriteFile(filepath.Join(home, "write-policy.yaml"), []byte(policy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	out, code := runCLI("--home", home, "db", "write", "--instance", "demo",
-		"--sql", "INSERT INTO users (name) VALUES ('spec-format')")
-	if code != 0 {
-		t.Fatalf("INSERT under spec format must be allowed: exit=%d out=%s", code, out)
-	}
-	// 未在 operations 的动词仍拒绝（§2.4 维度强制）
-	out, code = runCLI("--home", home, "db", "write", "--instance", "demo",
-		"--sql", "DELETE FROM users")
-	m := parseEnv(t, out)
-	errObj, _ := m["error"].(map[string]any)
-	if errObj == nil || errObj["code"] != "READONLY_VIOLATION" || code != 3 {
-		t.Fatalf("DELETE must be denied by dimension: %s", out)
-	}
-}
-
 // ---- 05 §1.7：path 越界在宿主层拒绝（不依赖插件/服务端） ----
 
 func TestFilePathViolationHostSide(t *testing.T) {
@@ -317,7 +233,7 @@ instances: []
 	}
 }
 
-// ---- 环境最小化：插件进程不得看到 LOOM_WRITE_POLICY（T9） ----
+// ---- 环境最小化：插件进程只收到显式白名单环境 ----
 
 func TestPluginEnvNoPolicyLeak(t *testing.T) {
 	if runtime.GOOS != "windows" {
@@ -331,11 +247,11 @@ instances:
   - id: main
     plugin: "echo:echo"
 `)
-	// echo 插件在 LOOM_ECHO_CHAOS=1 时向 stdout 打非 JSON 行；这里利用其
-	// "只收到显式白名单环境"的语义：宿主把 LOOM_WRITE_POLICY 设在自身环境里，
-	// 插件若继承到，会因 LOOM_ECHO_CHAOS 一起继承而污染 stdout → PLUGIN_CRASHED。
-	t.Setenv("LOOM_WRITE_POLICY", filepath.Join(home, "write-policy.yaml"))
-	t.Setenv("LOOM_ECHO_CHAOS", "0") // 不污染；仅证明宿主不会把 LOOM_* 传下去
+	// 宿主环境里存在 LOOM_* 与业务变量时，插件不得继承（否则 LOOM_ECHO_CHAOS
+	// 会随继承一起生效，污染 stdout → PLUGIN_CRASHED）。
+	t.Setenv("LOOM_HOME", home)
+	t.Setenv("SECRET_TOKEN", "should-not-leak")
+	t.Setenv("LOOM_ECHO_CHAOS", "0")
 	out, code := runCLI("--home", home, "echo", "hi", "--instance", "main")
 	if code != 0 {
 		t.Fatalf("echo failed: exit=%d out=%s", code, out)
@@ -393,8 +309,8 @@ instances:
       dsn: '%s'
 `, strings.ReplaceAll(dbPath, `\`, `/`)))
 
-	// 守卫拒绝（exit 3）与插件侧错误都必须能定位到 instance/plugin
-	for _, sql := range []string{"DELETE FROM users", "SELECT * FROM no_such_table"} {
+	// 查询/写两类驱动错误都必须能定位到 instance/plugin
+	for _, sql := range []string{"SELECT * FROM no_such_table", "INSERT INTO no_such_table VALUES (1)"} {
 		out, _ := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", sql)
 		m := parseEnv(t, out)
 		if m["ok"] != false {

@@ -83,7 +83,7 @@ type Instance struct {
 	// Credentials 是命名凭据引用（env:/file:/keyring:，05 §3 权威）。
 	Credentials map[string]string `yaml:"credentials"`
 
-	// Root 是 file 类实例的工作根（路径越界守卫，05 §1.7）。
+	// Root 是 file 类实例的工作根（声明式边界：越界 → PATH_VIOLATION，05 §2）。
 	Root string `yaml:"root,omitempty"`
 }
 

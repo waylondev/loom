@@ -39,7 +39,13 @@ func NewClient(rc *rpc.Client) *Client {
 func (c *Client) call(ctx context.Context, method string, args, reply any) error {
 	ch := make(chan error, 1)
 	go func() {
-		ch <- types.DecodeWireError(c.rpc.Call(c.name+"."+method, args, reply))
+		if err := types.DecodeWireError(c.rpc.Call(c.name+"."+method, args, reply)); err != nil {
+			ch <- err
+			return
+		}
+		// 解码后规整空切片：gob 会把它变回 nil，对 agent 就是 null（types.NormalizeJSON）
+		types.NormalizeJSON(reply)
+		ch <- nil
 	}()
 	select {
 	case err := <-ch:

@@ -1,6 +1,8 @@
 package types
 
 import (
+	"bytes"
+	"encoding/gob"
 	"errors"
 	"testing"
 )
@@ -16,7 +18,7 @@ func TestDecodeWireError(t *testing.T) {
 		{errors.New("CONNECT_FAILED: dial tcp: refused"), ErrConnectFailed, "dial tcp: refused"},
 		{errors.New("SERVICE_NOT_AVAILABLE: db.write not implemented"), ErrServiceNotAvailable, "db.write not implemented"},
 		{errors.New("PATH_VIOLATION: escaping root"), ErrPathViolation, "escaping root"},
-		{errors.New("READONLY_VIOLATION: connection is read-only"), ErrReadOnlyViolation, "connection is read-only"},
+		{errors.New("BAD_ARGUMENT: --sql required"), ErrBadArgument, "--sql required"},
 		// 未知前缀 → GENERIC（不猜）
 		{errors.New("plugin x: handshake failed"), ErrGeneric, "plugin x: handshake failed"},
 		{errors.New("dial tcp 127.0.0.1:1: connect: connection refused"), ErrGeneric, "dial tcp 127.0.0.1:1: connect: connection refused"},
@@ -67,4 +69,33 @@ func TestIsKnownCode(t *testing.T) {
 	if IsKnownCode("NOT_A_CODE") {
 		t.Error("unknown code must not be trusted")
 	}
+}
+
+// TestNormalizeJSONEmptySlices gob 把零长切片还原成 nil，对 agent 就是 JSON null；
+// NormalizeJSON 必须在解码点把它变回空数组（03 §2.3 字段集恒定）。
+func TestNormalizeJSONEmptySlices(t *testing.T) {
+	src := QueryResult{Columns: []string{"body"}, Rows: [][]any{}} // 0 行结果集
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(&src); err != nil {
+		t.Fatal(err)
+	}
+	var out QueryResult
+	if err := gob.NewDecoder(&buf).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Rows != nil {
+		t.Skip("gob 保留了空切片，本环境无需规整")
+	}
+	NormalizeJSON(&out)
+	if out.Rows == nil || len(out.Rows) != 0 {
+		t.Errorf("rows must be empty slice, got %#v", out.Rows)
+	}
+	if len(out.Columns) != 1 {
+		t.Errorf("columns must be preserved, got %#v", out.Columns)
+	}
+	// 非结构体/非指针入参不得 panic
+	NormalizeJSON(nil)
+	NormalizeJSON("x")
+	var s string
+	NormalizeJSON(&s)
 }

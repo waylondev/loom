@@ -64,17 +64,20 @@ func TestConnectUnreachable(t *testing.T) {
 	}
 }
 
-// TestPublishRejectedWhenReadOnly WriteAllowed=false → READONLY_VIOLATION（05 §1.5）。
-func TestPublishRejectedWhenReadOnly(t *testing.T) {
-	i := &impl{conns: map[string]*conn{"demo": {brokers: []string{"127.0.0.1:9092"}}}}
+// TestPublishRequiresConnection 未 Connect 的 instance → UNKNOWN_INSTANCE。
+//
+// 同时是"插件内没有授权闸门"的反向证据：Publish 只会因为**路由**失败，
+// 不会因为"宿主没放行"失败——能否写由 Kafka ACL 决定（ADR-027）。
+func TestPublishRequiresConnection(t *testing.T) {
+	i := &impl{conns: map[string]*conn{}}
 	_, err := i.Publish(context.Background(), types.PublishRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		Topic:           "events.new",
 		Value:           []byte("x"),
 	})
 	pe, ok := err.(*types.PluginError)
-	if !ok || pe.Code != types.ErrReadOnlyViolation {
-		t.Fatalf("code=%v (want READONLY_VIOLATION)", err)
+	if !ok || pe.Code != types.ErrUnknownInstance {
+		t.Fatalf("code=%v (want UNKNOWN_INSTANCE)", err)
 	}
 }
 
@@ -105,14 +108,11 @@ func TestTopicPrefix(t *testing.T) {
 	}
 }
 
-// TestManifestContract manifest 自述契约（MQ 无 SQL → 不声明 sql_param）。
+// TestManifestContract manifest 自述契约（能力名归属 + 入参 schema 自述）。
 func TestManifestContract(t *testing.T) {
 	m := manifestJSON()
 	if m.Kind != "mq" || m.Driver != "kafka" {
 		t.Errorf("kind/driver=%s/%s", m.Kind, m.Driver)
-	}
-	if m.Guard.SQLParam != "" {
-		t.Error("mq capability must not declare guard.sql_param")
 	}
 	for _, c := range m.Capabilities {
 		if !strings.HasPrefix(c, "mq.") {

@@ -144,17 +144,13 @@ func newStatusCmd() *cobra.Command {
 					instances = append(instances, entry)
 					continue
 				}
-				// manifest 有效 → ready（版本/能力/守卫声明齐全）
+				// manifest 有效 → ready（版本/能力声明齐全）
 				entry["state"] = "ready"
 				entry["detail"] = ""
 				entry["version"] = m.Version
 				entry["sdk_version"] = m.SDKVersion
 				entry["sdk_compatible"] = m.SDKVersion == types.SDKVersion
 				entry["capabilities"] = m.Capabilities
-				entry["guard"] = map[string]any{
-					"sql_param": m.Guard.SQLParam,
-					"dialect":   m.Guard.Dialect,
-				}
 				if entry["sdk_compatible"] != true {
 					entry["state"] = "error"
 					entry["detail"] = "sdk_version incompatible (host requires 0.1.0)"

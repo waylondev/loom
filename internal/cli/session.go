@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +12,6 @@ import (
 	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/credentials"
 	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/policy"
 	"github.com/loom-cli/loom/internal/registry"
 	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
@@ -22,23 +19,23 @@ import (
 
 // session 是一次能力调用的完整执行上下文。
 //
-// **这是 08 §2.1「标准插件流程」的唯一实现**（一切皆插件 · 宿主零驱动）。
-// 流程按"宿主可得信息的确定性"分三层（ADR-020：校验分层，错误优先级单调）：
+// **这是「标准插件流程」的唯一实现**（一切皆插件 · 宿主零驱动）。
+// 流程按"宿主可得信息的确定性"分三层（校验分层：错误优先级单调）：
 //
 //	L1 实例解析（newSession）：--instance → config.Load → findInstance → parseRef
-//	L2 本地守卫（调用方在 newSession 之后、bind 之前）：
-//	   guardGeneric（参数形状/限额）、resolvePath（file root 边界，05 §1.7）
+//	L2 本地校验（调用方在 newSession 之后、bind 之前）：
+//	   参数形状（空 SQL/空 topic）、pathroot.Within（file root 边界）
 //	   —— 只依赖 config，**不依赖插件是否安装**，故 PATH_VIOLATION/BAD_ARGUMENT
 //	   不会被 PLUGIN_UNAVAILABLE 掩盖
 //	L3 插件绑定（bind）：registry.Find → registry.ReadManifest → 能力声明二分
-//	L4 方言守卫 + 策略（调用方在 bind 之后）：guardSQL（需 manifest guard.sql_param
-//	   / guard.dialect，ADR-013）→ policy 维度放行（宿主强制，插件无判定权）
-//	L5 执行（run）：runtime.Spawn（最小环境 + cookie）→ RPC Connect
-//	   → 能力 RPC（Plugin.*）→ stdout 纯净校验（ADR-006）→ 单 JSON 信封
+//	L4 执行（run）：runtime.Spawn（最小环境 + cookie）→ RPC Connect
+//	   → 能力 RPC（Plugin.*）→ stdout 纯净校验 → 单 JSON 信封
 //
-// db / mq / file / echo 四类命令只提供**命令面**（flag → 请求）与**能力语义**
-// （哪些参数进守卫、哪些维度进策略），不各自复制这条流程——新增 kind/驱动
-// 只需接线命令到 session，不新增执行路径（ADR-014 的落地前提）。
+// 授权不在任何一层：能否写由目标系统自身的账号权限决定（数据库 GRANT、
+// SFTP chroot、Kafka ACL）。loom 只做传输、隔离与信封纪律。
+//
+// db / mq / file / echo 四类命令只提供**命令面**（flag → 请求）与参数形状校验，
+// 不各自复制这条流程——新增 kind/驱动只需接线命令到 session。
 type session struct {
 	start      time.Time
 	kind       string // db / mq / file / echo
@@ -65,8 +62,8 @@ type session struct {
 
 // newSession 执行 L1（不拉起进程、不定位插件）：解析实例、装配超时上下文。
 //
-// 此阶段只读 config，因此调用方可紧接着做 L2 本地守卫，
-// 让参数/路径结论先于插件定位产生（ADR-020）。
+// 此阶段只读 config，因此调用方可紧接着做 L2 本地参数/路径校验，
+// 让参数结论先于插件定位产生（ADR-020）。
 func newSession(cmd *cobra.Command, kind, capability, instance string) (*session, *envelope.Envelope) {
 	s := &session{
 		start:       time.Now(),
@@ -111,7 +108,7 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 }
 
 // bind 执行 L3：定位插件二进制、读取并校验 manifest、校验能力声明。
-// 放在 L2 本地守卫之后 —— 插件安装状态不得掩盖参数/路径结论（ADR-020）。
+// 放在 L2 本地参数/路径校验之后 —— 插件安装状态不得掩盖参数结论（ADR-020）。
 func (s *session) bind() *envelope.Envelope {
 	var err error
 	if s.bin, err = registry.Find(s.kind, s.driver, s.env.pluginDir); err != nil {
@@ -120,7 +117,7 @@ func (s *session) bind() *envelope.Envelope {
 	if s.manifest, err = registry.ReadManifest(s.bin, nil); err != nil {
 		return s.fail("PLUGIN_UNAVAILABLE", "read manifest failed: "+err.Error())
 	}
-	// 能力声明二分（05 §2.3）：未声明 → SERVICE_NOT_AVAILABLE(4)
+	// 能力声明二分（05 §2）：未声明 → SERVICE_NOT_AVAILABLE(4)
 	if !hasCap(s.manifest.Capabilities, s.capability) {
 		return s.fail("SERVICE_NOT_AVAILABLE",
 			"capability "+s.capability+" 未由插件 "+s.inst.Plugin+" 声明")
@@ -136,16 +133,15 @@ func (s *session) fail(code, msg string) *envelope.Envelope {
 	return envelope.FailOn(s.capability, s.instance, s.pluginID, code, msg, s.ms())
 }
 
-// connConfig 组装连接描述符（04 §4.1 + ADR-018）。
+// connConfig 组装连接描述符。
 //
 // 值去向：
 //   - DSN：`dsn` 键（凭据解析值优先于 instance.config）；file 类缺省为 root；
 //   - Params：instance.config 全部键的平面化字符串（序列以 `,` 连接、嵌套用 JSON）
 //     与 credentials 解析结果（同名键）并入，供插件读取 broker 列表、root、账号等；
-//   - 内联凭据引用（05 §3.2：`dsn: "env:PROD_PG_DSN"`、`brokers: ["env:KAFKA_BROKERS"]`）
-//     在组装期解析为明文，明文只进本次 RPC 报文，**绝不**进插件 cmd.Env（T9）；
-//   - WriteAllowed：宿主策略计算结果（N5；插件只得到结论）。
-func (s *session) connConfig(writeAllowed bool) (types.ConnConfig, error) {
+//   - 内联凭据引用（`dsn: "env:PROD_PG_DSN"`、`brokers: ["env:KAFKA_BROKERS"]`）
+//     在组装期解析为明文，明文只进本次 RPC 报文，**绝不**进插件 cmd.Env。
+func (s *session) connConfig() (types.ConnConfig, error) {
 	credVals, err := credentials.ResolveAll(s.inst.Credentials)
 	if err != nil {
 		return types.ConnConfig{}, err
@@ -172,10 +168,9 @@ func (s *session) connConfig(writeAllowed bool) (types.ConnConfig, error) {
 		}
 	}
 	return types.ConnConfig{
-		DSN:          dsn,
-		Params:       params,
-		WriteAllowed: writeAllowed,
-		Timeout:      s.timeout,
+		DSN:     dsn,
+		Params:  params,
+		Timeout: s.timeout,
 	}, nil
 }
 
@@ -243,33 +238,15 @@ func resolveInlineRef(v string) (string, error) {
 	return val, nil
 }
 
-// policyPath 解析写策略路径（05 §2 来源顺序）：LOOM_WRITE_POLICY 优先，其次默认路径。
-func policyPath(home string) string {
-	if v := os.Getenv("LOOM_WRITE_POLICY"); v != "" {
-		return v
-	}
-	return filepath.Join(home, "write-policy.yaml")
-}
-
-// loadWritePolicy 读取写策略（05 §2 来源顺序：LOOM_WRITE_POLICY → 默认路径 → 无=全只读）。
-// 解析失败/策略非法 → POLICY_INVALID(1)，拒绝执行（R1 fail-closed）。
-func (s *session) loadWritePolicy() (*policy.Policy, *envelope.Envelope) {
-	p, err := policy.Load(policyPath(s.env.home))
-	if err != nil {
-		return nil, s.fail("POLICY_INVALID", "write policy invalid (R1): "+err.Error())
-	}
-	return p, nil
-}
-
 // run 执行流程后半段：拉起插件 → 连接 → 能力 RPC → stdout 校验 → 成功信封。
 //
 // 错误码语义：
 //   - 凭据解析失败 → CREDENTIAL_NOT_FOUND(4)；
 //   - 插件拉起/握手失败 → PLUGIN_UNAVAILABLE(4)（runtime 自带 SDK 版本/超时映射）；
-//   - Connect 失败 → CONNECT_FAILED(5)（插件可返回更具体的码，ADR-017 保真）；
-//   - 能力返回错误 → 插件错误码原样透传（ADR-017）。
-func (s *session) run(writeAllowed bool, call func(*runtime.Client) (any, error)) *envelope.Envelope {
-	connCfg, cerr := s.connConfig(writeAllowed)
+//   - Connect 失败 → CONNECT_FAILED(5)（插件可返回更具体的码）；
+//   - 能力返回错误 → 插件错误码原样透传（含驱动自身的权限/语法错误）。
+func (s *session) run(call func(*runtime.Client) (any, error)) *envelope.Envelope {
+	connCfg, cerr := s.connConfig()
 	if cerr != nil {
 		return s.fail("CREDENTIAL_NOT_FOUND", cerr.Error())
 	}
@@ -280,7 +257,7 @@ func (s *session) run(writeAllowed bool, call func(*runtime.Client) (any, error)
 		ExtraEnv:   s.extraEnv,
 	})
 	if serr != nil {
-		return s.fail(typesCode(serr), serr.Error())
+		return s.fail(typesCode(serr), typesMsg(serr))
 	}
 	defer cl.Close()
 
@@ -291,7 +268,7 @@ func (s *session) run(writeAllowed bool, call func(*runtime.Client) (any, error)
 	}
 	res, err := call(cl)
 	if err != nil {
-		return s.fail(typesCode(err), err.Error())
+		return s.fail(typesCode(err), typesMsg(err))
 	}
 	// ADR-006：先回收进程（管道 EOF 排空全部输出）再判 stdout 污染，
 	// 避免"RPC 先返回、污染数据后到"的竞态漏判。

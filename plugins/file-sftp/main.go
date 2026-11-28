@@ -1,12 +1,11 @@
 // Command loom-plugin-file-sftp 是 SFTP 文件插件（M3 第一方驱动）。
 //
-// 能力：file.list / file.open / file.write / file.delete（manifest 不声明 guard.sql_param：
-// file 能力无 SQL 文法；root 边界由宿主 guard 做语法层校验，05 §1.7）。
+// 能力：file.list / file.open / file.write / file.delete。
 //
-// 安全模型（05 §1.5/§1.7）：
-//   - SFTP 协议层**没有**"只读连接"开关，因此写保护是：宿主 paths 策略（第一道）+
-//     插件内 `WriteAllowed==false` 拒绝写（第二道）+ 服务端 chroot/jail（唯一物理防线，
-//     文档 MUST：§3.4）；
+// 边界模型：
+//   - root 边界由宿主做语法层归一化（instance 的 root 字段）；
+//   - 权限由 SFTP 账号与服务端 chroot/jail 决定（唯一物理防线）——
+//     插件与宿主都不做二次授权判定；
 //   - 插件把宿主归一化后的绝对路径**折回 root 相对路径**再发给服务端，使服务端 jail
 //     的工作目录语义生效（避免绝对路径直通）。
 package main
@@ -43,20 +42,13 @@ type manifest struct {
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
-	Guard         guardDecl                  `json:"guard"`
-}
-
-type guardDecl struct {
-	SQLParam string `json:"sql_param"`
-	Dialect  string `json:"dialect,omitempty"`
 }
 
 // conn 是单 instance 的 SFTP 会话。
 type conn struct {
-	ssh          *ssh.Client
-	client       *sftp.Client
-	root         string // 远端根（instance config root）
-	writeAllowed bool
+	ssh    *ssh.Client
+	client *sftp.Client
+	root   string // 远端根（instance config root）
 }
 
 // impl 是 file 能力实现（通配实例 "*"；per-instance 会话表自管，ADR-010）。
@@ -80,7 +72,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		host = cfg.DSN
 	}
 	if host == "" {
-		return types.E(types.ErrBadArgument, "file-sftp: host 必须配置（instance config host 或 dsn）")
+		return types.E(types.ErrBadArgument, "host 必须配置（instance config host 或 dsn）")
 	}
 	port := p["port"]
 	if port == "" {
@@ -102,11 +94,11 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if keyPath := p["private_key"]; keyPath != "" {
 		b, err := os.ReadFile(keyPath)
 		if err != nil {
-			return types.E(types.ErrCredentialNotFound, "file-sftp: 读取 private_key 失败: "+err.Error())
+			return types.E(types.ErrCredentialNotFound, err.Error())
 		}
 		signer, err := ssh.ParsePrivateKey(b)
 		if err != nil {
-			return types.E(types.ErrCredentialNotFound, "file-sftp: 解析 private_key 失败: "+err.Error())
+			return types.E(types.ErrCredentialNotFound, err.Error())
 		}
 		auths = append(auths, ssh.PublicKeys(signer))
 	}
@@ -115,7 +107,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	if len(auths) == 0 {
 		return types.E(types.ErrCredentialNotFound,
-			"file-sftp: 需要 private_key 或 password（credentials 解析后经 ConnConfig.Params 传入）")
+			"需要 private_key 或 password（credentials 解析后经 ConnConfig.Params 传入）")
 	}
 
 	hostKeyCb, err := hostKeyCallback(p["host_key"])
@@ -134,12 +126,12 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	sshCl, err := ssh.Dial("tcp", addr, sc)
 	if err != nil {
-		return types.E(types.ErrConnectFailed, "file-sftp: ssh dial "+addr+" 失败: "+err.Error())
+		return types.E(types.ErrConnectFailed, err.Error())
 	}
 	cl, err := sftp.NewClient(sshCl)
 	if err != nil {
 		_ = sshCl.Close()
-		return types.E(types.ErrConnectFailed, "file-sftp: sftp 子系统握手失败: "+err.Error())
+		return types.E(types.ErrConnectFailed, err.Error())
 	}
 
 	i.mu.Lock()
@@ -149,10 +141,9 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		_ = old.ssh.Close()
 	}
 	i.conns[instanceID] = &conn{
-		ssh:          sshCl,
-		client:       cl,
-		root:         path.Clean("/" + strings.ReplaceAll(root, "\\", "/")),
-		writeAllowed: cfg.WriteAllowed,
+		ssh:    sshCl,
+		client: cl,
+		root:   path.Clean("/" + strings.ReplaceAll(root, "\\", "/")),
 	}
 	return nil
 }
@@ -166,11 +157,11 @@ func hostKeyCallback(b64 string) (ssh.HostKeyCallback, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return nil, types.E(types.ErrBadArgument, "file-sftp: host_key 不是合法 base64: "+err.Error())
+		return nil, types.E(types.ErrBadArgument, err.Error())
 	}
 	pk, _, _, _, err := ssh.ParseAuthorizedKey(raw)
 	if err != nil {
-		return nil, types.E(types.ErrBadArgument, "file-sftp: host_key 解析失败: "+err.Error())
+		return nil, types.E(types.ErrBadArgument, err.Error())
 	}
 	return ssh.FixedHostKey(pk), nil
 }
@@ -181,7 +172,7 @@ func (i *impl) get(instanceID string) (*conn, error) {
 	defer i.mu.Unlock()
 	c, ok := i.conns[instanceID]
 	if !ok {
-		return nil, types.E(types.ErrUnknownInstance, "file-sftp: no session for instance "+instanceID)
+		return nil, types.E(types.ErrUnknownInstance, "no session for instance "+instanceID)
 	}
 	return c, nil
 }
@@ -201,11 +192,11 @@ func (c *conn) rel(p string) (string, error) {
 	}
 	if !strings.HasPrefix(pp, prefix) {
 		return "", types.E(types.ErrPathViolation,
-			"file-sftp: path 越界（root="+c.root+" target="+pp+"，05 §1.7）")
+			"path 越界（root="+c.root+" target="+pp+"，05 §1.7）")
 	}
 	rel := strings.TrimPrefix(pp, prefix)
 	if rel == "" || strings.HasPrefix(rel, "..") {
-		return "", types.E(types.ErrPathViolation, "file-sftp: path 越界: "+pp)
+		return "", types.E(types.ErrPathViolation, "path 越界: "+pp)
 	}
 	return rel, nil
 }
@@ -271,15 +262,11 @@ func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResu
 	return res, nil
 }
 
-// Write 写文件（宿主策略已放行；WriteAllowed=false 时拒绝，05 §1.5）。
+// Write 写文件。
 func (i *impl) Write(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error) {
 	c, err := i.get(req.InstanceID)
 	if err != nil {
 		return nil, err
-	}
-	if !c.writeAllowed {
-		return nil, types.E(types.ErrReadOnlyViolation,
-			"file-sftp: write denied (WriteAllowed=false; SFTP 无连接级只读，依赖策略+插件双重校验)")
 	}
 	rel, err := c.rel(req.Path)
 	if err != nil {
@@ -309,10 +296,6 @@ func (i *impl) Delete(ctx context.Context, req types.DeleteRequest) (*types.Empt
 	if err != nil {
 		return nil, err
 	}
-	if !c.writeAllowed {
-		return nil, types.E(types.ErrReadOnlyViolation,
-			"file-sftp: delete denied (WriteAllowed=false)")
-	}
 	rel, err := c.rel(req.Path)
 	if err != nil {
 		return nil, err
@@ -335,12 +318,9 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-// fsErr 把文件系统错误规整为稳定 code。
+// fsErr 保留 SFTP 客户端的原始报错文本（含状态码与消息），不做改写。
 func fsErr(op, p string, err error) error {
-	if os.IsNotExist(err) {
-		return types.E(types.ErrGeneric, "file-sftp: "+op+" "+p+": not found")
-	}
-	return types.E(types.ErrGeneric, "file-sftp: "+op+" "+p+" 失败: "+err.Error())
+	return types.E(types.ErrGeneric, err.Error())
 }
 
 func main() {
@@ -398,7 +378,5 @@ func manifestJSON() manifest {
 				"additionalProperties": false
 			}`),
 		},
-		// file 能力无 SQL 文法：guard.sql_param 留空（04 §3 条款 5：无 SQL 的能力不需声明）
-		Guard: guardDecl{},
 	}
 }

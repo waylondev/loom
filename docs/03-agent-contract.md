@@ -43,12 +43,15 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
   "instance": "prod-pg",
   "plugin": "db-postgres",
   "result": null,
-  "error": { "code": "READONLY_VIOLATION", "message": "DELETE not allowed in read-only mode" },
+  "error": { "code": "GENERIC", "message": "SQL logic error: no such table: users (1)" },
   "warnings": [],
   "metrics": { "duration_ms": 1 },
-  "exit_code": 3
+  "exit_code": 1
 }
 ```
+
+> `error.message` 是**目标系统/驱动的原文**（N16）：不包装、不加插件名前缀、不"友好化"。
+> Agent 分支看 `code`，人看 `message`——两者职责不混。
 
 ### 2.3 字段定义（draft-07 schema 节选）
 
@@ -67,6 +70,8 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | `exit_code` | int | 成功为 0；失败时与进程退出码恒等（见 §3） | 所有信封都必须出现 |
 
 > **恒等规则**：进程真实退出码 **必等于** 信封内 `exit_code`（成功 0、失败按 §3）；shell 脚本可用 `$?` 或解析 JSON 任一方式分支，两者永不冲突。
+>
+> **数组恒为数组**：`warnings`、`result.columns`、`result.rows`、`result.tables`、`result.entries`、`result.messages` 等数组字段**空时是 `[]`，永不是 `null`**（ADR-030）。agent 不需要 `if x == null` 的防御分支。
 
 ### 2.4 脱敏规则（N9）
 
@@ -79,9 +84,9 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | 码 | 含义 | 信封 error.code 示例 |
 |---|---|---|
 | 0 | 成功 | — |
-| 1 | 通用错误（含策略文件无效） | `GENERIC` / `POLICY_INVALID` |
+| 1 | 通用错误 / 命令被中断 | `GENERIC` / `CANCELLED` |
 | 2 | 参数/用法错误 | `BAD_ARGUMENT` / `UNKNOWN_INSTANCE` |
-| 3 | 守卫拒绝（只读违规或路径越界） | `READONLY_VIOLATION` / `PATH_VIOLATION` |
+| 3 | 声明式边界拒绝（路径越界） | `PATH_VIOLATION` |
 | 4 | 插件不可用/版本不兼容/写能力未装配/凭据不可用/插件崩溃 | `PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE` / `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` |
 | 5 | 连接失败 | `CONNECT_FAILED` |
 | 6 | 超时 | `TIMEOUT`（归属 `host`） |
@@ -91,7 +96,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ### 3.2 error.code 稳定清单（非穷举，语义定死）
 
-`GENERIC`、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`READONLY_VIOLATION`、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §1.7）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3.5）、`POLICY_INVALID`（exit 1，05 §2）、`PLUGIN_CRASHED`、`CANCELLED`。
+`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`CANCELLED`。
 
 - Agent 只依赖 `error.code` 做分支，不解析 `message`（message 仅人类可读，不保证稳定）。
 - 新增 code 属于**向后兼容新增**（见 §6.2）。
@@ -102,60 +107,55 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ```bash
 loom schema                  # 列出全部可用 services 与 instances（command=schema）
-loom schema <service> [--instance <name>]   # 该 service 的 JSON Schema（draft-07，可指定 instance 含实时 policy）
+loom schema <service>        # 该 service 的 JSON Schema（draft-07）
 loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema）
 ```
 
-- `loom schema <service>` **不带 `--instance`** 时：输出合成 schema（draft-07 属性/输出），但 `policy` 块与 `writable` **省略**（策略以 instance 为前提，无 instance 无法计算；Agent 需实例级判断时带 `--instance`）。
+- `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、合成 `output`（对应信封 `result`）、`instances` 列表。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜。
 
 ### 4.2 输出结构（均为信封）
 
-`loom schema`（无参）返回：
+`loom schema`（无参）返回**能力 → 合成 schema** 的映射：
 
 ```json
-{ "ok": true, "command": "schema", "result": {
-  "services": [
-    { "service": "db.query", "instance": "prod-pg", "plugin": "db-postgres",
-      "readonly": true, "writable": false },
-    { "service": "mq.publish", "instance": "events-test", "plugin": "mq-kafka",
-      "readonly": false, "writable": true }
-  ],
-  "instances": ["prod-pg", "events-test"]
-}}
+{ "ok": true, "command": "schema", "instance": "", "plugin": "", "result": {
+  "services": {
+    "db.query": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "db.query",
+      "type": "object",
+      "capability": "db.query",
+      "properties": {
+        "sql":   { "type": "string" },
+        "limit": { "type": "integer" }
+      },
+      "required": ["sql"],
+      "output": { "type": "object", "properties": {
+        "columns":   { "type": "array" },
+        "rows":      { "type": "array" },
+        "row_count": { "type": "integer" }
+      }},
+      "instances": [ { "id": "prod-pg", "plugin": "db:postgres" } ]
+    }
+  }
+}, "exit_code": 0 }
 ```
 
-`loom schema db.query --instance prod-pg` 返回完整 draft-07 schema：
+`loom schema db.query` 返回**同一个 schema 对象**（`command` 为 `schema.db.query`）；`loom schema plugin db:postgres` 返回该插件的 manifest 视图（`kind`/`driver`/`version`/`sdk_version`/`capabilities`/`config_schemas`）。
 
-```json
-{ "ok": true, "command": "schema.db.query", "result": {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "db.query",
-  "type": "object",
-  "properties": {
-    "sql":   { "type": "string", "description": "SQL 语句（只读）", "maxLength": 1048576 },
-    "limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
-  },
-  "required": ["sql"],
-  "output": { "type": "object", "properties": {
-      "columns": { "type": "array" }, "rows": { "type": "array" }, "row_count": { "type": "integer" } }
-  },
-  "readonly": true,
-  "policy": { "service": "db.query", "instance": "prod-pg", "writable": false }
-}}
-```
-
-- `properties` = 入参 schema（来自插件 manifest `configSchema`）；`output` = 该能力返回结构（对应信封 `result`，由 SDK 类型定义合成，见 04 §3）。
-- `readonly`/`policy.writable` 由宿主依据写策略实时计算（Agent 可借此判断该 instance 是否可写，避免先失败再重试）。
-- **侦察面注记（sec L4）**：`writable:true` 暴露了策略放行实例，对"被提示词诱导的 Agent"是可用信号——属设计权衡（Agent 需要自省能力），威胁模型 05 §0 已注明；放宽需 ADR。
+- `properties`/`required` = 入参契约，来自插件 manifest 的 `config_schemas`（ADR-016）；旧插件不声明 → 省略 `properties`（仍输出 `$schema`/`output`）。
+- `output` 由宿主按能力合成，对应信封 `result` 结构。
+- `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）。
+- **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
 
 ### 4.3 自省必须真实
 
-`loom schema` 必须由**宿主读 manifest + capabilities + 写策略实时合成**，不得硬编码；任何插件新增能力 → `loom schema` 立即反映（无需改宿主）。
+`loom schema` 必须由**宿主读 manifest + 配置实例实时合成**，不得硬编码能力清单；任何插件新增能力 → `loom schema` 立即反映（无需改宿主）。
 
 ## 5. 调用约定
 
 - 一次性调用：`loom <kind> <capability> --instance <name> [flags]`；**无 `--json` 标志**——stdout 永远是 JSON 信封（N1），人类可读摘要只经 `LOOM_HUMAN=1` 写 stderr。
-- 无交互：所有输入必须经参数/配置/环境提供；`--yes` 类确认标志应有默认（策略即确认）；没有 TTY 时行为一致。
+- 无交互：所有输入必须经参数/配置/环境提供；不存在确认提示（是否该写由调用方与目标系统决定）；没有 TTY 时行为一致。
 - 超时：默认 30s，可用 `--timeout` 覆盖（上限 300s）；超时信封 `error.code=TIMEOUT`、`exit_code=6`、归属 `host`（不是插件）。`mq.consume` 的能力语义时限用 `--wait`（单次调用内业务等待窗，可 < 宿主超时；ADR-009），不占 `--timeout`。
 - **保留 flag**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留，插件 `configSchema` 不得声明同名（ADR-009/04 §3.6）。
 - `--output`：本版本仅 `json`（默认）；人类阅读用 `LOOM_HUMAN=1` 把人类摘要写 stderr，stdout 仍信封。
@@ -170,7 +170,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 ## 7. 与 05/08 的一致性锚点
 
 - 信封 `exit_code` 常量定义在 [08 §4](08-implementation.md)（Go 常量表）；05/03 引用同一表。
-- 守卫判定（05 §1）产生 `READONLY_VIOLATION`(3)；策略文件无效（05 §2 R1）产生 `POLICY_INVALID`(1)。
+- 路径边界（05 §2）产生 `PATH_VIOLATION`(3)；能力未声明/未实现产生 `SERVICE_NOT_AVAILABLE`(4)。
+- 目标系统拒绝或语句失败统一是 `GENERIC`(1)，`message` 为原始报错（N16/ADR-028）——**不是** loom 自造的只读错误码。
 - 插件崩溃（04 §5）产生 `PLUGIN_CRASHED`(4)。
-- **退出码二分（05 §2.3）**：能力已声明+接口已实现但策略未放行 → `READONLY_VIOLATION`(3)（命令不进传输层）；能力未声明/写接口未实现/kind 不存在 → `SERVICE_NOT_AVAILABLE`(4)（宿主不装配该服务）。
 - 超时/取消（ADR-010）：宿主命令超时 → `TIMEOUT`(6)；信号打断 → `CANCELLED`(1)。

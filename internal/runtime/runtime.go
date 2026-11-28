@@ -8,7 +8,7 @@
 //
 // 安全要点（T9/05 §3.2）：
 //   - SkipHostEnv=true：插件**不继承宿主环境变量**，宿主显式注入白名单；
-//   - LOOM_WRITE_POLICY 与凭据 env:VAR 的 VAR 值**绝不**作为环境变量名注入
+//   - 宿主 LOOM_* 变量与凭据 env:VAR 的 VAR 值**绝不**作为环境变量名注入
 //     （值只能经 config 传递；03 §4.2 侦察面）。
 //   - 插件 stdout 经独立管道监听（ADR-006）：协议行之后的任何额外 stdout
 //     输出 → 判 PLUGIN_CRASHED（由 CLI 在命令完成后查 StdoutOK）。
@@ -73,7 +73,7 @@ type Options struct {
 // inheritEnvKeys 是唯一允许继承给插件进程的宿主环境变量名（T9 / 05 §3.2.M）。
 //
 // 原则：只保留**运行时必需**的定位类变量（可执行文件查找、临时目录、家目录），
-// 与"业务/安全"相关的变量一律不透传——`LOOM_*`（含 `LOOM_WRITE_POLICY`）、
+// 与"业务/安全"相关的变量一律不透传——`LOOM_*`、
 // `env:VAR` 凭据的 VAR 名、代理/证书变量都不在表内。业务参数一律经
 // ConnConfig（RPC）传递，不借道环境变量。
 var inheritEnvKeys = []string{
@@ -87,7 +87,7 @@ var inheritEnvKeys = []string{
 // MinimalEnv 构造插件进程的最小环境：白名单继承 + 调用方显式注入的 extra。
 //
 // 宿主自身的 `os.Environ()` **绝不**整体传递（M4/T9 验收：插件
-// `/proc/<pid>/environ` 读不到 `env:VAR` 凭据与 `LOOM_WRITE_POLICY`）。
+// `/proc/<pid>/environ` 读不到 `env:VAR` 凭据与 `LOOM_*`）。
 func MinimalEnv(extra []string) []string {
 	env := make([]string, 0, len(inheritEnvKeys)+len(extra))
 	for _, k := range inheritEnvKeys {

@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/loom-cli/loom/internal/guard"
 	loomrt "github.com/loom-cli/loom/internal/runtime"
 )
 
@@ -32,22 +31,8 @@ type Manifest struct {
 
 	// ConfigSchemas（ADR-016）：capability → 入参 JSON Schema（draft-07）。
 	// 宿主 `loom schema <service>` 据此合成 draft-07 properties（03 §4.2）。
-	// 向后兼容新增：旧插件不声明（nil）→ schema 省略 properties（仍输出 $schema/output/readonly）。
+	// 向后兼容新增：旧插件不声明（nil）→ schema 省略 properties（仍输出 $schema/output）。
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
-
-	// Guard 是守卫相关声明（04 §3 / 05 §1.1 权威）。
-	Guard Guard `json:"guard"`
-}
-
-// Guard 是 manifest 里的守卫声明。
-type Guard struct {
-	// SQLParam 声明哪个 config 参数持有 SQL 文本（05 §1.1 fail-closed）。
-	// 举例：db 类 query/write 能力 MUST 声明；缺失 → 拒绝加载。
-	SQLParam string `json:"sql_param"`
-
-	// Dialect 声明 db 能力的文法方言（ADR-013）：generic/postgres/mysql/oracle/redis。
-	// 宿主 guard.Check 按它分派分类器（redis = 命令文法）。缺省 generic（fail-closed）。
-	Dialect string `json:"dialect,omitempty"`
 }
 
 // Capability 名常量（04 §4/§5 权威）。
@@ -103,11 +88,11 @@ func Find(kind, driver, dir string) (string, error) {
 
 // ReadManifest 读插件的 manifest（执行 `validate` 子命令，取其 stdout JSON）。
 //
-// **插件不可信**：manifest 内容仅作声明，不作为守卫依据（守卫在宿主）。
+// **插件不可信**：manifest 内容仅作声明，不作执行依据（路径边界在宿主 pathroot）。
 // validate 的输出被当作 JSON 解析；解析失败 → 插件不可用。
 //
 // **环境最小化（T9）**：validate 同样是**插件进程**，不得继承宿主环境
-// （否则 `env:VAR` 凭据与 `LOOM_WRITE_POLICY` 会泄给插件）。
+// （否则 `env:VAR` 凭据与宿主 `LOOM_*` 变量会泄给插件）。
 func ReadManifest(bin string, extraEnv []string) (*Manifest, error) {
 	cmd := exec.Command(bin, "validate")
 	cmd.Env = loomrt.MinimalEnv(extraEnv)
@@ -147,8 +132,6 @@ func (m *Manifest) Validate() error {
 	// 每个 capability 必须是 <kind>.<name>：两段非空、仅 [a-z0-9._-]、'.' 恰好一个；
 	// 且前缀必须等于 manifest 声明的 Kind（db 插件不得声明 mq.consume，防跨 kind 伪装）。
 	// 新 kind/能力（nosql.query、cache.get…）格式合法 + 前缀归属即通过（宿主装配见 ADR-014）。
-	declaresSQL := false
-	declaresDB := false
 	kindOK := validNameSegment(m.Kind)
 	for _, c := range m.Capabilities {
 		if !validCapability(m.Kind, c) {
@@ -158,23 +141,6 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("invalid capability %q (ADR-013: must be %q.<name>, two non-empty [a-z0-9._-] segments, exactly one '.')",
 				c, m.Kind)
 		}
-		switch c {
-		case CapDBQuery, CapDBWrite:
-			declaresSQL = true
-			declaresDB = true
-		case CapDBSchema:
-			declaresDB = true
-		}
-	}
-	// fail-closed：任何 SQL 承载能力必须声明 guard.sqlParam（05 §1.1）
-	if declaresSQL && m.Guard.SQLParam == "" {
-		return fmt.Errorf("manifest declares db capability but guard.sql_param is empty (fail-closed, 05 §1.1)")
-	}
-	// ADR-013：db 能力声明的 guard.dialect 必须是合法枚举（generic/postgres/mysql/oracle/redis）。
-	// 校验范围是**插件级**（任一 db 能力即可）：dialect 是插件自述文法，db.schema-only 插件
-	// 声明非法值同样拒绝（防 typo 静默回退 generic）。缺省 "" 合法 = generic（向后兼容）。
-	if declaresDB && m.Guard.Dialect != "" && !guard.ValidDialect(m.Guard.Dialect) {
-		return fmt.Errorf("manifest declares db capability with invalid guard.dialect %q (ADR-013: generic/postgres/mysql/oracle/redis)", m.Guard.Dialect)
 	}
 	// ADR-016：config_schemas 声明的能力必须也在 capabilities 里（防幽灵 schema）；
 	// 值必须是合法 JSON 对象（draft-07 schema 本体宿主不执行校验，合成时透传）。
