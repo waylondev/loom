@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/loom-cli/loom/internal/guard"
 	"gopkg.in/yaml.v3"
 )
 
@@ -46,7 +47,7 @@ type InstancePolicy struct {
 
 // AllowSpec 放行维度。
 type AllowSpec struct {
-	// Operations 是 db 写允许的操作（R3：仅 INSERT/UPDATE/DELETE/MERGE）。
+	// Operations 是 db 写允许的操作（ADR-015：词表 = guard.WriteOps()，含 SQL 四动词 + redis 写命令）。
 	Operations []string `yaml:"operations,omitempty"`
 
 	// Topics 是 mq.publish 允许的 topic 列表。
@@ -113,15 +114,21 @@ func (p *Policy) normalize() error {
 	return nil
 }
 
-// validateOp 校验操作白名单（DB 写操作词汇表，05 §1.1 / H9）。
+// validateOp 校验操作白名单（ADR-015：词表 = guard.WriteOps() 单一来源）。
+// 允许值 = 守卫写动词（SQL: INSERT/UPDATE/DELETE/MERGE；redis: SET/DEL/EXPIRE…）
+// ∪ 宽泛授权 `*`/`all`。词表随方言扩展（guard 分类器演进即自动进入），宿主零枚举。
 func validateOp(op string) error {
 	switch strings.ToUpper(op) {
-	case "INSERT", "UPDATE", "DELETE", "MERGE":
-		return nil
 	case "*", "ALL":
 		return nil // 宽泛授权（审计标记）
 	}
-	return fmt.Errorf("operation %q not allowed in write policy (allow only INSERT/UPDATE/DELETE/MERGE)", op)
+	u := strings.ToUpper(op)
+	for _, w := range guard.WriteOps() {
+		if u == w {
+			return nil
+		}
+	}
+	return fmt.Errorf("operation %q not in guard write vocabulary (WriteOps: INSERT/UPDATE/DELETE/MERGE + redis write commands)", op)
 }
 
 // isBroad 判断宽泛通配（* / all）。

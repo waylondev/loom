@@ -40,10 +40,10 @@ func newAuditCmd() *cobra.Command {
 				return nil
 			}
 			envelope.Emit(envelope.OK("audit.verify", "", "", map[string]any{
-				"path":       auditPath,
-				"records":    count,
-				"valid":      true,
-				"bad_line":   badLine,
+				"path":     auditPath,
+				"records":  count,
+				"valid":    true,
+				"bad_line": badLine,
 			}, time.Since(start).Milliseconds()))
 			return nil
 		},
@@ -87,13 +87,13 @@ func readAuditTail(path string, limit int) ([]map[string]any, error) {
 			continue
 		}
 		records = append(records, map[string]any{
-			"time":    r.Time,
-			"event":   r.Event,
+			"time":     r.Time,
+			"event":    r.Event,
 			"instance": r.Instance,
-			"plugin":  r.Plugin,
-			"command": r.Command,
-			"detail":  r.Detail,
-			"hash":    r.Hash,
+			"plugin":   r.Plugin,
+			"command":  r.Command,
+			"detail":   r.Detail,
+			"hash":     r.Hash,
 		})
 	}
 	return records, nil

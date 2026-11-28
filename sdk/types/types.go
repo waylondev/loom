@@ -17,8 +17,8 @@ type ConnConfig struct {
 // InstanceRequest 是所有 RPC 请求的公共头部（ADR-010）。
 // 宿主把 instance 路由键与 deadline 放进请求报文，SDK 服务端据此路由与重建 ctx。
 type InstanceRequest struct {
-	InstanceID        string `json:"instance_id"`
-	DeadlineUnixNano  int64  `json:"deadline_unix_nano"` // 0=无宿主期限
+	InstanceID       string `json:"instance_id"`
+	DeadlineUnixNano int64  `json:"deadline_unix_nano"` // 0=无宿主期限
 }
 
 // ---- DB ----

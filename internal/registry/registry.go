@@ -4,6 +4,7 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,6 +28,11 @@ type Manifest struct {
 
 	// Capabilities 声明能力（如 db.query / db.write / mq.consume…）。
 	Capabilities []string `json:"capabilities"`
+
+	// ConfigSchemas（ADR-016）：capability → 入参 JSON Schema（draft-07）。
+	// 宿主 `loom schema <service>` 据此合成 draft-07 properties（03 §4.2）。
+	// 向后兼容新增：旧插件不声明（nil）→ schema 省略 properties（仍输出 $schema/output/readonly）。
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
 
 	// Guard 是守卫相关声明（04 §3 / 05 §1.1 权威）。
 	Guard Guard `json:"guard"`
@@ -166,7 +172,33 @@ func (m *Manifest) Validate() error {
 	if declaresDB && m.Guard.Dialect != "" && !guard.ValidDialect(m.Guard.Dialect) {
 		return fmt.Errorf("manifest declares db capability with invalid guard.dialect %q (ADR-013: generic/postgres/mysql/oracle/redis)", m.Guard.Dialect)
 	}
+	// ADR-016：config_schemas 声明的能力必须也在 capabilities 里（防幽灵 schema）；
+	// 值必须是合法 JSON 对象（draft-07 schema 本体宿主不执行校验，合成时透传）。
+	if len(m.ConfigSchemas) > 0 {
+		for capName, raw := range m.ConfigSchemas {
+			if !hasCapStr(m.Capabilities, capName) {
+				return fmt.Errorf("manifest config_schemas declares %q but capabilities does not (ADR-016)", capName)
+			}
+			if len(bytes.TrimSpace(raw)) == 0 {
+				return fmt.Errorf("manifest config_schemas[%q] must be a JSON object (ADR-016)", capName)
+			}
+			var probe map[string]any
+			if err := json.Unmarshal(raw, &probe); err != nil {
+				return fmt.Errorf("manifest config_schemas[%q] is not valid JSON: %v (ADR-016)", capName, err)
+			}
+		}
+	}
 	return nil
+}
+
+// hasCapStr 成员判断（capabilities 短切片线性扫描足够）。
+func hasCapStr(caps []string, name string) bool {
+	for _, c := range caps {
+		if c == name {
+			return true
+		}
+	}
+	return false
 }
 
 // validNameSegment 校验 kind 段合法：非空且仅 [a-z0-9._-]。

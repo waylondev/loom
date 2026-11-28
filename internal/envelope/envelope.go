@@ -12,15 +12,15 @@ import (
 // Envelope 是 stdout 唯一输出结构（03 §2.2）。
 // 成功与失败都必须恰好发出一封（exit_code 恒在，omitempty 不可加）。
 type Envelope struct {
-	OK       bool      `json:"ok"`
-	Command  string    `json:"command,omitempty"`
-	Instance string    `json:"instance,omitempty"`
-	Plugin   string    `json:"plugin,omitempty"`
-	Result   any       `json:"result,omitempty"`
-	Warnings []string  `json:"warnings,omitempty"`
-	Error    *Err      `json:"error,omitempty"`
-	Metrics  Metrics   `json:"metrics"`
-	ExitCode int       `json:"exit_code"`
+	OK       bool     `json:"ok"`
+	Command  string   `json:"command,omitempty"`
+	Instance string   `json:"instance,omitempty"`
+	Plugin   string   `json:"plugin,omitempty"`
+	Result   any      `json:"result,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+	Error    *Err     `json:"error,omitempty"`
+	Metrics  Metrics  `json:"metrics"`
+	ExitCode int      `json:"exit_code"`
 }
 
 // Err 是信封 error 对象（03 §3.2）。
@@ -76,10 +76,10 @@ func OK(command, instance, plugin string, result any, durationMS int64) *Envelop
 // Fail 构造失败信封。
 func Fail(command, code, message string, exitCode int, durationMS int64) *Envelope {
 	return &Envelope{
-		OK:      false,
-		Command: command,
-		Error:   &Err{Code: code, Message: message},
-		Metrics: Metrics{DurationMS: durationMS},
+		OK:       false,
+		Command:  command,
+		Error:    &Err{Code: code, Message: message},
+		Metrics:  Metrics{DurationMS: durationMS},
 		ExitCode: exitCode,
 	}
 }

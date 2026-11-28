@@ -13,7 +13,8 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 7. [06-platform.md](06-platform.md) —— 跨平台一致性
 8. [07-engineering-baseline.md](07-engineering-baseline.md) —— 技术栈/工具链/CI/工程基线
 9. [08-implementation.md](08-implementation.md) —— 实现细节（模块/接口草案/M1–M5 验收）
-10. [09-review-log.md](09-review-log.md) —— 评审日志（三轮评审决议）
+10. [09-review-log.md](09-review-log.md) —— 评审日志（三轮评审决议 + N12 变更记录）
+11. [10-acceptance.md](10-acceptance.md) —— M1+M2 基础验证报告（真实回归，无 mock）
 
 ## 术语表
 
@@ -75,6 +76,7 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 
 ## 文档状态
 
-- ✅ 00–09 定稿（Phase A 交付物）
+- ✅ 00–10 定稿（00–09 为 Phase A 交付物 + 10 为 M1+M2 验证报告）
 - ✅ 三轮评审完成：R1 自我一致性 → R2 对抗评审（安全+架构，H/M/L 全部修订落地）→ R3 就绪度核查通过（**可开工**）
+- ✅ M1 骨架 + M2 读写守卫/文件型 SQL 库基础**已实现并真实回归通过**（见 [10-acceptance.md](10-acceptance.md)）
 - 评审决议与修订见 [09-review-log.md](09-review-log.md)

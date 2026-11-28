@@ -23,8 +23,8 @@ func loadConfig(path string) (*config.File, error) {
 // redactConfig 输出配置摘要；凭据默认以 *** 遮蔽（--reveal 才显示，05 §3.3）。
 // 信封/audit/stderr 严禁回显 DSN 与密码（05 §3.3）。
 type configView struct {
-	Version   int              `json:"version"`
-	Instances []instanceView   `json:"instances"`
+	Version   int            `json:"version"`
+	Instances []instanceView `json:"instances"`
 }
 
 type instanceView struct {

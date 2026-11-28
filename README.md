@@ -45,6 +45,7 @@ Agent 要读数据库、取消息、拉文件，但每个协议都有一堆方�
 | 能力名 | 实现插件 | 引擎 | 状态 |
 |---|---|---|---|
 | `db.query` / `db.write` / `db.schema` | `db-file` | modernc sqlite（纯 Go CGO=0） | ✅ 端到端实测（含守卫/写策略/只读连接） |
+| `db.query` / `db.write` / `db.schema` | `db-redis` | miniredis 内存 Redis + RESP 协议（插件内自研最小客户端） | ✅ 端到端实测（Redis 命令方言守卫、TTL/PTTL 归读、写命令进策略词表 ADR-015） |
 | `echo.echo` | `echo` | — | ✅ 链路/golden/混沌测试 |
 | `mq.*` `file.*` | — | — | ⚠️ 命令面已有，无实现插件（调用 → SERVICE_NOT_AVAILABLE） |
 
@@ -102,22 +103,23 @@ go test ./...        # 全量（含守卫语料 / 策略 / 凭据 / 审计 / 集
 # 体积门禁（N3：<10MB）：
 $env:CGO_ENABLED='0'
 go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-Get-Item loom.exe | Select-Object Length   # 实测 6.23MB
+Get-Item loom.exe | Select-Object Length   # 实测 5.96MB
 ```
 
-CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言 + golden。
+CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言 + golden；另有 `lint` job（gofmt+govulncheck）与 `fuzz-smoke` job（guard fuzz 冒烟）。本地统一入口见 [Taskfile.yml](Taskfile.yml) / [Makefile](Makefile)（build/test/lint/fuzz/golden/release）。
 
 ## 里程碑路线（docs/08-implementation.md 权威）
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
-| **M1** | 宿主骨架 + SDK + echo 插件 + 信封 | ✅ 完成 |
-| **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file 文件型插件（h2 等价） | ✅ 完成 |
-| **M3** | 第一方驱动插件：db-postgres / db-redis / mq-kafka / file-sftp（+ mysql/oracle 视需要） | 🚧 进行中（db-redis 验证中） |
+| **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema、生命周期 status、Taskfile/CI 全齐） | ✅ 完成 |
+| **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file 文件型插件（SQLite 本地验证，非 Java H2）+ db-redis 真实协议接入 + config_schemas | ✅ 完成 |
+| **M3** | 第一方驱动插件：db-postgres / db-redis / mq-kafka / file-sftp（+ mysql/oracle 视需要） | 🚧 进行中（db-redis ✅，其余待做） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall/status/doctor` | ⏳ 未开始 |
 | **M5** | 策略与自省 + 凭据 + 审计闭环 | 🚧 部分（写策略/凭据已实现；审计落盘未接线） |
 
-> **架构现状一句话**："一切皆插件"的机制底座已成立（新驱动=新增插件+自述方言，宿主零改动）；补齐 M3 驱动插件与 M4 构建工具链即开箱即用。
+> **M1+M2 基础验证报告**：[docs/10-acceptance.md](docs/10-acceptance.md)（真实回归，无 mock——宿主 5.96MB、三插件 validate 输出 config_schemas、schema draft-07/status 生命周期/读写/守卫全链实测）。
+> **架构现状一句话**："一切皆插件"的机制底座已成立（新驱动=新增插件+自述方言/入参 schema，宿主零改动）；补齐 M3 驱动插件与 M4 构建工具链即开箱即用。
 
 ## 兼容目标（用户需求）
 

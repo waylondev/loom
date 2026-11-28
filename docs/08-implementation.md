@@ -183,26 +183,29 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [ ] `go build -ldflags="-s -w" -o loom .` 后 `loom version` 输出信封；空载体积 <10MB（**实测 5.93MB**，ADR-011：宿主自研 go-plugin 兼容客户端、零协议库，记录到 §1）
-  - [ ] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07 schema
-  - [ ] `loom status` 显示 echo 插件 discovered/ready（04 §7）
-  - [ ] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
-  - [ ] **stdout 混沌测试（H8/ADR-006）**：echo 插件内 `fmt.Println("hello")`/写 os.Stdout/slog 直出，断言不破坏握手与信封唯一性；非 JSON stdout → 宿主判 PLUGIN_CRASHED
-  - [ ] 豁免命令（version/status/plugin/audit/doctor/init）信封 `instance`/`plugin` 为空串 `""`（03 §2.3）
-  - [ ] Taskfile/Makefile 的 build/test/lint 目标可跑（07）
-  - [ ] CI ubuntu：lint+vet+test+build+体积+golden（07 §3）
+  - [x] `go build -ldflags="-s -w" -o loom .` 后 `loom version` 输出信封；空载体积 <10MB（**实测 5.96MB**，ADR-011：宿主自研 go-plugin 兼容客户端、零协议库，记录到 §1）
+  - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07 schema（ADR-016：宿主按 manifest config_schemas 合成 $schema/properties/required/output/readonly）
+  - [x] `loom status` 显示 echo 插件 discovered/ready（04 §7；status 实现生命周期状态机 discovered→ready→error）
+  - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
+  - [x] **stdout 混沌测试（H8/ADR-006）**：echo 插件内 `fmt.Println("hello")`/写 os.Stdout/slog 直出，断言不破坏握手与信封唯一性；非 JSON stdout → 宿主判 PLUGIN_CRASHED
+  - [x] 豁免命令（version/status/plugin/audit/doctor/init）信封 `instance`/`plugin` 为空串 `""`（03 §2.3）
+  - [x] Taskfile/Makefile 的 build/test/lint 目标可跑（07；Taskfile.yml + Makefile 提供 build/test/lint/fuzz/golden/release）
+  - [x] CI ubuntu：lint+vet+test+build+体积+golden（07 §3；ci.yml 三平台 + lint job（gofmt+govulncheck）+ fuzz-smoke job）
 
-### M2 只读守卫 + 文件型本地库（基于文件的 h2 等价验证）
+### M2 只读守卫 + 文件型嵌入式 SQL 库（SQLite 本地验证，非 Java H2）
 
-- 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，功能对位 H2 文件模式；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`、`guard.dialect=generic`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG（M6 fixture 定位，命名避用正式 `db-*` 驱动的生态语义）。
+- 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，真实落盘 SQLite；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`、`guard.dialect=generic`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG。
+
+> **与 Java H2 无实现关系（用户澄清，ADR-012 决策 2）**：H2（`jdbc:h2:file:`）是 JVM 数据库；loom 插件全纯 Go（ADR-002），db-file 用现代 SQLite（modernc）填充"嵌入式单文件 SQL"功能位。此前文档"h2 文件模式等价物"表述易误导（暗示与 H2 有实现关联），已删除——db-file 与 H2 仅功能位相似，零实现/依赖关系。
 - 验收：
   - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)（错误信封实测；05 §1）
   - [x] 多语句 `SELECT 1; DELETE ...` 被整批拒绝（splitter 逐条）
   - [x] `SELECT ... FOR UPDATE`（含 NO KEY UPDATE/KEY SHARE）/ `WITH ... DELETE` / `EXPLAIN ANALYZE UPDATE` / `DO $$` / `SELECT INTO` / `/*! DELETE */` / `ANALYZE` 均拒绝（回归语料层已由 guard 单测跑齐：`internal/guard/guard_test.go` TestDBReadReject/TestDBWriteReject 覆盖上述全部反例）
-  - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（守卫单测已先行：`internal/guard` TestRedisDialect 覆盖 `guard.dialect=redis` 分派 + 白名单/拒绝/未知命令；M3 redis 插件接入后整链验证）
-  - [ ] **方言分派（ADR-013）**：`guard.Check` 按 `manifest guard.dialect` 分派——`redis` 走 Redis 命令白名单分类器；`generic`（缺省）走 SQL 分类器；非法 dialect → manifest 校验拒绝（PLUGIN_UNAVAILABLE）；db-file 沿用不声明即 `generic` 行为不变
-  - [ ] **能力名机制化校验（ADR-013）**：`registry.Validate` 不按已知能力名枚举拒绝新能力——只校验 `<kind>.<name>` 格式（两段非空、仅 `[a-z0-9._-]`、`.` 恰好一个）+ 前缀等于 manifest `Kind`（`db` 插件不得声明 `mq.consume`）；新能力（如 `nosql.query`）加载通过，宿主装配走 ADR-014
-  - [ ] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料
+  - [x] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（M3 db-redis 插件接入后整链验证：守卫单测 + CLI E2E `db.query SET` → READONLY_VIOLATION；SORT 整体按写命令，ADR-015）
+  - [x] **方言分派（ADR-013）**：`guard.Check` 按 `manifest guard.dialect` 分派——`redis` 走 Redis 命令白名单分类器（db-redis 插件声明 `dialect=redis` 实测：`db.query GET` 放行、`db.query SET` 拒）；`generic`（缺省）走 SQL 分类器；非法 dialect → manifest 校验拒绝（PLUGIN_UNAVAILABLE）；db-file 沿用不声明即 `generic` 行为不变
+  - [x] **能力名机制化校验（ADR-013）**：`registry.Validate` 不按已知能力名枚举拒绝新能力——只校验 `<kind>.<name>` 格式（两段非空、仅 `[a-z0-9._-]`、`.` 恰好一个）+ 前缀等于 manifest `Kind`（`db` 插件不得声明 `mq.consume`）；新能力（如 `nosql.query`）加载通过，宿主装配走 ADR-014
+  - [x] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料（ci.yml fuzz-smoke job：`go test -fuzz=FuzzCheckDBSQL -fuzztime=60s`）
+  - [x] **config_schemas（ADR-016）**：插件 manifest 声明能力入参 draft-07（echo/db-file/db-redis 全部声明）；`registry.Validate` 校验无幽灵 schema（能力名必须在 capabilities）+ JSON 合法；宿主 `loom schema` 按此合成 draft-07 schema
   - [x] **db-file 实测**：`initdb` + `INSERT`（策略放行）→ `SELECT` → 信封 rows/affected 正确；WriteAllowed=false 时连接只读参数生效（读写路径验证）
   - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝（H2）；缺失/非字符串同样拒绝（registry.Validate 强制）
   - [x] **框架收敛（ADR-011/012）**：db-file 与 echo 走完全相同的标准插件流程；宿主零驱动（不 import go-plugin/gRPC/protobuf）
@@ -212,7 +215,8 @@ const (
 - 交付：db-postgres、db-redis、mq-kafka、file-sftp（+ mysql/oracle/mqtt 视需要）。
 - 验收：
   - [ ] `loom db query`（pgx）连本地 PG 返回信封 rows；`WriteAllowed=false` 时连接带只读参数
-  - [ ] `loom db schema`（redis）返回键列表；白名单拦截
+  - [x] `loom db schema`（redis）返回键列表；白名单拦截（db-redis 插件 miniredis 内存后端；键列表语义由插件单测 TestSchemaKeys 覆盖，CLI E2E 验信封形状+跨进程空后端——ADR-010 每 instance 独立进程，内存后端不跨调用持久是既定语义）
+  - [x] **db-redis 真实协议接入（ADR-013/015 整链验证）**：`plugins/db-redis`（miniredis 内存 Redis 服务端 + 插件内自研最小 RESP 客户端，RESP 线协议真实）——`db.query GET/TTL/PTTL/KEYS/DBSIZE/TYPE` 放行（TTL/PTTL 归读，ADR-015 G2）；`db.write SET` 在写策略 `operations:[SET]` 下放行（affected=1，ADR-015 G1：redis 写命令进策略词表）；无策略 `db.write` → `READONLY_VIOLATION`(3)；`db.query SET`（写命令走读通道）→ `READONLY_VIOLATION`(3)；manifest `guard.dialect=redis` 生效；连接级只读双保险（WriteAllowed=false 插件引擎拒写）单测覆盖。新驱动 = 新增插件 + 自述方言，宿主零改动命题在 redis 上闭环
   - [ ] `loom mq consume`（kafka-go）一次性返回消息（ADR-009）
   - [ ] `loom file list`（pkg/sftp）返回条目；root 归一化校验生效（05 §1.7）；SFTP 远端符号链接不受本地校验约束（05 §1.7）——集成测试注明为文档事实
   - [ ] **Oracle 专项**：`SET TRANSACTION READ ONLY` + 自治事务 DML 的守卫限制用例（05 §1.4）
@@ -254,7 +258,7 @@ M1 (go.work + host + sdk + echo)
         → M5 (policy/credentials/audit/schema 全量 + 维度强制 H4)
 ```
 
-- M1 不依赖真实 DB；M2 用 **`plugins/db-file` 文件型 db 插件**（ADR-012，h2 文件模式等价物）验证守卫/写放行/连接只读参数/fail-closed，无需真实 PG；M3 集成测试需要 Docker 起 PG/Redis/Kafka/SFTP（CI 可选）。
+- M1 不依赖真实 DB；M2 用 **`plugins/db-file` 文件型 db 插件**（ADR-012，SQLite 嵌入式单文件）验证守卫/写放行/连接只读参数/fail-closed，无需真实 PG；`plugins/db-redis`（miniredis + 真实 RESP 协议）验证非 SQL 方言整链；M3 集成测试需要 Docker 起 PG/Redis/Kafka/SFTP（CI 可选）。
 - 每阶段结束跑 07 §3 门禁；改动先同步 docs（N12）。
 
 ## 7. 与评审日志的衔接

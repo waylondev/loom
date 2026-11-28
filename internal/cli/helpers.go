@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/registry"
-	"github.com/loom-cli/loom-sdk/types"
 )
 
 // jsonUnmarshal 解码 JSON（供 audit 等命令复用）。
@@ -152,9 +152,9 @@ type refError string
 func (e refError) Error() string { return string(e) }
 
 const (
-	errEmptyRef   refError = "plugin ref must not be empty"
+	errEmptyRef    refError = "plugin ref must not be empty"
 	errEmptyDriver refError = "plugin ref missing driver"
-	errNoColon    refError = "plugin ref missing colon (want kind:driver)"
+	errNoColon     refError = "plugin ref missing colon (want kind:driver)"
 )
 
 func errUnknownKind(k string) error { return refError("unknown kind " + k) }

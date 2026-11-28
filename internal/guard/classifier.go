@@ -1,6 +1,9 @@
 package guard
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Class 是语句/命令的读写类别（H9 二元判定 + fail-closed）。
 type Class int
@@ -42,7 +45,8 @@ func ValidDialect(s string) bool {
 	return false
 }
 
-// 写操作词表（H9：仅这些属于"已声明写"；其余全部拒绝）。
+// writeVerbs 是 SQL 写操作词表（H9：仅这些属于"已声明写"；其余全部拒绝）。
+// 注意：这是 guard 侧单一来源之一；策略侧写词表经 WriteOps 同源（ADR-015）。
 var writeVerbs = map[string]bool{
 	"INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true,
 }
@@ -257,28 +261,33 @@ var redisDeny = map[string]bool{
 }
 
 // redisWrite 写命令（需策略放行 + WriteAllowed=true）。
+// ADR-015：TTL/PTTL 移入 redisRead（纯读，无副作用）；SORT 整体按写
+// （含无 STORE 变体，MVP 不做参数级 STORE 区分；无 STORE 放行细化走后续 ADR）。
 var redisWrite = map[string]bool{
 	"SET": true, "SETNX": true, "SETEX": true, "PSETEX": true, "GETSET": true,
 	"GETDEL": true, "GETEX": true, "SETRANGE": true, "APPEND": true, "INCR": true,
 	"INCRBY": true, "INCRBYFLOAT": true, "DECR": true, "DECRBY": true,
 	"MSET": true, "MSETNX": true, "DEL": true, "UNLINK": true, "EXPIRE": true,
 	"EXPIREAT": true, "PEXPIRE": true, "PEXPIREAT": true, "PERSIST": true,
-	"TTL": true, "PTTL": true, "RENAME": true, "RENAMENX": true, "COPY": true,
+	"RENAME": true, "RENAMENX": true, "COPY": true,
 	"MOVE": true, "SORT": true, "LPUSH": true, "RPUSH": true, "LPOP": true,
 	"RPOP": true, "LSET": true, "LREM": true, "LTRIM": true, "RPOPLPUSH": true,
-	"LMOVE": true, "SADD": true, "SREM": true, "SPOP": true, "SMOVE": true,
+	"LMOVE": true, "BZPOPMIN": true, "BZPOPMAX": true, "LMPOP": true,
+	"SADD": true, "SREM": true, "SPOP": true, "SMOVE": true,
 	"ZADD": true, "ZREM": true, "ZINCRBY": true, "ZPOPMIN": true, "ZPOPMAX": true,
-	"BZPOPMIN": true, "BZPOPMAX": true, "HSET": true, "HSETNX": true, "HMSET": true,
+	"HSET": true, "HSETNX": true, "HMSET": true,
 	"HDEL": true, "HINCRBY": true, "PFADD": true, "PFMERGE": true, "XADD": true,
 	"XDEL": true, "XTRIM": true, "XSETID": true, "XGROUP": true, "XCLAIM": true,
 	"XAUTOCLAIM": true, "BITOP": true, "BITFIELD": true, "GEOADD": true, "GEOREM": true,
-	"PUBLISH": true, "LMPOP": true,
+	"PUBLISH": true,
 }
 
 // redisRead 明确只读命令。
+// ADR-015：TTL/PTTL 在读表（纯读，无副作用）；不再同时出现在写表。
 var redisRead = map[string]bool{
 	"GET": true, "MGET": true, "STRLEN": true, "EXISTS": true, "TYPE": true,
-	"KEYS": true, "SCAN": true, "RANDOMKEY": true, "OBJECT": true, "DUMP": true,
+	"TTL": true, "PTTL": true, "KEYS": true, "SCAN": true, "RANDOMKEY": true,
+	"OBJECT": true, "DUMP": true,
 	"LRANGE": true, "LLEN": true, "LINDEX": true, "LPOS": true, "SMEMBERS": true,
 	"SCARD": true, "SISMEMBER": true, "SMISMEMBER": true, "SRANDMEMBER": true,
 	"SINTER": true, "SUNION": true, "SDIFF": true, "ZRANGE": true, "ZRANGEBYSCORE": true,
@@ -291,6 +300,27 @@ var redisRead = map[string]bool{
 	"SUBSCRIBE": true, "UNSUBSCRIBE": true, "PSUBSCRIBE": true, "PUNSUBSCRIBE": true,
 	"PUBSUB": true, "SELECT": true, "TOUCH": true, "EXPIRETIME": true, "PEXPIRETIME": true,
 	"LOLWUT": true,
+}
+
+// WriteOps 返回守卫认可的全部写动词（ADR-015：写策略词表的**单一来源**）。
+// = SQL 写词表（writeVerbs：INSERT/UPDATE/DELETE/MERGE）∪ Redis 写命令表（redisWrite，
+// 含 SET/DEL/EXPIRE/INCR/LPUSH/HSET/ZADD/SADD/XADD 等）。internal/policy 的
+// validateOp 依此校验策略 operations 词表（不再自持枚举），新方言写动词扩展分类器
+// 即自动进入策略词表（"一切皆插件"闭合到写策略层）。返回排序后的视图（稳定）。
+func WriteOps() []string {
+	seen := make(map[string]bool, len(writeVerbs)+len(redisWrite))
+	for v := range writeVerbs {
+		seen[v] = true
+	}
+	for v := range redisWrite {
+		seen[v] = true
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // classifyRedis 分类 Redis 命令（按行处理批命令）。

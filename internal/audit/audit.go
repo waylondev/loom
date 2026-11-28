@@ -24,23 +24,23 @@ import (
 type EventType string
 
 const (
-	EventGuardDeny  EventType = "guard_deny"   // 守卫拦截
-	EventWriteAllow EventType = "write_allow"  // 写放行
-	EventWriteResult EventType = "write_result" // 写结果
+	EventGuardDeny      EventType = "guard_deny"      // 守卫拦截
+	EventWriteAllow     EventType = "write_allow"     // 写放行
+	EventWriteResult    EventType = "write_result"    // 写结果
 	EventCredentialLoad EventType = "credential_load" // 凭据装载
 )
 
 // Record 审计记录（05 §4.1）。
 type Record struct {
-	Version   int       `json:"version"`
-	Time      time.Time `json:"time"`
-	Event     EventType `json:"event"`
-	Instance  string    `json:"instance,omitempty"`
-	Plugin    string    `json:"plugin,omitempty"`
-	Command   string    `json:"command,omitempty"`
-	Detail    string    `json:"detail,omitempty"`
-	PrevHash  string    `json:"prev_hash,omitempty"`
-	Hash      string    `json:"hash,omitempty"`
+	Version  int       `json:"version"`
+	Time     time.Time `json:"time"`
+	Event    EventType `json:"event"`
+	Instance string    `json:"instance,omitempty"`
+	Plugin   string    `json:"plugin,omitempty"`
+	Command  string    `json:"command,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
+	PrevHash string    `json:"prev_hash,omitempty"`
+	Hash     string    `json:"hash,omitempty"`
 }
 
 // Store 审计存储。
@@ -195,7 +195,7 @@ func (s *Store) Verify() (int, int, error) {
 // compactJSON 序列化记录（hash/prev_hash 自指排除：payload 不含自身 hash 与 prev_hash）。
 func compactJSON(r *Record) string {
 	clone := *r
-	clone.Hash = ""    // 载荷不含自身 hash
+	clone.Hash = ""     // 载荷不含自身 hash
 	clone.PrevHash = "" // 也不含 prev_hash（链条来自上一记录）
 	b, _ := json.Marshal(clone)
 	return string(b)

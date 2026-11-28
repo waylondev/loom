@@ -48,6 +48,34 @@ func TestR3ExplicitAllow(t *testing.T) {
 	}
 }
 
+// ---- R3 + ADR-015：redis 写命令进策略词表（guard.WriteOps 单一来源） ----
+
+func TestR3RedisWriteOps(t *testing.T) {
+	// operations: [SET] 解析通过（ADR-015：redis 写命令在 WriteOps 内）
+	p, err := Parse([]byte("instances:\n  demo:\n    allow:\n      operations: [SET, DEL]\n"), "t.yaml")
+	if err != nil {
+		t.Fatalf("parse redis ops: %v", err)
+	}
+	if !p.CanWriteOp("demo", "SET") {
+		t.Error("SET should be allowed on demo (redis write cmd in WriteOps)")
+	}
+	if !p.CanWriteOp("demo", "DEL") {
+		t.Error("DEL should be allowed on demo")
+	}
+	// 读命令不作为写词表：operations 声明 TTL 解析失败（fail-closed，grep 读/写表 disjoint）
+	if _, err := Parse([]byte("instances:\n  demo:\n    allow:\n      operations: [TTL]\n"), "t.yaml"); err == nil {
+		t.Error("TTL (read-only redis cmd) must not be a valid write operation (ADR-015)")
+	}
+	// 大小写不敏感放行（SET 与 set 等价）
+	p2, err := Parse([]byte("instances:\n  demo:\n    allow:\n      operations: [set]\n"), "t.yaml")
+	if err != nil {
+		t.Fatalf("parse lowercase set: %v", err)
+	}
+	if !p2.CanWriteOp("demo", "SET") {
+		t.Error("lowercase set should allow SET (case-insensitive op match)")
+	}
+}
+
 // ---- R1：空 / 解析失败 → 错误（拒绝启动） ----
 
 func TestR1EmptyOrInvalid(t *testing.T) {
@@ -77,13 +105,13 @@ instances:
 		path string
 		want bool
 	}{
-		{"/data/app/a.txt", true},        // 单段 *
-		{"/data/app/sub/b.txt", false},   // * 不配多段
-		{"/logs/a.log", true},            // ** 单段
-		{"/logs/2026/01/a.log", true},    // ** 多段
-		{"/exact/file.txt", true},        // 精确
-		{"/exact/file2.txt", false},      // 不精确
-		{"/other/x", false},              // 不在白名单
+		{"/data/app/a.txt", true},      // 单段 *
+		{"/data/app/sub/b.txt", false}, // * 不配多段
+		{"/logs/a.log", true},          // ** 单段
+		{"/logs/2026/01/a.log", true},  // ** 多段
+		{"/exact/file.txt", true},      // 精确
+		{"/exact/file2.txt", false},    // 不精确
+		{"/other/x", false},            // 不在白名单
 	}
 	for _, c := range cases {
 		if got := p.CanWritePath("demo", c.path); got != c.want {

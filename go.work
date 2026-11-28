@@ -3,6 +3,7 @@ go 1.26.4
 use (
 	.
 	./plugins/db-file
+	./plugins/db-redis
 	./plugins/echo
 	./sdk
 )

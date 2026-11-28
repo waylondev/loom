@@ -60,7 +60,7 @@ Guard.Check(service, instance, params, dialect)
 | **可执行注释（MySQL `/*! ... */`）** | 服务器会真实执行注释内语句——splitter 不得剥离后放行；剥注释后为空的 `/*! ... */` 视为写拒绝；分类器先把 `/*!` 注释内容并入语句再分类（H3） | `/*!50000 DELETE FROM t */` |
 | **默认拒绝** | 无法分类的语句（fail-closed） | 自定义语法 |
 | **过程性语句** | PL/pgSQL `DO $$ ... $$`、`CREATE FUNCTION`、`CALL`——**一律拒绝（读/写上下文都拒绝）** | `DO $$ BEGIN ... END $$` |
-| **写上下文（db.write 唯一可写通道）** | `operations` 枚举词汇 = `INSERT`/`UPDATE`/`DELETE`/`MERGE`；仅这些语句类型且命中策略 allow 条目才放行；DDL（CREATE/DROP/ALTER/TRUNCATE）**不在写接口能力内**，无论策略如何一律拒绝（H9：避免写策略变死代码） | `INSERT INTO t ...`（ops 含 INSERT 时放行） |
+| **写上下文（db.write 唯一可写通道）** | `operations` 允许值 = **守卫写词表**（ADR-015：`guard.WriteOps()` 单一来源 = SQL 写动词 `INSERT`/`UPDATE`/`DELETE`/`MERGE` ∪ Redis 写命令）；仅这些语句类型且命中策略 allow 条目才放行；DDL（CREATE/DROP/ALTER/TRUNCATE）**不在写接口能力内**，无论策略如何一律拒绝（H9：避免写策略变死代码）。**非 SQL 方言（redis）的写命令同样进入策略词表**——`operations: [SET]` 即可放行 `db.write SET k v`（ADR-015：写策略词表随方言机制化，不再复制文法枚举） | `INSERT INTO t ...`（ops 含 INSERT 时放行）；`db.write "--sql SET k v"`（ops 含 SET 时放行） |
 
 > **fail-closed**：解析失败或无法确定语义的语句一律视为写，拒绝。剥注释的 splitter 必须保留 `/*!` 内容供分类（H3）。
 
@@ -70,13 +70,18 @@ Guard.Check(service, instance, params, dialect)
 
 > 作用对象：`db.query` 能力的入参为**一条 Redis 命令**（如 `GET k`、`EVAL ...`），非 SQL；守卫生效链路：manifest `guard.dialect=redis`（ADR-013）→ `guard.Check` 对 `sqlParam` 指向的参数按行切分并对每行 `classifyRedis`（§1.2 的 SQL splitter 不适用于命令文法）。`db.schema` 能力（键列表/类型统计）由插件按只读指令实现，无需命令入参。
 
-白名单命令（仅这些放行，其余拒绝）：`GET MGET EXISTS TYPE TTL PTTL SCAN HGETALL HKEYS HVALS HMGET HGET HLEN STRLEN LLEN SMEMBERS SCARD LRANGE ZRANGE ZRANGEBYSCORE ZSCORE ZCARD KEYS(限量) DBSIZE INFO CLIENT LIST` 等。
+白名单命令（仅这些放行，其余拒绝）：`GET MGET EXISTS TYPE TTL PTTL SCAN HGETALL HKEYS HVALS HMGET HGET HLEN STRLEN LLEN SMEMBERS SCARD LRANGE ZRANGE ZRANGEBYSCORE ZSCORE ZCARD KEYS(限量) DBSIZE INFO CLIENT LIST` 等。**TTL/PTTL 属只读**（无副作用，ADR-015 修正：原实现误置写表，已移入读表——`db.query TTL k` 放行、`db.write TTL k` 拒绝）。
 
-**明确拒绝**（白名单语义之外即拒绝）：`SET DEL EXPIRE FLUSHALL FLUSHDB SAVE BGSAVE EVAL EVALSHA SCRIPT MULTI EXEC DISCARD SELECT CONFIG KEYS（如未限量）`、以及 `FCALL DEBUG SORT(STORE 变体) GETDEL GETEX XADD XREAD MODULE MONITOR REPLICAOF FAILOVER SHUTDOWN WAIT` 等——拒绝清单**显式含白名单读命令的可写变体**（如 `SORT ... STORE`），防实现退化误放行。
+**明确拒绝**（白名单语义之外即拒绝）：`SET DEL EXPIRE FLUSHALL FLUSHDB SAVE BGSAVE EVAL EVALSHA SCRIPT MULTI EXEC DISCARD SELECT CONFIG KEYS（如未限量）`、以及 `FCALL DEBUG SORT(整体写化，含无 STORE 变体) GETDEL GETEX XADD XREAD MODULE MONITOR REPLICAOF FAILOVER SHUTDOWN WAIT` 等——拒绝清单**显式含白名单读命令的可写变体**（如 `SORT ... STORE`），防实现退化误放行。
 
+> **写命令与策略（ADR-015）**：`guard` 的 Redis 写命令表（`SET`/`DEL`/`EXPIRE`/`INCR`/`LPUSH`/`HSET`/`ZADD`/`SADD`/`XADD` 等，见 §1.3 拒绝清单反向）是写策略 `operations` 词表的一部分（单一来源 `guard.WriteOps()`）——策略 `operations: [SET]` 即可放行 `db.write SET k v`。此前的实现（写策略词表硬编码 SQL 四动词）导致 redis 写命令永远无法放行，属真实插件验证暴露的硬编码，ADR-015 已修正。
+
+**白名单判定的实现说明**：
 - `MULTI/EXEC` 事务内写无法逐条拦截 → 整体拒绝；`EVAL/SCRIPT` 脚本内写无法静态判定 → 整体拒绝；`FCALL`（Redis 7 函数）同理。
 - `KEYS`/`SCAN` 属读但可能放大/泄露 → 默认放行但限 `count`，策略可收紧。
-- `SORT` 仅无 `STORE` 时放行；`GETDEL`/`GETEX` 读键但删除/改 TTL → 拒绝。
+- `SORT` 整体按写命令处理（含无 `STORE` 变体；MVP 不做 `STORE` 变体参数级区分，fail-closed 更保守，无 `STORE` 放行细化走后续 ADR）。
+
+> **ADR-013 接线现状**：`redisRead`/`redisWrite` 表 + `classifyRedis` 已在 `guard` 实现并经 M3 前单测（internal/guard TestRedisDialect*）；TTL/PTTL 归类修正与 SORT 整体写化由 ADR-015 记录并随 db-redis 插件接入验证。
 
 ### 1.4 Oracle 特例（ADR-002 限制）
 
@@ -122,7 +127,7 @@ Oracle 无成熟纯 Go 全语法解析器 → 采用**保守分词分类器**（
 allow:
   - service: "db.write"            # 能力名（与 loom schema 一致）
     instance: "prod-pg"            # 可选；缺省=所有实例（审计标记宽泛）
-    operations: ["INSERT", "UPDATE"]     # SQL 语句类型（§1.2 枚举词汇：INSERT/UPDATE/DELETE/MERGE）
+    operations: ["INSERT", "UPDATE"]     # 语句/命令动词（ADR-015：认守卫写词表 WriteOps（SQL 四动词 ∪ redis 写命令）；缺省 deny）
     topics: []                     # MQ：主题通配（段尾 *；见 §2.4）
     paths: []                      # File：路径前缀通配（段尾 *；见 §2.4）
 ```
@@ -148,7 +153,7 @@ allow:
 
 operations/topics/paths 的匹配**由宿主 guard 强制执行**，不是插件行为：
 
-- **operations（db.write）**：classifier 输出每条语句类型（§1.2 枚举词汇 INSERT/UPDATE/DELETE/MERGE），必须命中策略条目 operations 才放行；DDL 一律拒绝（不在枚举内）。
+- **operations（db.write）**：classifier 输出每条语句/命令的动词（ADR-015：`guard.Result.Ops`；SQL = `INSERT/UPDATE/DELETE/MERGE`，redis = 命令名如 `SET/DEL`），必须命中策略条目 operations（允许值 = `guard.WriteOps()`，随方言联动）才放行；DDL 一律拒绝（不在 WriteOps 内）。
 - **topics（mq.publish）**：目标 topic 与 allow 条目 topics 逐段通配匹配（段尾 `*`，不跨段）；未声明 topics 维度 ⇒ R3 拒绝。
 - **paths（file.write/file.delete）**：目标路径 归一化后 与 allow 条目 paths 段边界匹配（`*` 单段、`**` 多段、仅段尾）；未声明 paths 维度 ⇒ R3 拒绝。
 
