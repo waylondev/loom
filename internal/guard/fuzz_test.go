@@ -51,7 +51,7 @@ func FuzzCheckDBSQL(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, sql string) {
-		res, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql")
+		res, err := Check(context.Background(), "db.query", map[string]any{"sql": sql}, "sql", DialectGeneric)
 		if err != nil {
 			// 拒绝只允许两类语义错误码（fail-closed，05 §1.1/H9）：
 			//   READONLY_VIOLATION —— 语句分类拒绝；

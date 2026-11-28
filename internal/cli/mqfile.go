@@ -162,7 +162,7 @@ func runMQConsume(cmd *cobra.Command, args []string) error {
 	defer e.cancel()
 
 	// guard：max_messages ≤1000（05 §3.6）
-	_, gerr := guard.Check(e.ctx, "mq.consume", map[string]any{"max_messages": maxMsg}, "")
+	_, gerr := guard.Check(e.ctx, "mq.consume", map[string]any{"max_messages": maxMsg}, "", guard.DialectGeneric)
 	if gerr != nil {
 		code := typesCode(gerr)
 		envelope.Emit(envelope.Fail("mq.consume", code, gerr.Error(),
@@ -226,7 +226,7 @@ func runMQPublish(cmd *cobra.Command, args []string) error {
 	// guard：topic 必填 + payload ≤1MB
 	_, gerr := guard.Check(e.ctx, "mq.publish", map[string]any{
 		"topic": topic, "message": value,
-	}, "")
+	}, "", guard.DialectGeneric)
 	if gerr != nil {
 		code := typesCode(gerr)
 		envelope.Emit(envelope.Fail("mq.publish", code, gerr.Error(),
@@ -489,7 +489,7 @@ func runFileOpen(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	// guard：max_bytes ≤16MB 硬顶
-	if _, gerr := guard.Check(e.ctx, "file.open", map[string]any{"max_bytes": maxBytes}, ""); gerr != nil {
+	if _, gerr := guard.Check(e.ctx, "file.open", map[string]any{"max_bytes": maxBytes}, "", guard.DialectGeneric); gerr != nil {
 		code := typesCode(gerr)
 		envelope.Emit(envelope.Fail("file.open", code, gerr.Error(),
 			envelope.ExitForError(code), time.Since(e.start).Milliseconds()))
@@ -538,7 +538,7 @@ func runFileWrite(cmd *cobra.Command, args []string) error {
 	// guard：path 必填 + data ≤16MB
 	if _, gerr := guard.Check(e.ctx, "file.write", map[string]any{
 		"path": path, "data": data,
-	}, ""); gerr != nil {
+	}, "", guard.DialectGeneric); gerr != nil {
 		code := typesCode(gerr)
 		envelope.Emit(envelope.Fail("file.write", code, gerr.Error(),
 			envelope.ExitForError(code), time.Since(e.start).Milliseconds()))
@@ -593,7 +593,7 @@ func runFileDelete(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	if _, gerr := guard.Check(e.ctx, "file.delete", map[string]any{"path": path}, ""); gerr != nil {
+	if _, gerr := guard.Check(e.ctx, "file.delete", map[string]any{"path": path}, "", guard.DialectGeneric); gerr != nil {
 		code := typesCode(gerr)
 		envelope.Emit(envelope.Fail("file.delete", code, gerr.Error(),
 			envelope.ExitForError(code), time.Since(e.start).Milliseconds()))

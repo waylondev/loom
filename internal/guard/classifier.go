@@ -22,16 +22,25 @@ func (c Class) String() string {
 	}
 }
 
-// dialect 是 SQL 方言（命令面按插件驱动选择；MVP 覆盖各库公共危险面）。
-type dialect string
+// dialect 是 SQL/命令文法方言（ADR-013：manifest guard.dialect 自述，宿主按此分派分类器）。
+type Dialect string
 
 const (
-	DialectGeneric  dialect = "generic"
-	DialectPostgres dialect = "postgres"
-	DialectMySQL    dialect = "mysql"
-	DialectOracle   dialect = "oracle"
-	DialectRedis    dialect = "redis"
+	DialectGeneric  Dialect = "generic"
+	DialectPostgres Dialect = "postgres"
+	DialectMySQL    Dialect = "mysql"
+	DialectOracle   Dialect = "oracle"
+	DialectRedis    Dialect = "redis"
 )
+
+// ValidDialect 判断字符串是否为合法方言（registry.Validate 用它做枚举校验，ADR-013）。
+func ValidDialect(s string) bool {
+	switch Dialect(s) {
+	case DialectGeneric, DialectPostgres, DialectMySQL, DialectOracle, DialectRedis:
+		return true
+	}
+	return false
+}
 
 // 写操作词表（H9：仅这些属于"已声明写"；其余全部拒绝）。
 var writeVerbs = map[string]bool{
@@ -65,7 +74,7 @@ var boundaryVerbs = map[string]bool{
 
 // classifySQL 分类单条 SQL 语句。
 // stmt 为原始语句（可能含字面量）；字面量与注释内容在危险检测时剥离，防误判。
-func classifySQL(stmt string, d dialect) (Class, string) {
+func classifySQL(stmt string, d Dialect) (Class, string) {
 	lit := stripQuotedLiterals(stmt)
 	verb := firstToken(lit)
 	upper := strings.ToUpper(verb)

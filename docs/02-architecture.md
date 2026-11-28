@@ -189,6 +189,17 @@ instances:
 - **理由**：db 驱动可以各自 Cert 不同、实现不同，但都必须走同一条标准插件流程（manifest → 握手 → Plugin.* RPC → 信封）；文件库验证守卫/写放行/连接级只读，不依赖 Docker 与真实服务。
 - **代价**：SQLite 与 PG/MySQL 的 SQL 方言存在差异，守卫分类器采用 DialectGeneric（05 §1.2 已定义），测试用例避免方言专属语法。
 
+### ADR-013 一切皆插件：manifest 声明的守卫方言（guard.dialect）
+
+- **问题**：宿主 `guard.Check` 硬编码 `DialectGeneric` 分类一切 db 能力（08 §2.1 "宿主零驱动"只对**连接**成立，**守卫语法仍由宿主猜方言**）。这使 Redis 分类器（05 §1.3）无法接线、PG/MySQL/Oracle 方言差异无法表达——"新驱动 = 新增插件"在守卫这一环并不成立。
+- **决策**：
+  1. **manifest 新增 `guard.dialect` 字段**（04 §3.5/§8 补充）：db 能力声明其 SQL/命令文法归属哪个方言，取值枚举 `generic` / `postgres` / `mysql` / `oracle` / `redis`（与 05 §1.2/§1.3 分类器一一对应）。
+  2. **缺省 `generic` fail-closed**：未声明即按 `generic` 处理（与现行为一致，向后兼容）；`redis` 是**命令文法**（非 SQL），`guard.sql_param` 指向的入参按 Redis 命令按行分类（05 §1.3）。
+  3. **守卫分派在宿主**：`guard.Check(ctx, svc, params, sqlParam, dialect)`；`db.query`/`db.write` 在 `dialect=redis` 时走 Redis 白名单/拒绝表（已实现 `classifyRedis`，M3 前接线），其余方言走 SQL 分类器（按方言选择分类精度，MVP 先 `generic` 与 `redis`，PG/MySQL/Oracle 细化为后续 ADR）。
+  4. **能力面保持三 kind 不变**：`db`/`mq`/`file` 是宿主命令面（CLI 子树），`guard.dialect` 是插件自述，不新增宿主命令。
+- **理由**：守卫语法必须由插件自述而非宿主猜测，与 ADR-012 "引擎是插件内部细节"对称——宿主对 SQL 方言零感知，真正实现"一切皆插件"。dialect 是枚举而非自由字符串，防止 typo 静默回退到 generic（fail-closed）。
+- **代价**：manifest 新增必填/可选字段；sdk 与插件样例需同步声明；未来出现新文法（如 MongoDB 查询 DSL、Cassandra CQL）需扩展枚举 + 分类器（走新 ADR，不动宿主架构）。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

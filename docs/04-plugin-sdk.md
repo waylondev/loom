@@ -38,6 +38,8 @@ capabilities:
     readOnly: true                 # SDK 定义的只读能力
     guard:                         # 宿主守卫取值声明（H2：守卫从哪个参数取 SQL 文本）
       sqlParam: "sql"              # 必填（含 SQL 语句的能力）；守卫解析该参数并按 05 §1 分类
+      dialect: "generic"           # 可选；db 能力文法方言（ADR-013）：generic/postgres/mysql/oracle/redis
+                                   #   缺省 generic（向后兼容，fail-closed）；redis 表示命令文法而非 SQL
     configSchema:                  # 该能力入参 JSON Schema（draft-07）→ 供 loom schema
       type: object
       required: [sql]
@@ -64,7 +66,8 @@ capabilities:
 3. `sdkVersion` 用 SemVer 约束（`>=1.0.0 <2.0.0`），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。
 4. `configSchema` 必须能被**宿主进程**执行 JSON Schema 校验（draft-07 子集：type/required/properties/items/enum/const 等，见 08 §4）。`configSchema` 定义**入参**结构；**出参（`output`）由 SDK 类型（如 `types.QueryResult`）经 `loom schema` 合成，插件不重复声明**（03 §4.2 锚点）。
 5. `guard.sqlParam`：宿主据此定位 SQL 文本参数并做守卫分类（05 §1.1）。含 SQL 语句的能力**必须**声明它，未声明的 SQL 参数将被守卫视为"无法判定"而 fail-closed（H2 防走私）；无 SQL 的能力（如 `db.schema`、MQ/File）不需声明。
-6. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；插件 `configSchema` 属性**不得**与之同名。manifest 校验时冲突 → 拒绝加载（宿主退出码 2，BAD_ARGUMENT 变体）。能力语义时限（如 consume 的等待窗）用宿主保留语义的次选名（如 `wait`）或自定义名，但不能占用 `--timeout`、`--instance`。
+6. `guard.dialect`（ADR-013）：db 能力声明的**文法方言**，取值 `generic`/`postgres`/`mysql`/`oracle`/`redis`。缺省 `generic`（fail-closed，向后兼容）。`redis` 表示该能力入参是 **Redis 命令**而非 SQL，守卫对 `sqlParam` 指向的参数按 Redis 白名单/拒绝表逐行分类（05 §1.3）；`db.schema`（无命令入参）不受影响。任何新文法（MongoDB 查询 DSL、Cassandra CQL 等）需扩展枚举与分类器并走 ADR。
+7. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；插件 `configSchema` 属性**不得**与之同名。manifest 校验时冲突 → 拒绝加载（宿主退出码 2，BAD_ARGUMENT 变体）。能力语义时限（如 consume 的等待窗）用宿主保留语义的次选名（如 `wait`）或自定义名，但不能占用 `--timeout`、`--instance`。
 
 ## 4. 接口：读写分离（SDK 定义）
 

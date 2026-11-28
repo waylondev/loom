@@ -36,6 +36,9 @@ const (
 
 	// manifest guard.sql_param：SQL 文本所在参数名（宿主守卫按此取 SQL，05 §1.1）。
 	sqlParam = "sql"
+	// manifest guard.dialect（ADR-013）：本插件能力走 SQL 分类器（generic 公共面）。
+	// SQLite 方言与 PG/MySQL 公共面一致（05 §1.2 已定义）；显式声明，缺省也是 generic。
+	dialect = "generic"
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -50,6 +53,7 @@ type manifest struct {
 
 type guard struct {
 	SQLParam string `json:"sql_param"`
+	Dialect  string `json:"dialect,omitempty"` // ADR-013：db 能力文法方言（缺省 generic）
 }
 
 // engine 是每 instance 的连接与读写开关。
@@ -262,7 +266,7 @@ func main() {
 					"db.write",
 					"db.schema",
 				},
-				Guard: guard{SQLParam: sqlParam}, // H2 fail-closed：db 能力必须声明
+				Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // H2 fail-closed + ADR-013
 			}
 			b, _ := json.Marshal(m)
 			fmt.Println(string(b))

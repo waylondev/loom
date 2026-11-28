@@ -52,9 +52,10 @@ type Metrics struct { DurationMs int64 `json:"duration_ms"` }
 
 // internal/guard
 type Guard struct{ /* parsers per engine */ }
-// svc 如 db.query；params 为命令参数；sqlParam 来自 manifest guard.sqlParam（04 §3.5）
+// svc 如 db.query；params 为命令参数；sqlParam 来自 manifest guard.sqlParam（04 §3.5）；
+// dialect 来自 manifest guard.dialect（ADR-013）：generic/postgres/mysql/oracle/redis，缺省 generic（fail-closed）
 // 返回分类后的语句类型供 db.write 维度比对（05 §1.1/§2.4）
-func (g *Guard) Check(ctx context.Context, svc string, params map[string]any, sqlParam string) *guard.Result
+func (g *Guard) Check(ctx context.Context, svc string, params map[string]any, sqlParam, dialect string) *guard.Result
 // Result{ Allow bool; Reason string; StatementSummary string; Ops []string /* 每条语句类型 */ }
 
 // internal/runtime
@@ -153,7 +154,7 @@ config.Instance（plugin:kind:driver + config + credentials）
   → 单 JSON 信封（stdout 纯净校验，污染 → PLUGIN_CRASHED）
 ```
 
-- 宿主**不带任何驱动**：驱动 = 插件（ADR-012："一切皆插件"）。M1 echo、M2 db-file 与未来 M3 db-postgres/mq-kafka/file-sftp 全部在这条流程上扩展，宿主代码零改动。
+- 宿主**不带任何驱动**：驱动 = 插件（ADR-012："一切皆插件"）；**守卫语法同样由插件自述**（ADR-013：manifest `guard.dialect` 分派 SQL/Redis 分类器，宿主零方言感知）。M1 echo、M2 db-file 与未来 M3 db-postgres/db-redis/mq-kafka/file-sftp 全部在这条流程上扩展，宿主代码零改动。
 - 插件侧对称：sdk/plugin.Serve 是唯一服务端入口，manifest `validate` 子命令是唯一自述入口——两条标准的"插件协议面"。
 - 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（sdk/types，ADR-007）；流程各步单一职责（registry=发现、guard=判定、policy=授权、runtime=进程、envelope=输出）；跨模块不复制类型。
 
@@ -193,12 +194,13 @@ const (
 
 ### M2 只读守卫 + 文件型本地库（基于文件的 h2 等价验证）
 
-- 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，功能对位 H2 文件模式；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG（M6 fixture 定位，命名避用正式 `db-*` 驱动的生态语义）。
+- 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，功能对位 H2 文件模式；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`、`guard.dialect=generic`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG（M6 fixture 定位，命名避用正式 `db-*` 驱动的生态语义）。
 - 验收：
   - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)（错误信封实测；05 §1）
   - [x] 多语句 `SELECT 1; DELETE ...` 被整批拒绝（splitter 逐条）
   - [x] `SELECT ... FOR UPDATE`（含 NO KEY UPDATE/KEY SHARE）/ `WITH ... DELETE` / `EXPLAIN ANALYZE UPDATE` / `DO $$` / `SELECT INTO` / `/*! DELETE */` / `ANALYZE` 均拒绝（回归语料层已由 guard 单测跑齐：`internal/guard/guard_test.go` TestDBReadReject/TestDBWriteReject 覆盖上述全部反例）
-  - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（M3 redis 插件接入后整链验证；守卫单测先行）
+  - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（守卫单测已先行：`internal/guard` TestRedisDialect 覆盖 `guard.dialect=redis` 分派 + 白名单/拒绝/未知命令；M3 redis 插件接入后整链验证）
+  - [ ] **方言分派（ADR-013）**：`guard.Check` 按 `manifest guard.dialect` 分派——`redis` 走 Redis 命令白名单分类器；`generic`（缺省）走 SQL 分类器；非法 dialect → manifest 校验拒绝（PLUGIN_UNAVAILABLE）；db-file 沿用不声明即 `generic` 行为不变
   - [ ] 回归语料 + fuzz 冒烟进 CI（05 §5）；上述 H3 反例入语料
   - [x] **db-file 实测**：`initdb` + `INSERT`（策略放行）→ `SELECT` → 信封 rows/affected 正确；WriteAllowed=false 时连接只读参数生效（读写路径验证）
   - [x] `guard.sqlParam` 改名走私测试：插件 manifest 把 sql 参数改为非 `sql` 名 → 宿主 fail-closed 拒绝（H2）；缺失/非字符串同样拒绝（registry.Validate 强制）
