@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-vet-test:
+    name: build / vet / test / size / golden
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: true
+
+      - name: Build host (CGO_ENABLED=0, strip)
+        shell: bash
+        run: |
+          go version
+          out="loom"
+          if [ "$RUNNER_OS" = "Windows" ]; then out="loom.exe"; fi
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o "$out" ./cmd/loom
+          size=$(stat -c%s "$out" 2>/dev/null || wc -c < "$out")
+          echo "host size: $size bytes"
+          if [ "$size" -ge 10485760 ]; then
+            echo "::error::host binary $size bytes >= 10MB (N3 violated)"
+            exit 1
+          fi
+
+      - name: Build db-file plugin
+        shell: bash
+        run: |
+          cd plugins/db-file
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-db-file .
+
+      - name: vet
+        shell: bash
+        run: |
+          go vet ./...
+          (cd sdk && go vet ./...)
+          (cd plugins/echo && go vet ./...)
+          (cd plugins/db-file && go vet ./...)
+
+      - name: unit tests (ubuntu race)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: go test -race ./...
+
+      - name: unit tests (mac/windows)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: go test ./...
+
+      - name: module tests (sdk + plugins)
+        shell: bash
+        run: |
+          (cd sdk && go test ./...)
+          (cd plugins/echo && go test ./...)
+          (cd plugins/db-file && go test ./...)
+
+      - name: golden envelope shape
+        shell: bash
+        run: go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin' -count=1

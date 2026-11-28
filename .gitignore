@@ -1,0 +1,7 @@
+# 宿主与插件构建产物（体积断言对象；不入库）
+/loom.exe
+/loom-plugin-*.exe
+
+# Go 构建缓存
+*.test
+*.out

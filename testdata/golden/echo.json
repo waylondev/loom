@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "command": "echo.echo",
+  "instance": "main",
+  "plugin": "echo-echo",
+  "result": {
+    "message": "echo: hello"
+  },
+  "metrics": {
+    "duration_ms": 0
+  },
+  "exit_code": 0
+}

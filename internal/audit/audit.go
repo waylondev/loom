@@ -1,0 +1,212 @@
+// Package audit 记录守卫与写操作审计（05 §4 权威）。
+//
+// 设计（05 §4）：
+//   - 审计文件 ~/.loom/audit.jsonl（0600，宿主可写）；
+//   - 每条记录含 prev_hash（SHA-256 链）：篡改可被 loom audit verify 检出；
+//   - 拒绝符号链接目标（防审计重定向）；
+//   - 审计写失败 → **fail-closed**：拒绝后续写放行（05 §4）。
+package audit
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// EventType 审计事件类型（05 §4）。
+type EventType string
+
+const (
+	EventGuardDeny  EventType = "guard_deny"   // 守卫拦截
+	EventWriteAllow EventType = "write_allow"  // 写放行
+	EventWriteResult EventType = "write_result" // 写结果
+	EventCredentialLoad EventType = "credential_load" // 凭据装载
+)
+
+// Record 审计记录（05 §4.1）。
+type Record struct {
+	Version   int       `json:"version"`
+	Time      time.Time `json:"time"`
+	Event     EventType `json:"event"`
+	Instance  string    `json:"instance,omitempty"`
+	Plugin    string    `json:"plugin,omitempty"`
+	Command   string    `json:"command,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+	PrevHash  string    `json:"prev_hash,omitempty"`
+	Hash      string    `json:"hash,omitempty"`
+}
+
+// Store 审计存储。
+type Store struct {
+	mu       sync.Mutex
+	path     string
+	lastHash string // 链尾 prev_hash
+	ok       bool   // 审计通道健康（失败后不可写放行）
+}
+
+// New 打开审计存储（创建目录、校验文件不存在符号链接）。
+func New(path string) (*Store, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// 拒绝符号链接目标（05 §4.2）：若审计文件已存在且是符号链接 → 拒绝
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("audit file must not be a symlink")
+	}
+	// 找链尾
+	last, err := tailHash(path)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{path: path, lastHash: last, ok: true}, nil
+}
+
+// tailHash 读文件末尾一条记录的 hash（空文件 → 空串）。
+func tailHash(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer f.Close()
+	// 读最后一块
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := st.Size()
+	if size == 0 {
+		return "", nil
+	}
+	chunk := int64(64 * 1024)
+	if size > chunk {
+		if _, err := f.Seek(size-chunk, 0); err != nil {
+			return "", err
+		}
+	}
+	buf := make([]byte, chunk)
+	n, err := f.Read(buf)
+	if err != nil && n == 0 {
+		return "", err
+	}
+	last := string(buf[:n])
+	// 定位最后一行
+	for i := len(last) - 1; i >= 0; i-- {
+		if last[i] == '\n' {
+			line := last[i+1:]
+			var r Record
+			if err := json.Unmarshal([]byte(line), &r); err == nil && r.Hash != "" {
+				return r.Hash, nil
+			}
+			return "", nil
+		}
+	}
+	return "", nil
+}
+
+// lockedAppend 追加记录（已持锁）。
+func (s *Store) lockedAppend(r *Record) error {
+	r.Version = 1
+	r.Time = time.Now().UTC()
+	r.PrevHash = s.lastHash
+	// payload（不含自身 hash/prev_hash）做链式哈希；写入文件的是**完整**记录（含链字段）
+	sum := sha256.Sum256([]byte(compactJSON(r)))
+	r.Hash = hex.EncodeToString(sum[:])
+
+	line := string(mustMarshal(r)) + "\n"
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	s.lastHash = r.Hash
+	return nil
+}
+
+// Log 写一条审计记录（失败置健康标志）。
+func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: detail}
+	if err := s.lockedAppend(r); err != nil {
+		s.ok = false // fail-closed：审计失败后禁止写放行
+	}
+}
+
+// Healthy 报告审计通道是否健康（写放行前宿主必须检查）。
+func (s *Store) Healthy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ok
+}
+
+// Verify 校验整条哈希链；返回 (记录数, 坏记录行号, 错误)。
+func (s *Store) Verify() (int, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.Open(s.path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+
+	prev := ""
+	count := 0
+	lineNo := 0
+	dec := json.NewDecoder(f)
+	for {
+		var r Record
+		if err := dec.Decode(&r); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return count, lineNo, fmt.Errorf("line %d: decode: %w", lineNo+1, err)
+		}
+		count++
+		lineNo++
+		if r.PrevHash != prev {
+			return count, lineNo, fmt.Errorf("line %d: prev_hash mismatch", lineNo)
+		}
+		sum := sha256.Sum256([]byte(compactJSON(&r)))
+		if r.Hash != hex.EncodeToString(sum[:]) {
+			return count, lineNo, fmt.Errorf("line %d: hash mismatch", lineNo)
+		}
+		prev = r.Hash
+	}
+	return count, 0, nil
+}
+
+// compactJSON 序列化记录（hash/prev_hash 自指排除：payload 不含自身 hash 与 prev_hash）。
+func compactJSON(r *Record) string {
+	clone := *r
+	clone.Hash = ""    // 载荷不含自身 hash
+	clone.PrevHash = "" // 也不含 prev_hash（链条来自上一记录）
+	b, _ := json.Marshal(clone)
+	return string(b)
+}
+
+// mustMarshal 序列化**完整**记录（含 hash/prev_hash，写盘格式）。
+func mustMarshal(r *Record) []byte {
+	b, err := json.Marshal(r)
+	if err != nil {
+		// 字段均为基础类型，序列化不应失败；失败即 bug，直接暴露
+		panic("audit marshal: " + err.Error())
+	}
+	return b
+}

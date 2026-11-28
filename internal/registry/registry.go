@@ -1,0 +1,150 @@
+// Package registry 定义插件清单（manifest）与发现规则（04 §3 + 06 §3 权威）。
+// 插件名：loom-plugin-<kind>-<driver>[.exe]；宿主从 --plugin-dir（默认 ~/.loom/plugins）
+// 或 PATH 发现。
+package registry
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Manifest 是插件自述（04 §3 权威）。
+// host 通过 `loom-plugin-<kind>-<driver> validate` 子命令取得（插件启动时输出 JSON）。
+type Manifest struct {
+	Kind    string `json:"kind"`
+	Driver  string `json:"driver"`
+	Version string `json:"version"`
+
+	// SDKVersion 是插件构建所用的 loom-sdk 版本（04 §3.3 握手校验）。
+	SDKVersion string `json:"sdk_version"`
+
+	// Capabilities 声明能力（如 db.query / db.write / mq.consume…）。
+	Capabilities []string `json:"capabilities"`
+
+	// Guard 是守卫相关声明（04 §3 / 05 §1.1 权威）。
+	Guard Guard `json:"guard"`
+}
+
+// Guard 是 manifest 里的守卫声明。
+type Guard struct {
+	// SQLParam 声明哪个 config 参数持有 SQL 文本（05 §1.1 fail-closed）。
+	// 举例：db 类 query/write 能力 MUST 声明；缺失 → 拒绝加载。
+	SQLParam string `json:"sql_param"`
+}
+
+// Capability 名常量（04 §4/§5 权威）。
+const (
+	CapDBQuery   = "db.query"
+	CapDBWrite   = "db.write"
+	CapDBSchema  = "db.schema"
+	CapMQConsume = "mq.consume"
+	CapMQPublish = "mq.publish"
+	CapFileList  = "file.list"
+	CapFileOpen  = "file.open"
+	CapFileWrite = "file.write"
+	CapFileDel   = "file.delete"
+)
+
+// BinaryName 返回插件二进制名（06 §3 权威，Windows 加 .exe）。
+func BinaryName(kind, driver string) string {
+	n := "loom-plugin-" + kind + "-" + driver
+	if runtime.GOOS == "windows" {
+		n += ".exe"
+	}
+	return n
+}
+
+// Find 在 dir（默认 ~/.loom/plugins）与 PATH 中查找插件二进制。
+// 返回绝对路径；找不到 → 错误（PLUGIN_UNAVAILABLE 语义，宿主侧转换）。
+func Find(kind, driver, dir string) (string, error) {
+	name := BinaryName(kind, driver)
+	candidates := []string{}
+	if dir != "" {
+		candidates = append(candidates, filepath.Join(dir, name))
+	}
+	// PATH 兜底（06 §3：PATH 命中需二进制可执行且同名）
+	if p, err := exec.LookPath(name); err == nil {
+		candidates = append(candidates, p)
+	}
+	for _, c := range candidates {
+		st, err := os.Stat(c)
+		if err != nil {
+			continue
+		}
+		if st.IsDir() {
+			continue
+		}
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		return abs, nil
+	}
+	return "", fmt.Errorf("plugin binary %q not found (dir=%s, PATH searched)", name, dir)
+}
+
+// ReadManifest 读插件的 manifest（执行 `validate` 子命令，取其 stdout JSON）。
+//
+// **插件不可信**：manifest 内容仅作声明，不作为守卫依据（守卫在宿主）。
+// validate 的输出被当作 JSON 解析；解析失败 → 插件不可用。
+func ReadManifest(bin string, extraEnv []string) (*Manifest, error) {
+	cmd := exec.Command(bin, "validate")
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("plugin validate failed: %w", err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(out, &m); err != nil {
+		// 容忍尾部空白
+		trimmed := strings.TrimSpace(string(out))
+		if err2 := json.Unmarshal([]byte(trimmed), &m); err2 != nil {
+			return nil, fmt.Errorf("plugin validate output is not a manifest JSON: %w", err)
+		}
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// Validate 检查 manifest 自洽（04 §3 条款；不涉及策略）。
+func (m *Manifest) Validate() error {
+	if m.Kind == "" || m.Driver == "" {
+		return fmt.Errorf("manifest must declare kind and driver")
+	}
+	if m.Version == "" {
+		return fmt.Errorf("manifest must declare version")
+	}
+	if m.SDKVersion == "" {
+		return fmt.Errorf("manifest must declare sdk_version")
+	}
+	if len(m.Capabilities) == 0 {
+		return fmt.Errorf("manifest must declare at least one capability")
+	}
+	for _, c := range m.Capabilities {
+		switch c {
+		case CapDBQuery, CapDBWrite, CapDBSchema,
+			CapMQConsume, CapMQPublish,
+			CapFileList, CapFileOpen, CapFileWrite, CapFileDel:
+		default:
+			return fmt.Errorf("unknown capability %q", c)
+		}
+	}
+	// fail-closed：任何 SQL 承载能力必须声明 guard.sqlParam（05 §1.1）
+	declaresSQL := false
+	for _, c := range m.Capabilities {
+		if c == CapDBQuery || c == CapDBWrite {
+			declaresSQL = true
+		}
+	}
+	if declaresSQL && m.Guard.SQLParam == "" {
+		return fmt.Errorf("manifest declares db capability but guard.sql_param is empty (fail-closed, 05 §1.1)")
+	}
+	return nil
+}
