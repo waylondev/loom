@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 
+	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
@@ -45,7 +46,7 @@ func newEchoCmd() *cobra.Command {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"message": got}, nil
+				return &types.EchoResp{Message: got}, nil
 			}))
 			return nil
 		},

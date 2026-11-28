@@ -52,7 +52,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 1. `capabilities`：能力名清单，格式 `<kind>.<name>`（条款 6）。声明什么，宿主才装配什么（N13）；未声明 → `SERVICE_NOT_AVAILABLE`(4)。
 2. **能力声明不承载授权**：`capabilities` 只说明"这个插件能做什么"，不说明"当前是否允许做"。manifest 中**没有** `readOnly`、`guard` 之类的授权字段——授权归目标系统（ADR-027）。
 3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。
-4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。**出参**由 SDK 类型经 `loom schema` 合成（`output`），插件不重复声明（03 §4.2）。
+4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。**出参**由宿主从 SDK 结果类型**反射推导**（ADR-031），插件不重复声明出参（03 §4.2）。
 5. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
 6. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载，走同一条执行路径（08 §2.1 / ADR-020）。
 7. `plugin.yaml`（作者侧工程文件，`loom plugin init` 生成，M4）：`apiVersion/kind/driver/binary/version/sdkVersion/description/capabilities` 的 YAML 形态，`plugin build` 时折算进运行期 manifest。同样**没有** `readOnly`/`guard` 字段。
@@ -127,12 +127,15 @@ type FileRead interface {
     Close(ctx context.Context, instanceID string) error
 }
 
-// 写接口（FileWrite）：可选（N13）——未实现则宿主不装配 file.write/file.delete
+// 写接口（FileWrite）：可选（N13）——未实现则不装配 file.write/file.delete
+// 注意 Write 的入参是 FileWriteRequest（带 Data []byte），不是 db 的 WriteRequest
 type FileWrite interface {
-    Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error)
-    Delete(ctx context.Context, req types.DeleteRequest) (*types.Result, error)
+    Write(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error)
+    Delete(ctx context.Context, req types.DeleteRequest) (*types.EmptyResult, error) // 结果由宿主补 DeleteResult{deleted:true}
 }
 ```
+
+- **二进制安全（ADR-031）**：`ReadResult.Data` / `Msg.Key` / `Msg.Value` 是 `[]byte`，进信封时按 Go 的 JSON 惯例编码为 **base64 字符串**。插件侧照原样返回字节，**不要**自行转成字符串——由 `[]byte` 到文本的转换会把二进制静默换成 U+FFFD。
 
 - **`root` 归属**：`root`（允许访问的根目录）是 **instance config 字段**（`~/.loom/config.yaml` 的 instance 级配置，与 dsn/brokers 同级），不是连接参数也不是能力入参。定义见 05 §1.7。
 - **路径安全**：宿主 `internal/pathroot` 对 List/Open/Write/Delete 的目标做根内归一化校验，越界 → `PATH_VIOLATION`(3)（05 §2）；远程符号链接不受本地校验约束，依赖服务端 chroot/jail。
