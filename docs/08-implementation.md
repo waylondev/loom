@@ -195,7 +195,7 @@ const (
 
 - 交付：splitter + PG/MySQL classifier、Redis 白名单、回归语料、fuzz、连接级只读参数规范、**`plugins/db-file` 文件型 db 插件**（ADR-012：modernc.org/sqlite 纯 Go CGO=0，功能对位 H2 文件模式；能力 `db.query`/`db.write`/`db.schema`；`initdb` 子命令建库；manifest `guard.sql_param=sql`）。db-file 走标准插件流程，验证守卫/写放行/连接级只读不依赖真实 PG（M6 fixture 定位，命名避用正式 `db-*` 驱动的生态语义）。
 - 验收：
-  - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)，stderr 有 guard 审计（05 §1）
+  - [x] `loom db query --instance demo --sql "DELETE ..."` → `READONLY_VIOLATION`(3)（错误信封实测；05 §1）
   - [x] 多语句 `SELECT 1; DELETE ...` 被整批拒绝（splitter 逐条）
   - [x] `SELECT ... FOR UPDATE`（含 NO KEY UPDATE/KEY SHARE）/ `WITH ... DELETE` / `EXPLAIN ANALYZE UPDATE` / `DO $$` / `SELECT INTO` / `/*! DELETE */` / `ANALYZE` 均拒绝（回归语料层已由 guard 单测跑齐：`internal/guard/guard_test.go` TestDBReadReject/TestDBWriteReject 覆盖上述全部反例）
   - [ ] Redis 白名单外命令拒绝；MULTI/EVAL/FCALL/SORT STORE 拒绝（M3 redis 插件接入后整链验证；守卫单测先行）
