@@ -43,12 +43,13 @@ const (
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
 type manifest struct {
-	Kind         string   `json:"kind"`
-	Driver       string   `json:"driver"`
-	Version      string   `json:"version"`
-	SDKVersion   string   `json:"sdk_version"`
-	Capabilities []string `json:"capabilities"`
-	Guard        guard    `json:"guard"`
+	Kind          string                     `json:"kind"`
+	Driver        string                     `json:"driver"`
+	Version       string                     `json:"version"`
+	SDKVersion    string                     `json:"sdk_version"`
+	Capabilities  []string                   `json:"capabilities"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	Guard         guard                      `json:"guard"`
 }
 
 type guard struct {
@@ -92,7 +93,7 @@ func dsnURI(path string, writeAllowed bool) string {
 		// 连接级只读（ADR-005 双保险）：引擎本身拒绝任何写语句
 		return "file:" + abs + "?mode=ro&_pragma=query_only(1)"
 	}
-	// 写模式：文件不存在则自动创建（等价位 H2 首次连接建库）
+	// 写模式：文件不存在则自动创建（嵌入式单文件语义；引擎为插件内部细节，ADR-012）
 	return "file:" + abs + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 }
 
@@ -265,6 +266,32 @@ func main() {
 					"db.query",
 					"db.write",
 					"db.schema",
+				},
+				// ADR-016：draft-07 入参 schema（宿主 loom schema <service> 合成用）。
+				// 守卫取参在宿主（SQL 取 self.sqlParam），configSchema 只是 Agent 自省契约。
+				ConfigSchemas: map[string]json.RawMessage{
+					"db.query": json.RawMessage(`{
+						"type": "object",
+						"required": ["sql"],
+						"properties": {
+							"sql":   { "type": "string", "description": "SQL 语句（只读）" },
+							"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
+						},
+						"additionalProperties": false
+					}`),
+					"db.write": json.RawMessage(`{
+						"type": "object",
+						"required": ["sql"],
+						"properties": {
+							"sql": { "type": "string", "description": "SQL 语句（写，需策略放行）" }
+						},
+						"additionalProperties": false
+					}`),
+					"db.schema": json.RawMessage(`{
+						"type": "object",
+						"properties": {},
+						"additionalProperties": false
+					}`),
 				},
 				Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // H2 fail-closed + ADR-013
 			}

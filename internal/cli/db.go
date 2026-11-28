@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/credentials"
 	"github.com/loom-cli/loom/internal/envelope"
@@ -13,7 +14,6 @@ import (
 	"github.com/loom-cli/loom/internal/policy"
 	"github.com/loom-cli/loom/internal/registry"
 	"github.com/loom-cli/loom/internal/runtime"
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/spf13/cobra"
 )
 

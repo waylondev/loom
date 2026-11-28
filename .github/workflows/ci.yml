@@ -9,6 +9,48 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: lint (gofmt + vet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: true
+
+      - name: gofmt check (gofumpt 系, 07 §3 lint)
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: govulncheck (漏洞扫描, 07 §3 lint)
+        shell: bash
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  fuzz-smoke:
+    name: fuzz smoke (guard 语料, 30-60s)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: true
+
+      - name: fuzz FuzzCheckDBSQL
+        shell: bash
+        run: go test ./internal/guard/ -fuzz=FuzzCheckDBSQL -fuzztime=60s -parallel=4
+
   build-vet-test:
     name: build / vet / test / size / golden
     strategy:
@@ -44,6 +86,12 @@ jobs:
           cd plugins/db-file
           CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-db-file .
 
+      - name: Build db-redis plugin
+        shell: bash
+        run: |
+          cd plugins/db-redis
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-db-redis .
+
       - name: vet
         shell: bash
         run: |
@@ -51,6 +99,7 @@ jobs:
           (cd sdk && go vet ./...)
           (cd plugins/echo && go vet ./...)
           (cd plugins/db-file && go vet ./...)
+          (cd plugins/db-redis && go vet ./...)
 
       - name: unit tests (ubuntu race)
         if: runner.os == 'Linux'
@@ -68,6 +117,7 @@ jobs:
           (cd sdk && go test ./...)
           (cd plugins/echo && go test ./...)
           (cd plugins/db-file && go test ./...)
+          (cd plugins/db-redis && go test ./...)
 
       - name: golden envelope shape
         shell: bash

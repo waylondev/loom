@@ -58,7 +58,7 @@ func SplitSQL(input string) []string {
 	return stmts
 }
 
-// skipQuoted 跳过从 start 起的引号字符串（处理 '' 转义），返回闭引号后的下标。
+// skipQuoted 跳过从 start 起的引号字符串（处理 ” 转义），返回闭引号后的下标。
 func skipQuoted(s string, start int) int {
 	q := s[start]
 	i := start + 1

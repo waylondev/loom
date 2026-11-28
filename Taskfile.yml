@@ -1,0 +1,118 @@
+# loom Taskfile（07 §2：go-task 优先，Makefile 兼容；三平台一致）
+# 用法：task build / task test / task lint / task fuzz / task golden / task release
+version: "3"
+
+vars:
+  CGO_ENABLED: "0"
+  GOPROXY: "https://goproxy.cn,direct"
+  HOST_BIN: loom{{exeExt}}
+  LDFLAGS: "-s -w"
+
+tasks:
+  default:
+    desc: 默认目标 = build
+    cmds:
+      - task: build
+
+  build:
+    desc: 构建宿主 + 全部插件二进制（当前平台）
+    cmds:
+      - task: build:host
+      - task: build:plugins
+
+  build:host:
+    desc: 构建宿主 loom.exe（-ldflags=-s -w）
+    cmds:
+      - go build -ldflags={{.LDFLAGS}} -o {{.HOST_BIN}} ./cmd/loom
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  build:plugins:
+    desc: 构建各插件到 dist/plugins（独立 module，GOWORK=off）
+    cmds:
+      - task: build:plugin
+        vars: { DIR: plugins/echo, NAME: loom-plugin-echo-echo }
+      - task: build:plugin
+        vars: { DIR: plugins/db-file, NAME: loom-plugin-db-file }
+      - task: build:plugin
+        vars: { DIR: plugins/db-redis, NAME: loom-plugin-db-redis }
+
+  build:plugin:
+    desc: 构建单个插件（DIR + NAME 变量）
+    internal: true
+    cmds:
+      - go build -ldflags={{.LDFLAGS}} -o dist/plugins/{{.NAME}}{{exeExt}} .
+    dir: "{{.DIR}}"
+    env:
+      GOWORK: "off"
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  test:
+    desc: 全量测试（go test ./...）
+    cmds:
+      - go test ./...
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  test:race:
+    desc: race 测试（ubuntu 全量）
+    cmds:
+      - go test -race ./...
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  vet:
+    desc: go vet ./...（宿主 + sdk + 插件，go.work 模式）
+    cmds:
+      - go vet ./...
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  lint:
+    desc: 门禁 lint（gofmt/gofumpt + go vet + govulncheck）
+    cmds:
+      - gofmt -l .
+      - go vet ./...
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  fuzz:
+    desc: fuzz 冒烟（guard 语料；30–60s 短跑，CI 用）
+    cmds:
+      - go test ./internal/guard/ -fuzz=FuzzCheckDBSQL -fuzztime=30s
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  golden:
+    desc: golden 快照 + 豁免命令信封形状测试
+    cmds:
+      - go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin'
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  size:
+    desc: 空载体积断言（N3 <10MB）
+    cmds:
+      - go build -ldflags={{.LDFLAGS}} -o {{.HOST_BIN}} ./cmd/loom
+      - |
+        {{if eq OS "windows"}}
+        powershell -Command "(Get-Item {{.HOST_BIN}}).Length / 1MB"
+        {{else}}
+        ls -la {{.HOST_BIN}}
+        {{end}}
+    env:
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  release:
+    desc: 发布产物（goreleaser；可选，需安装 goreleaser）
+    cmds:
+      - goreleaser release --snapshot --clean

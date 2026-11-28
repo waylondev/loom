@@ -179,13 +179,14 @@ instances:
 - **实测**（M1）：`CGO_ENABLED=0 go build -ldflags="-s -w" -o loom.exe` → **5.93MB**（记录到 08 §1）。
 - **代价**：wire 协议升级需在 SDK 侧跟进；自研面仅握手/传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，MV P 裸 TCP 回环）。
 
-### ADR-012 文件型本地库：plugins/db-file（h2 文件模式等价物）
+### ADR-012 文件型嵌入式 SQL 库：plugins/db-file（本地无服务验证载体）
 
-- **问题**：M2 守卫验收需要 db 插件，但不可依赖真实 PG/MySQL 才能跑通全链路；需求要求"基于文件验证"（h2 是 Java 嵌入式文件库）。
+- **问题**：M2 守卫验收需要 db 插件，但不可依赖真实 PG/MySQL 才能跑通全链路；需求要求"基于文件验证"——即插件骨架/守卫/写策略/连接级只读链路能在**本机无外部 DB 服务**时完成真实验证。
 - **决策**：
-  1. **`plugins/db-file`**：用 modernc.org/sqlite（**纯 Go、CGO_ENABLED=0**）实现文件型嵌入式 SQL 库插件，功能对位 H2 文件模式（单文件持久化、嵌入式、SQL 子集、进程内）。能力声明 `db.query` / `db.write` / `db.schema`，manifest `guard.sql_param=sql`（H2 fail-closed 必填）。提供 `initdb` 子命令建库（插件进程内执行，等价 H2 `jdbc:h2:file:` 首次连接建库）。
-  2. **引擎是插件内部细节**：宿主只按标准插件流程拉取能力，对"SQLite / H2 / PG"零感知；后续任意 db 驱动（真 H2、PG、MySQL）按同一模式扩展，宿主零改动——"一切皆插件、宿主零驱动"的实证。
-  3. **通配实例注册（ADR-010 细化）**：sdk/plugin 的 `Serve(meta, impls)` 支持注册键 `"*"`（通配）：查表时先精确匹配，未命中再回退通配实现（插件内部按 `instanceID` 自管 per-instance 连接表）。单进程服务任意多实例的插件的标准写法；echo 等固定实例插件不受影响（向后兼容）。
+  1. **`plugins/db-file`**：用 modernc.org/sqlite（**纯 Go、CGO_ENABLED=0**）实现文件型嵌入式 SQL 库插件，单文件持久化 `.db`、嵌入式、SQL 子集、进程内。能力声明 `db.query` / `db.write` / `db.schema`，manifest `guard.sql_param=sql`（H2 fail-closed 必填）。提供 `initdb` 子命令建库（插件进程内执行）。
+  2. **与 Java H2 无实现关系**：H2（`jdbc:h2:file:`）是 JVM 数据库；loom 插件是全纯 Go（ADR-002），且纯 Go 生态中现代 SQLite 驱动（modernc）恰好填充同一功能位（嵌入式单文件 SQL）。**db-file 与 Java H2 的耦合点仅是"功能位相似"，不存在任何实现/依赖/转换关系**；"基于文件验证"由 SQLite 担当，引擎选型属插件内部细节（决策 3）。
+  3. **引擎是插件内部细节**：宿主只按标准插件流程拉取能力，对"SQLite / PG / MySQL / Oracle"零感知；后续任意 db 驱动（PG、MySQL、Oracle、OceanBase 等）按同一模式扩展，宿主零改动——"一切皆插件、宿主零驱动"的实证。
+  4. **通配实例注册（ADR-010 细化）**：sdk/plugin 的 `Serve(meta, impls)` 支持注册键 `"*"`（通配）：查表时先精确匹配，未命中再回退通配实现（插件内部按 `instanceID` 自管 per-instance 连接表）。单进程服务任意多实例的插件的标准写法；echo 等固定实例插件不受影响（向后兼容）。
 - **理由**：db 驱动可以各自 Cert 不同、实现不同，但都必须走同一条标准插件流程（manifest → 握手 → Plugin.* RPC → 信封）；文件库验证守卫/写放行/连接级只读，不依赖 Docker 与真实服务。
 - **代价**：SQLite 与 PG/MySQL 的 SQL 方言存在差异，守卫分类器采用 DialectGeneric（05 §1.2 已定义），测试用例避免方言专属语法。
 
@@ -200,6 +201,29 @@ instances:
   5. **能力名机制化校验（而非枚举白名单）**：`registry.Validate` 对 `capabilities` 不再使用"已知能力名枚举"拒绝新能力——新 kind/新能力（`nosql.query`、`cache.get`…）只需满足**格式 + 归属**即通过：每个能力名必须是 `<kind>.<name>`（两个非空段，仅 `[a-z0-9._-]`，`.` 恰好一个），且**前缀必须等于 manifest 声明 `Kind`**（`db` 插件不得声明 `mq.consume`，防跨 kind 伪装）。是否"该能力名有宿主处理链路"属于 ADR-014（注册表驱动装配），本 ADR 不承载。
 - **理由**：守卫语法必须由插件自述而非宿主猜测，与 ADR-012 "引擎是插件内部细节"对称——宿主对 SQL 方言零感知，真正实现"一切皆插件"。dialect 是枚举而非自由字符串，防止 typo 静默回退到 generic（fail-closed）。
 - **代价**：manifest 新增必填/可选字段；sdk 与插件样例需同步声明；未来出现新文法（如 MongoDB 查询 DSL、Cassandra CQL）需扩展枚举 + 分类器（走新 ADR，不动宿主架构）。
+
+### ADR-015 写策略词表随守卫方言机制化（db-redis 真实插件验证驱动的硬编码消除）
+
+- **问题**：写策略 `operations` 词表（`internal/policy.validateOp`）硬编码 SQL 四动词 `INSERT/UPDATE/DELETE/MERGE`，而 Redis 方言守卫（ADR-013）在 `guard.Result.Ops` 中返回的是**命令名**（`SET`/`DEL`/`EXPIRE`…）。结果：**db-redis 读链路通、写链路永远无法策略放行**（`CanWriteOp(instance,"SET")` 恒 false，且 `operations: [SET]` 在策略解析期即被判非法）。"新驱动 = 新增插件 + 自述方言"在**连接**与**守卫文法**两环成立，却在**写策略词表**这一环被宿主枚举卡死——多协议（oracle/pgsql/redis/mysql/oceanbase…）的"写"注入到同一套策略体系时失效。这是 db-redis 真实插件（ADR-012 同款流程）在 M3 验证中暴露的架构缺口，属"硬编码"而非"新需求"。
+- **决策**：
+  1. **写词表单一来源**：`guard` 包导出 `guard.WriteOps()`（返回当前守卫认可的写动词集合 = SQL 写词表 `writeVerbs` ∪ Redis 写命令表 `redisWrite`）。`internal/policy.validateOp` 不再自持枚举，改为**校验 op ∈ guard.WriteOps()**（`*`/`all` 宽泛授权保留）。
+  2. **词表演进归守卫分类器**：新方言/新写命令 = 扩展 `guard` 分类器（走新 ADR），写策略自动继承，宿主 policy 零改动。"一切皆插件"闭合到写策略层：**策略词表随方言机制化，不再复制任何文法枚举**。
+  3. **缺省 fail-closed 不变**：策略 `operations` 只放行写在词表内的动词；词表外（如 DDL `DROP`、未知命令）解析期拒绝，语义与 ADR-013/H9 一致。
+  4. **连带的分类器修正（G2）**：`redisWrite` 与 `redisRead` 原**同时**含 `TTL`/`PTTL`，而 `classifyRedis` 先查写表 → TTL/PTTL 被误判为写命令（`db.query TTL k` 被拒、`db.write TTL k` 反被守卫放行）。修正：TTL/PTTL 移入 `redisRead`（纯读语义，无副作用）。另文档对齐实现现状：`SORT`（含无 `STORE` 变体）整体按写命令处理（fail-closed 更保守，MVP 不做 `STORE` 变体参数级区分；无 `STORE` 放行细化走后续 ADR）。
+  5. **宿主依赖不新增**：`internal/policy` 引入 `internal/guard`（两者均仅 stdlib + sdk/types，host 零协议库约束不变）。
+- **理由**：写策略词表与守卫分类器高度耦合——分类器输出 `Ops` 即策略匹配输入，二者词表必须同源，否则必然出现"分类器认可但策略词表不认"的死角（本 ADR 消除的正是该死角）。机制化校验（ADR-013 能力名同思路）取代枚举，是"宿主零驱动"原则在策略层的最后一环。
+- **代价**：`internal/policy` 出现对 `internal/guard` 的依赖（宿主内部，无协议库，无环形）；写策略允许的 operations 集合扩到包含 redis 命令名（行为变化，仅影响新申明；既有 SQL 策略字面相容——`INSERT/UPDATE/DELETE/MERGE` 均在 WriteOps 内）。
+
+### ADR-016 能力入参自述：manifest config_schemas（draft-07）
+
+- **问题**：03 §4.2 要求 `loom schema <service>` 输出 draft-07（含 `properties`/`required` 入参契约），但宿主无从得知每个能力接受哪些参数——M1 前 `loom schema db.query` 只输出 `{capability, instances}`（缺 `$schema`/`properties`/`output`/`readonly`）。若宿主硬编码参数名（如 `sql`），又与 ADR-012 "宿主零驱动、引擎是插件内部细节" 冲突——接入新驱动（oracle/pgsql/redis/mysql/oceanbase…）时宿主又要加一行枚举，"后续扩展只改插件"不成立。
+- **决策**：
+  1. **manifest 新增 `config_schemas` 字段**（04 §3 补充）：`capability → draft-07 JSON Schema 对象`，声明该能力的**入参**契约（`properties`/`required`/`additionalProperties` 等）。插件是入参的权威声明者，宿主不猜测。
+  2. **宿主合成，不执行校验**：`loom schema <service>` 由宿主**合成**输出 draft-07——`$schema`（固定 `http://json-schema.org/draft-07/schema#`）、`title`（能力名）、`properties`/`required`（透传插件 config_schemas）、`output`（按 SDK 返回类型推导，见 03 §4.2）、`readonly`（写能力 false，其余 true；写能力集合 = `db.write`/`mq.publish`/`file.write`/`file.delete`）、`instances`。宿主不执行 JSON Schema 校验（校验库留 M5 决策，07 §1 已注明）；未知能力退回省略 `output`。
+  3. **机制化校验（防幽灵 schema）**：`registry.Validate` 要求 config_schemas 声明的每个能力名**必须**也在 `capabilities` 里（防插件声明未实现能力的 schema）；值必须是合法 JSON 对象。**不声明 = 向后兼容**（旧插件省略 `properties`，`$schema`/`output`/`readonly` 仍输出）。
+  4. **host 保留 flag 不冲突**：`--instance`/`--timeout` 等宿主 flag 不在 config_schemas 内声明（04 §3.6 保留 flag 约定不变）。
+- **理由**：与 ADR-013（`guard.dialect` 文法自述）对称——**入参契约由插件自述**，宿主只做合成与透传；新能力 = 插件声明 config_schemas，宿主零改动。"扩展只改插件"在自省面闭环（schema 是 Agent 消费的第一入口，03 §4.1）。
+- **代价**：插件 manifest 体积略增（每能力一个 schema）；宿主 `output` 仍是按已知能力合成的枚举（`db.query`/`db.write`/...，未知能力省略）——output 的结构化自述（SDK 类型反射）留 ADR-014 注册表驱动装配一并解决。
 
 ## 6. 架构对需求的覆盖自查
 

@@ -25,12 +25,13 @@ const (
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
 type manifest struct {
-	Kind         string   `json:"kind"`
-	Driver       string   `json:"driver"`
-	Version      string   `json:"version"`
-	SDKVersion   string   `json:"sdk_version"`
-	Capabilities []string `json:"capabilities"`
-	Guard        guard    `json:"guard"`
+	Kind          string                     `json:"kind"`
+	Driver        string                     `json:"driver"`
+	Version       string                     `json:"version"`
+	SDKVersion    string                     `json:"sdk_version"`
+	Capabilities  []string                   `json:"capabilities"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	Guard         guard                      `json:"guard"`
 }
 
 type guard struct {
@@ -64,6 +65,17 @@ func main() {
 			SDKVersion: sdkVersion,
 			Capabilities: []string{
 				"echo.echo",
+			},
+			// ADR-016：echo 能力入参是 message（位置参数，非常规 flag）；draft-07
+			// properties 声明 message 字符串契约（宿主 schema 合成透传）。
+			ConfigSchemas: map[string]json.RawMessage{
+				"echo.echo": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"message": { "type": "string", "description": "echo 位置参数消息" }
+					},
+					"additionalProperties": false
+				}`),
 			},
 			Guard: guard{SQLParam: ""}, // echo 无 SQL 能力；留空合法
 		}

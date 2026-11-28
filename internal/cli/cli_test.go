@@ -166,6 +166,23 @@ instances:
 	if dbq == nil {
 		t.Fatalf("db.query service missing: %v", services)
 	}
+	// 03 §4.2 draft-07 合成：$schema/properties/output/readonly 必须出现
+	if dbq["$schema"] != "http://json-schema.org/draft-07/schema#" {
+		t.Errorf("$schema=%v (want draft-07)", dbq["$schema"])
+	}
+	if dbq["title"] != "db.query" {
+		t.Errorf("title=%v", dbq["title"])
+	}
+	props, _ := dbq["properties"].(map[string]any)
+	if props == nil || props["sql"] == nil {
+		t.Errorf("properties must carry sql from config_schemas: %v", dbq["properties"])
+	}
+	if dbq["output"] == nil {
+		t.Errorf("output must be synthesized: %v", dbq["output"])
+	}
+	if dbq["readonly"] != true {
+		t.Errorf("readonly=%v (db.query is read)", dbq["readonly"])
+	}
 	if _, has := dbq["policy"]; has {
 		t.Errorf("no-instance schema must omit policy: %v", dbq)
 	}
@@ -175,6 +192,108 @@ instances:
 	insts, _ := dbq["instances"].([]any)
 	if len(insts) != 1 || insts[0].(map[string]any)["id"] != "demo" {
 		t.Errorf("instances wrong: %v", dbq)
+	}
+}
+
+// TestSchemaLegacyNoConfigSchema 旧插件不声明 config_schemas（或二进制缺失走 inferCaps
+// 兜底）→ schema 仍输出 $schema/output/readonly，properties 省略（ADR-016 向后兼容）。
+func TestSchemaLegacyNoConfigSchema(t *testing.T) {
+	home := newTestHome(t)
+	// 二进制不存在 → serviceCatalog 走 inferCaps 兜底，无 config_schemas
+	writeConfig(t, home, `version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config: {}
+`)
+	out, code := runCLI("--home", home, "schema", "db.query")
+	if code != 0 {
+		t.Fatalf("schema db.query exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	res, _ := m["result"].(map[string]any)
+	if res["$schema"] != "http://json-schema.org/draft-07/schema#" {
+		t.Errorf("$schema=%v", res["$schema"])
+	}
+	if _, has := res["properties"]; has {
+		t.Errorf("legacy schema without config_schemas must omit properties: %v", res)
+	}
+	if res["output"] == nil {
+		t.Errorf("output must be synthesized: %v", res)
+	}
+	if res["readonly"] != true {
+		t.Errorf("readonly=%v", res["readonly"])
+	}
+}
+
+// TestStatusLifecycleReady 构建 echo 插件 → status 显示 ready + 版本/能力/守卫。
+func TestStatusLifecycleReady(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("echo 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	bin := filepath.Join(home, "plugins", "loom-plugin-echo-echo.exe")
+	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"), bin)
+	writeConfig(t, home, `version: 1
+instances:
+  - id: main
+    plugin: "echo:echo"
+    config: {}
+`)
+	out, code := runCLI("--home", home, "status")
+	if code != 0 {
+		t.Fatalf("status exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	insts, _ := m["result"].(map[string]any)["instances"].([]any)
+	if len(insts) != 1 {
+		t.Fatalf("instances=%v", m["result"])
+	}
+	inst := insts[0].(map[string]any)
+	if inst["state"] != "ready" {
+		t.Errorf("state=%v (want ready)", inst["state"])
+	}
+	if inst["version"] != "0.1.0" {
+		t.Errorf("version=%v", inst["version"])
+	}
+	if inst["sdk_compatible"] != true {
+		t.Errorf("sdk_compatible=%v", inst["sdk_compatible"])
+	}
+	caps, _ := inst["capabilities"].([]any)
+	if len(caps) != 1 || caps[0] != "echo.echo" {
+		t.Errorf("capabilities=%v", inst["capabilities"])
+	}
+	summary, _ := m["result"].(map[string]any)["plugins_summary"].(map[string]any)
+	if summary["ready"] != float64(1) || summary["error"] != float64(0) {
+		t.Errorf("plugins_summary=%v", summary)
+	}
+}
+
+// TestStatusLifecycleError 二进制缺失 → status 报 error + plugins_summary.error。
+func TestStatusLifecycleError(t *testing.T) {
+	home := newTestHome(t)
+	writeConfig(t, home, `version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config: {}
+`)
+	out, code := runCLI("--home", home, "status")
+	if code != 0 {
+		t.Fatalf("status exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	insts, _ := m["result"].(map[string]any)["instances"].([]any)
+	if len(insts) != 1 {
+		t.Fatalf("instances=%v", m["result"])
+	}
+	inst := insts[0].(map[string]any)
+	if inst["state"] != "error" {
+		t.Errorf("state=%v (want error)", inst["state"])
+	}
+	summary, _ := m["result"].(map[string]any)["plugins_summary"].(map[string]any)
+	if summary["error"] != float64(1) {
+		t.Errorf("plugins_summary=%v", summary)
 	}
 }
 
@@ -287,6 +406,190 @@ instances:
 	}
 	if m["exit_code"] != float64(0) {
 		t.Errorf("exit_code=%v", m["exit_code"])
+	}
+}
+
+// ---- db-redis E2E（真实协议：db-redis 插件 + miniredis 内存后端） ----
+
+// buildDBRedis 构建 db-redis 插件（回到 home/plugins）。
+func buildDBRedis(t *testing.T, home string) string {
+	t.Helper()
+	bin := filepath.Join(home, "plugins", "loom-plugin-db-redis.exe")
+	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-redis"), bin)
+	return bin
+}
+
+// redisConfig 写 config.yaml（db:redis 实例，无策略文件 → 全只读）。
+func redisConfig(t *testing.T, home string) {
+	t.Helper()
+	writeConfig(t, home, `version: 1
+instances:
+  - id: demo
+    plugin: "db:redis"
+    config:
+      dsn: "mem://demo"
+`)
+}
+
+// writeRedisPolicy 写写策略文件（R3 格式：instances → allow → operations）。
+func writeRedisPolicy(t *testing.T, home string, ops []string) {
+	t.Helper()
+	opsYaml, _ := json.Marshal(ops)
+	body := fmt.Sprintf("instances:\n  demo:\n    allow:\n      operations: %s\n", opsYaml)
+	if err := os.WriteFile(filepath.Join(home, "write-policy.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDBRedisQueryE2E db.query + redis 方言：读命令放行，信封形状正确。
+func TestDBRedisQueryE2E(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home)
+
+	// 读命令（GET 缺失键 → nil）应放行，信封形状正确
+	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "GET k")
+	if code != 0 {
+		t.Fatalf("db.query GET exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	if m["ok"] != true || m["command"] != "db.query" || m["instance"] != "demo" || m["plugin"] != "db-redis" {
+		t.Fatalf("bad envelope: %v", m)
+	}
+	res, _ := m["result"].(map[string]any)
+	if _, ok := res["rows"]; !ok {
+		t.Fatalf("result missing rows: %v", res)
+	}
+	if _, ok := res["columns"]; !ok {
+		t.Fatalf("result missing columns: %v", res)
+	}
+	if m["exit_code"] != float64(0) {
+		t.Errorf("exit_code=%v", m["exit_code"])
+	}
+}
+
+// TestDBRedisWriteE2E db.write + redis 方言 + 写策略 operations:[SET]：放行 affected=1。
+func TestDBRedisWriteE2E(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home)
+	writeRedisPolicy(t, home, []string{"SET"}) // ADR-015：redis 写命令进策略词表
+
+	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
+	if code != 0 {
+		t.Fatalf("db.write SET exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	if m["ok"] != true || m["command"] != "db.write" || m["instance"] != "demo" || m["plugin"] != "db-redis" {
+		t.Fatalf("bad envelope: %v", m)
+	}
+	res, _ := m["result"].(map[string]any)
+	if aff, _ := res["affected"].(float64); aff != 1 {
+		t.Errorf("affected=%v (want 1)", res["affected"])
+	}
+	if m["exit_code"] != float64(0) {
+		t.Errorf("exit_code=%v", m["exit_code"])
+	}
+}
+
+// TestDBRedisWriteNoPolicy db.write 无策略 → READONLY_VIOLATION(3)。
+func TestDBRedisWriteNoPolicy(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home) // 无 write-policy.yaml → 全只读
+
+	out, code := runCLI("--home", home, "db", "write", "--instance", "demo", "--sql", "SET k v")
+	m := parseEnv(t, out)
+	if m["ok"] != false {
+		t.Fatalf("write without policy must fail: %v", m)
+	}
+	err, _ := m["error"].(map[string]any)
+	if err["code"] != "READONLY_VIOLATION" {
+		t.Errorf("error.code=%v (want READONLY_VIOLATION)", err["code"])
+	}
+	if m["exit_code"] != float64(3) {
+		t.Errorf("exit_code=%v (want 3 READONLY_VIOLATION)", m["exit_code"])
+	}
+	_ = code
+}
+
+// TestDBRedisQueryWriteRejected db.query 通道发写命令 → 守卫拒绝（READONLY_VIOLATION 3）。
+func TestDBRedisQueryWriteRejected(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home)
+
+	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "SET k v")
+	m := parseEnv(t, out)
+	if m["ok"] != false {
+		t.Fatalf("db.query(SET) must fail: %v", m)
+	}
+	err, _ := m["error"].(map[string]any)
+	if err["code"] != "READONLY_VIOLATION" {
+		t.Errorf("error.code=%v (want READONLY_VIOLATION)", err["code"])
+	}
+	if m["exit_code"] != float64(3) {
+		t.Errorf("exit_code=%v (want 3 READONLY_VIOLATION)", m["exit_code"])
+	}
+	_ = code
+}
+
+// TestDBRedisTTLQuery TTL/PTTL 是读命令：db.query 放行（ADR-015 修正）。
+func TestDBRedisTTLQuery(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home)
+
+	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "TTL k")
+	if code != 0 {
+		t.Fatalf("db.query TTL exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	if m["ok"] != true {
+		t.Fatalf("TTL must pass as read: %v", m)
+	}
+}
+
+// TestDBRedisSchemaE2E db.schema（redis 方言）= 键列表。
+//
+// 注意：CLI 每次调用 spawn 独立插件进程（ADR-010 每 instance 独立进程），
+// db-redis 是内存后端 → 跨调用不持久。键累积已由插件单测 TestSchemaKeys 覆盖；
+// 这里验证 CLI 层信封形状 + 空键列表（新进程全新 mem 后端）。
+func TestDBRedisSchemaE2E(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	buildDBRedis(t, home)
+	redisConfig(t, home)
+
+	out, code := runCLI("--home", home, "db", "schema", "--instance", "demo")
+	if code != 0 {
+		t.Fatalf("db.schema exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	if m["ok"] != true || m["command"] != "db.schema" || m["instance"] != "demo" || m["plugin"] != "db-redis" {
+		t.Fatalf("bad envelope: %v", m)
+	}
+	tbls, _ := m["result"].(map[string]any)["tables"].([]any)
+	// 新进程全新内存后端 → 0 键（跨进程不持久是 ADR-010 语义；键累积在插件单测）
+	if len(tbls) != 0 {
+		t.Errorf("schema tables=%v (want 0 fresh keys)", tbls)
 	}
 }
 

@@ -213,6 +213,77 @@ func TestRedisDialectRead(t *testing.T) {
 	}
 }
 
+// TestRedisTTLPTTLRead TTL/PTTL 是纯读（ADR-015 修正：从写表移入读表）。
+func TestRedisTTLPTTLRead(t *testing.T) {
+	for _, cmd := range []string{"TTL k", "PTTL k"} {
+		res, err := redisCheck(t, false, cmd)
+		if err != nil {
+			t.Errorf("db.query(redis) should pass read %q: %v", cmd, err)
+			continue
+		}
+		if res.Class != ClassRead {
+			t.Errorf("db.query(redis) %q: expected read, got %s", cmd, res.Class)
+		}
+		// db.write(redis) 下 TTL/PTTL 是读命令 → 拒绝（不能当写放行）
+		if _, err := redisCheck(t, true, cmd); err == nil {
+			t.Errorf("db.write(redis) should reject read %q", cmd)
+		}
+	}
+	// SORT 整体按写命令（ADR-015：无 STORE 也拒绝于 db.query；含 STORE 变体同）
+	for _, cmd := range []string{"SORT k", "SORT k STORE out"} {
+		if _, err := redisCheck(t, false, cmd); err == nil {
+			t.Errorf("db.query(redis) should reject write %q", cmd)
+		}
+		if _, err := redisCheck(t, true, cmd); err != nil {
+			t.Errorf("db.write(redis) should pass %q: %v", cmd, err)
+		}
+	}
+}
+
+// TestWriteOpsSingleSource VerifyOps 是写策略词表单一来源（ADR-015）：
+// SQL 四动词 + Redis 写命令都在内，且排序稳定（policy 校验可用）。
+func TestWriteOpsSingleSource(t *testing.T) {
+	ops := WriteOps()
+	if len(ops) < len(writeVerbs)+len(redisWrite)-1 { // 去重后仍应覆盖两类写集合
+		t.Fatalf("WriteOps too small: %d", len(ops))
+	}
+	seen := map[string]bool{}
+	for i, op := range ops {
+		if seen[op] {
+			t.Fatalf("duplicate op %q", op)
+		}
+		seen[op] = true
+		if i > 0 && ops[i-1] > op {
+			t.Fatalf("WriteOps not sorted at %d: %q > %q", i, ops[i-1], op)
+		}
+	}
+	for v := range writeVerbs {
+		if !seen[v] {
+			t.Errorf("WriteOps missing SQL write verb %q", v)
+		}
+	}
+	for v := range redisWrite {
+		if !seen[v] {
+			t.Errorf("WriteOps missing redis write command %q", v)
+		}
+	}
+	// 关键不变量：双向 disjoint（读表与写表不再有交集 → TTL/PTTL 已归读）
+	for v := range redisRead {
+		if redisWrite[v] {
+			t.Errorf("redis command %q in both read and write tables (TTL/PTTL 歧义回归)", v)
+		}
+	}
+	// DDL / 边界动词不在 WriteOps（写策略永远放行不了 DDL，H9）
+	for _, v := range []string{"CREATE", "DROP", "ALTER", "TRUNCATE", "SET"} {
+		if v == "SET" {
+			continue // redis 写命令 SET 应存在；SQL 动词 SET 不在
+		}
+		if seen[v] {
+			t.Errorf("boundary verb %q must not be in WriteOps", v)
+		}
+	}
+}
+
 func TestRedisDialectReadReject(t *testing.T) {
 	// 写命令在 db.query 下拒绝（READONLY_VIOLATION）
 	for _, cmd := range []string{

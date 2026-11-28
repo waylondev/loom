@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,51 @@ func TestManifestValidateDialect(t *testing.T) {
 	}
 	if err := file().Validate(); err != nil {
 		t.Errorf("file manifest must pass: %v", err)
+	}
+}
+
+// TestManifestValidateConfigSchemas ADR-016：config_schemas 校验。
+//
+//   - 声明的能力名必须在 capabilities 里（防幽灵 schema）；
+//   - 值必须是合法 JSON 对象（draft-07 本体宿主不执行校验，合成时透传）；
+//   - 不声明（旧插件）→ 通过（向后兼容）。
+func TestManifestValidateConfigSchemas(t *testing.T) {
+	ok := func(caps []string, schemas map[string]json.RawMessage) *Manifest {
+		return &Manifest{Kind: "db", Driver: "x", Version: "0.1.0", SDKVersion: "0.1.0",
+			Capabilities: caps, ConfigSchemas: schemas, Guard: Guard{SQLParam: "sql"}}
+	}
+	validSchema := json.RawMessage(`{"type":"object","properties":{"sql":{"type":"string"}}}`)
+
+	// 合法：声明能力的 schema 通过
+	m := ok([]string{"db.query", "db.write"}, map[string]json.RawMessage{
+		"db.query": validSchema,
+		"db.write": validSchema,
+	})
+	if err := m.Validate(); err != nil {
+		t.Errorf("valid config_schemas must pass: %v", err)
+	}
+
+	// 幽灵 schema：能力未在 capabilities 声明 → 拒绝
+	m = ok([]string{"db.query"}, map[string]json.RawMessage{"db.write": validSchema})
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "config_schemas") {
+		t.Errorf("ghost config_schema must fail mentioning config_schemas: %v", err)
+	}
+
+	// 非法 JSON → 拒绝
+	m = ok([]string{"db.query"}, map[string]json.RawMessage{"db.query": json.RawMessage(`{not json`)})
+	if err := m.Validate(); err == nil {
+		t.Error("invalid JSON schema must fail")
+	}
+
+	// 空值 → 拒绝
+	m = ok([]string{"db.query"}, map[string]json.RawMessage{"db.query": json.RawMessage(``)})
+	if err := m.Validate(); err == nil {
+		t.Error("empty schema must fail")
+	}
+
+	// 旧插件不声明 → 通过（向后兼容）
+	if err := ok([]string{"db.query"}, nil).Validate(); err != nil {
+		t.Errorf("legacy manifest without config_schemas must pass: %v", err)
 	}
 }
 
