@@ -7,18 +7,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 // Envelope 是 stdout 唯一输出结构（03 §2.2）。
-// 成功与失败都必须恰好发出一封（exit_code 恒在，omitempty 不可加）。
+//
+// 字段集恒定（03 §2.3「不省略字段，字段集恒定」）：成功与失败路径都必须
+// 出现同一组键——`instance`/`plugin` 在豁免命令下为空串 `""`（不是缺失），
+// `result`/`error` 用 null 表达"无"，`warnings` 为数组（无告警时 `[]`）。
+// 因此这里刻意**不使用** omitempty（H6 同源教训：omitempty 会吃掉 0 与空串）。
 type Envelope struct {
 	OK       bool     `json:"ok"`
-	Command  string   `json:"command,omitempty"`
-	Instance string   `json:"instance,omitempty"`
-	Plugin   string   `json:"plugin,omitempty"`
-	Result   any      `json:"result,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
-	Error    *Err     `json:"error,omitempty"`
+	Command  string   `json:"command"`
+	Instance string   `json:"instance"`
+	Plugin   string   `json:"plugin"`
+	Result   any      `json:"result"`
+	Warnings []string `json:"warnings"`
+	Error    *Err     `json:"error"`
 	Metrics  Metrics  `json:"metrics"`
 	ExitCode int      `json:"exit_code"`
 }
@@ -30,16 +35,60 @@ type Err struct {
 }
 
 // Metrics 信封耗时（M6 golden 归一化：测试断言忽略 duration_ms）。
+// duration_ms 恒出现（缺省 0），避免"键缺失"与"耗时 0"不可区分。
 type Metrics struct {
-	DurationMS int64 `json:"duration_ms,omitempty"`
+	DurationMS int64 `json:"duration_ms"`
+}
+
+// lastExit 记录本进程最后一次发出信封的 exit_code。
+//
+// 03 §2.3 恒等规则：**进程真实退出码必等于信封内 exit_code**。命令在发完信封后
+// 通常以 `return nil` 结束（信封是 stdout 载体，不是 error 通道），故退出码必须
+// 由信封本身携带出来，而不是由命令返回值推断。
+var (
+	lastExitMu sync.Mutex
+	lastExit   int
+	emitted    bool
+)
+
+// recordExit 记录信封退出码（Emit 的唯一副作用之一）。
+func recordExit(code int) {
+	lastExitMu.Lock()
+	lastExit = code
+	emitted = true
+	lastExitMu.Unlock()
+}
+
+// LastExit 返回最后一次发出信封的 exit_code（未发信封 → 0）。
+func LastExit() int {
+	lastExitMu.Lock()
+	defer lastExitMu.Unlock()
+	return lastExit
+}
+
+// Emitted 报告本次进程内是否已经发出过信封（供"未发信封的错误兜底"判定）。
+func Emitted() bool {
+	lastExitMu.Lock()
+	defer lastExitMu.Unlock()
+	return emitted
+}
+
+// Reset 清空投递状态（进程内多次执行命令树的测试需要；生产命令进程只跑一次）。
+func Reset() {
+	lastExitMu.Lock()
+	lastExit = 0
+	emitted = false
+	lastExitMu.Unlock()
 }
 
 // Write 序列化信封到 w（保证单行 JSON；stdout 只有这一行）。
 func Write(w io.Writer, env *Envelope) error {
+	normalize(env)
 	b, err := json.Marshal(env)
 	if err != nil {
-		// 信封自身 marshaling 失败是宿主 bug——尽力输出最小信封
-		fallback := fmt.Sprintf(`{"ok":false,"command":"%s","error":{"code":"GENERIC","message":"envelope marshal failed"},"exit_code":1}`,
+		// 信封自身 marshaling 失败是宿主 bug——尽力输出最小信封（字段集仍恒定）
+		fallback := fmt.Sprintf(`{"ok":false,"command":%s,"instance":"","plugin":"","result":null,"warnings":[],`+
+			`"error":{"code":"GENERIC","message":"envelope marshal failed"},"metrics":{"duration_ms":0},"exit_code":1}`,
 			jsonEscape(env.Command))
 		_, werr := io.WriteString(w, fallback+"\n")
 		return werr
@@ -48,8 +97,17 @@ func Write(w io.Writer, env *Envelope) error {
 	return err
 }
 
-// Emit 写 stdout 信封（宿主唯一入口）。
+// normalize 补齐契约要求的字段（warnings 恒为数组）。
+func normalize(env *Envelope) {
+	if env.Warnings == nil {
+		env.Warnings = []string{}
+	}
+}
+
+// Emit 写 stdout 信封（宿主唯一入口），并记录 exit_code 供进程退出码使用。
 func Emit(env *Envelope) {
+	normalize(env)
+	recordExit(env.ExitCode)
 	_ = Write(os.Stdout, env)
 }
 
@@ -68,6 +126,7 @@ func OK(command, instance, plugin string, result any, durationMS int64) *Envelop
 		Instance: instance,
 		Plugin:   plugin,
 		Result:   result,
+		Warnings: []string{},
 		Metrics:  Metrics{DurationMS: durationMS},
 		ExitCode: ExitOK,
 	}
@@ -78,8 +137,26 @@ func Fail(command, code, message string, exitCode int, durationMS int64) *Envelo
 	return &Envelope{
 		OK:       false,
 		Command:  command,
+		Warnings: []string{},
 		Error:    &Err{Code: code, Message: message},
 		Metrics:  Metrics{DurationMS: durationMS},
 		ExitCode: exitCode,
 	}
+}
+
+// FailFor 按 error.code 的稳定映射构造失败信封（08 §4 code→exit 全映射）。
+func FailFor(command, code, message string, durationMS int64) *Envelope {
+	return Fail(command, code, message, ExitForError(code), durationMS)
+}
+
+// FailOn 构造**能力命令**的失败信封：带上 instance/plugin 定位信息。
+//
+// 03 §2.3 只要求豁免命令（version/status/…）的 instance/plugin 为空串；
+// 能力命令即使失败，agent 也必须知道是哪个实例/插件出的问题——否则
+// `db.query` 失败后无从判断"该改哪个 instance 的配置"。
+func FailOn(command, instance, plugin, code, message string, durationMS int64) *Envelope {
+	env := FailFor(command, code, message, durationMS)
+	env.Instance = instance
+	env.Plugin = plugin
+	return env
 }

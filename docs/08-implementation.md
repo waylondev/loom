@@ -142,21 +142,30 @@ func Serve(meta Meta, impls map[string]any) // 类型断言探测写接口；未
 
 ### 2.1 标准插件流程（一切皆插件 · 宿主零驱动）
 
-所有能力（db / mq / file / echo）在宿主侧共享**唯一一条执行路径**，任何 driver 都只是这条流程上的一个"实现端点"：
+所有能力（db / mq / file / echo）在宿主侧共享**唯一一条执行路径**，任何 driver 都只是这条流程上的一个"实现端点"。流程按"宿主可得信息的确定性"分五层，**层序即错误优先级**（ADR-020）：
 
 ```
-config.Instance（plugin:kind:driver + config + credentials）
-  → registry.Find(kind, driver) 定位 loom-plugin-<kind>-<driver>[.exe]
-  → registry.ReadManifest（`validate` 子命令，manifest.Validate fail-closed：db 类必须声明 guard.sql_param）
-  → guard.Check + policy 维度放行（宿主强制，插件无判定权）
-  → runtime.Spawn：cookie env + 协议行 + yamux/netrpc + Dispense("loom") + SdkVersion 握手
-  → sdk/client 能力 RPC（Plugin.*）
-  → 单 JSON 信封（stdout 纯净校验，污染 → PLUGIN_CRASHED）
+L1 newSession   --instance → config.Load → findInstance → parseRef        （只依赖 config）
+L2 本地守卫     guardGeneric / resolvePath / requireSQLText                 （只依赖 config，不看插件装没装）
+     → BAD_ARGUMENT(2) / PATH_VIOLATION(3) / UNKNOWN_INSTANCE(2)
+L3 bind         registry.Find(kind, driver) 定位 loom-plugin-<kind>-<driver>[.exe]
+                → registry.ReadManifest（`validate` 子命令，manifest.Validate fail-closed：
+                  db 类必须声明 guard.sql_param）→ 能力声明二分
+     → PLUGIN_UNAVAILABLE(4) / SERVICE_NOT_AVAILABLE(4)
+L4 方言守卫+策略 guardSQL（按 manifest guard.sql_param / guard.dialect，ADR-013）
+                → policy 维度放行（宿主强制，插件无判定权）
+     → POLICY_INVALID(1) / READONLY_VIOLATION(3)
+L5 run          runtime.Spawn：最小环境（T9）+ cookie env + 协议行 + yamux/netrpc
+                + Dispense("loom") + SdkVersion 握手（业务 RPC 服务名是 "Plugin"）
+                →（连接型能力）RPC Connect → 能力 RPC Plugin.*
+                → 单 JSON 信封（stdout 纯净校验，污染 → PLUGIN_CRASHED）
 ```
 
-- 宿主**不带任何驱动**：驱动 = 插件（ADR-012："一切皆插件"）；**守卫语法同样由插件自述**（ADR-013：manifest `guard.dialect` 分派 SQL/Redis 分类器，宿主零方言感知）。M1 echo、M2 db-file 与未来 M3 db-postgres/db-redis/mq-kafka/file-sftp 全部在这条流程上扩展，宿主代码零改动。
+- **为什么 L2 在 L3 之前**：`--path ../../etc/passwd` 是安全判定、`--path ""` 是参数错，两者的结论都不依赖"插件二进制是否已安装"。把两者塞进 L3 之后，会让 `PLUGIN_UNAVAILABLE`（环境噪声）掩盖 `PATH_VIOLATION`（安全信号）——agent 会去查安装而不是查自己越界。因此**参数形状与本地路径边界先行，插件绑定后置**；需要 manifest 才能判的方言守卫（L4）自然留在 L3 之后。
+- **Connect 是能力族前置，不是协议固定步骤**：db/mq/file 需要显式 `Connect`，echo 无连接语义（`needConnect=false`）；这是 echo 与其它 kind 的**唯一**差异点，不构成第二条执行路径。
+- 宿主**不带任何驱动**：驱动 = 插件（ADR-012："一切皆插件"）；**守卫语法同样由插件自述**（ADR-013：manifest `guard.dialect` 分派 SQL/Redis 分类器，宿主零方言感知）。M1 echo、M2 db-file 与 M3 db-postgres/db-redis/mq-kafka/file-sftp 全部在这条流程上扩展，宿主代码零改动。
 - 插件侧对称：sdk/plugin.Serve 是唯一服务端入口，manifest `validate` 子命令是唯一自述入口——两条标准的"插件协议面"。
-- 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（sdk/types，ADR-007）；流程各步单一职责（registry=发现、guard=判定、policy=授权、runtime=进程、envelope=输出）；跨模块不复制类型。
+- 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（sdk/types，ADR-007）；流程各步单一职责（registry=发现、guard=判定、policy=授权、runtime=进程、envelope=输出）；跨模块不复制类型；**上述流程只有一个实现**（`internal/cli/session.go`），命令面只提供 flag→请求与能力语义，不得自带 spawn/RPC/信封（ADR-020 ⑤）。
 
 ## 4. 退出码常量表（03 §3 的 Go 实现）
 
@@ -212,14 +221,15 @@ const (
 
 - 交付：db-postgres、db-redis、mq-kafka、file-sftp（+ mysql/oracle/mqtt 视需要）。
 - 验收：
-  - [ ] `loom db query`（pgx）连本地 PG 返回信封 rows；`WriteAllowed=false` 时连接带只读参数
+  - [x] **db-postgres 接入（宿主全链已验，真实 PG 服务待环境）**：`plugins/db-postgres`（pgx v5，manifest `guard.dialect=postgres`、`guard.sql_param=sql`）；`WriteAllowed=false` 时连接注入 `default_transaction_read_only=on`（`buildConnConfig` 单测断言开/关两态）；CLI 全链实测：读语句放行后因无 PG 服务返回 `CONNECT_FAILED`(5)、写语句被宿主守卫拒 `READONLY_VIOLATION`(3)、无策略 `db.write` 拒 3、插件侧 `BAD_ARGUMENT`（缺 dsn）经 RPC 保真（ADR-017）。**真实 PG 实例的 rows 断言待有服务环境时补测**（当前本机无 PG/docker）
   - [x] `loom db schema`（redis）返回键列表；白名单拦截（db-redis 插件 miniredis 内存后端；键列表语义由插件单测 TestSchemaKeys 覆盖，CLI E2E 验信封形状+跨进程空后端——ADR-010 每 instance 独立进程，内存后端不跨调用持久是既定语义）
   - [x] **db-redis 真实协议接入（ADR-013/015 整链验证）**：`plugins/db-redis`（miniredis 内存 Redis 服务端 + 插件内自研最小 RESP 客户端，RESP 线协议真实）——`db.query GET/TTL/PTTL/KEYS/DBSIZE/TYPE` 放行（TTL/PTTL 归读，ADR-015 G2）；`db.write SET` 在写策略 `operations:[SET]` 下放行（affected=1，ADR-015 G1：redis 写命令进策略词表）；无策略 `db.write` → `READONLY_VIOLATION`(3)；`db.query SET`（写命令走读通道）→ `READONLY_VIOLATION`(3)；manifest `guard.dialect=redis` 生效；连接级只读双保险（WriteAllowed=false 插件引擎拒写）单测覆盖。新驱动 = 新增插件 + 自述方言，宿主零改动命题在 redis 上闭环
-  - [ ] `loom mq consume`（kafka-go）一次性返回消息（ADR-009）
-  - [ ] `loom file list`（pkg/sftp）返回条目；root 归一化校验生效（05 §1.7）；SFTP 远端符号链接不受本地校验约束（05 §1.7）——集成测试注明为文档事实
+  - [x] **mq-kafka 接入（协议单测已验，真实 broker 待环境）**：`plugins/mq-kafka`（kafka-go v0.4.49，manifest `brokers`/`topic_prefix`/`partition`）；`Consume` 一次性有界（`MaxMessages`≤1000 + `Wait` 能力语义时限，ADR-009）；`WriteAllowed=false` 时 `Publish` 在**插件侧**再拒一次（`READONLY_VIOLATION`，连接级双保险）；brokers 缺省/topic_prefix 拼接/不可达 broker → `CONNECT_FAILED` 单测覆盖。**真实 broker 的 messages 断言待有服务环境时补测**
+  - [x] **file-sftp 接入（进程内真实 SSH+SFTP 服务端）**：`plugins/file-sftp`（pkg/sftp + x/crypto/ssh）；插件单测起**真实 SSH 服务端**验证 write→list→open→delete 全链、`MaxBytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning（错误 host key 拒连）、缺凭据 fail-closed；宿主侧 `guard.PathWithinRoot` 在**插件未安装时**即拒越界（ADR-020，`PATH_VIOLATION`(3)），缺 root → `BAD_ARGUMENT`(2)。SFTP 远端符号链接不受本地校验约束（05 §1.7 M11：宿主只做语法层归一化，符号链接由服务端解析）——此处为文档事实，不设本地 EvalSymlinks 断言
   - [ ] **Oracle 专项**：`SET TRANSACTION READ ONLY` + 自治事务 DML 的守卫限制用例（05 §1.4）
-  - [ ] 插件都是独立 module，import 审查通过（04 §8）
-  - [ ] 插件进程环境最小化断言：`/proc/<pid>/environ` 无 `env:VAR` 凭据与 `LOOM_WRITE_POLICY`（05 §3.2.M/T9）
+  - [x] 插件都是独立 module，import 审查通过（04 §8）：6 个插件 module 全部 `go.mod` 不 require 宿主 / 不互 require，源码不 import `internal|cmd`；CI 有对应 grep 门禁
+  - [x] 插件进程环境最小化（05 §3.2.M/T9）：`runtime.MinimalEnv` 白名单（PATH/SYSTEMROOT/TEMP/HOME/LANG 等）+ 显式 cookie；`Spawn` 与 `registry.ReadManifest` 的 `validate` 子进程都走最小环境；单测断言 `LOOM_WRITE_POLICY`/`LOOM_HOME`/`PROD_PG_DSN` 不进插件环境。`/proc/<pid>/environ` 探针仅在 Linux CI 可跑，本机（Windows）以单测+构造断言代替
+  - [x] **新增驱动零宿主改动复核**：db-postgres / mq-kafka / file-sftp 三个 module 从零接入，宿主侧只新增「命令面已有 kind」的接线（L1–L5 流程复用 `internal/cli/session.go`），无 driver/dialect 判断分支
 
 ### M4 生态工具
 

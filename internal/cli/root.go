@@ -4,17 +4,32 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
+	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
 )
 
-// Run 是入口：构建命令树并执行，返回进程退出码（08 §4，与信封 exit_code 恒等）。
+// rootCtx 是全部命令 ctx 的父（N14：收到 SIGINT/SIGTERM → 取消在途调用）。
+var rootCtx = context.Background()
+
+// Run 是入口：构建命令树并执行，返回进程退出码。
+//
+// **恒等规则（03 §2.3）**：进程退出码必等于信封 `exit_code`。命令以「发信封」
+// 结束（stdout 是唯一载体），故退出码由 envelope.LastExit() 带出——不能靠
+// RunE 的返回值推断（恒为 nil）。
 func Run(args []string) int {
-	start := time.Now()
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	rootCtx = sigCtx
+	envelope.Reset() // 同进程内重复执行（集成测试）时重置投递状态
 
 	root := newRootCmd()
 	root.SetArgs(args)
@@ -25,20 +40,35 @@ func Run(args []string) int {
 	root.SilenceUsage = true
 	root.SilenceErrors = true
 
-	err := root.Execute()
-	if err != nil {
-		// 命令自身已发失败信封时 err 为 nil（信封是 stdout 载体，错误不重复走 stdout）
-		return inferExit(err)
+	if err := root.Execute(); err != nil {
+		// 未发信封的错误路径（未知子命令 / flag 解析失败）→ 兜底失败信封。
+		// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
+		if !envelope.Emitted() {
+			fmt.Fprintln(os.Stderr, "loom:", err)
+			envelope.Emit(envelope.Fail(commandForArgs(args), "BAD_ARGUMENT",
+				err.Error(), envelope.ExitBadArgs, 0))
+		}
 	}
-	_ = start
-	return 0
+	// 被信号打断且未产生信封（空闲态）→ 优雅退出 0（03 §3.1 中断语义）
+	return envelope.LastExit()
 }
 
-// inferExit 把 cobra 返回的错误映射为退出码（信封已由命令或 RunE 兜底发出）。
-func inferExit(err error) int {
-	// 兜底：未发信封的错误（如未知子命令）→ 发最小失败信封（BAD_ARGUMENT）
-	_ = err
-	return 2
+// commandForArgs 从原始参数推断信封 command 字段（仅用于宿主侧错误兜底）。
+func commandForArgs(args []string) string {
+	parts := make([]string, 0, 2)
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		parts = append(parts, a)
+		if len(parts) == 2 {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return "loom"
+	}
+	return strings.Join(parts, ".")
 }
 
 // env 收集宿主运行环境。

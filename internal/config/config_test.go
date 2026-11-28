@@ -1,0 +1,160 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// write 写临时 config 并加载。
+func write(t *testing.T, body string) (*File, error) {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(p)
+}
+
+// ---- 02 §4 配置面：映射形态 + 裸写 plugin 引用 ----
+
+// TestLoadDocExampleShape 严格照 02 §4 样例写（映射形态 + plugin: db-postgres）必须可加载。
+func TestLoadDocExampleShape(t *testing.T) {
+	f, err := write(t, `version: 1
+instances:
+  prod-pg:
+    plugin: db-postgres
+    root: ""
+    config:
+      dsn: "env:PROD_PG_DSN"
+      conn_params: { sslmode: "verify-full" }
+  events-test:
+    plugin: mq-kafka
+    config:
+      brokers: ["env:KAFKA_BROKERS"]
+  uploads:
+    plugin: file-sftp
+    root: "/srv/uploads"
+    config:
+      host: "env:SFTP_HOST"
+`)
+	if err != nil {
+		t.Fatalf("02 §4 样例必须可加载: %v", err)
+	}
+	if len(f.Instances) != 3 {
+		t.Fatalf("instances=%d want 3", len(f.Instances))
+	}
+	byID := map[string]Instance{}
+	for _, in := range f.Instances {
+		byID[in.ID] = in
+	}
+	pg, ok := byID["prod-pg"]
+	if !ok {
+		t.Fatalf("prod-pg missing: %+v", f.Instances)
+	}
+	if pg.Plugin != "db-postgres" || pg.Config["dsn"] != "env:PROD_PG_DSN" {
+		t.Errorf("prod-pg=%+v", pg)
+	}
+	if up := byID["uploads"]; up.Root != "/srv/uploads" {
+		t.Errorf("uploads root=%q", up.Root)
+	}
+}
+
+// TestLoadArrayShapeStillWorks 数组形态向后兼容（既有 config 不迁移）。
+func TestLoadArrayShapeStillWorks(t *testing.T) {
+	f, err := write(t, `version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config:
+      dsn: '/tmp/demo.db'
+`)
+	if err != nil {
+		t.Fatalf("array shape must load: %v", err)
+	}
+	if len(f.Instances) != 1 || f.Instances[0].ID != "demo" {
+		t.Fatalf("instances=%+v", f.Instances)
+	}
+}
+
+// TestLoadMapShapeKeepsExplicitID 映射形态里若显式写 id，以显式值为准（不覆盖）。
+func TestLoadMapShapeKeepsExplicitID(t *testing.T) {
+	f, err := write(t, `version: 1
+instances:
+  alias:
+    id: real-id
+    plugin: db-file
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Instances) != 1 || f.Instances[0].ID != "real-id" {
+		t.Fatalf("instances=%+v", f.Instances)
+	}
+}
+
+// TestLoadEmptyInstances 空 instances（init 生成的骨架）可加载。
+func TestLoadEmptyInstances(t *testing.T) {
+	for _, body := range []string{"version: 1\ninstances: []\n", "version: 1\ninstances: {}\n", "version: 1\n"} {
+		if _, err := write(t, body); err != nil {
+			t.Errorf("body %q: %v", body, err)
+		}
+	}
+}
+
+// ---- ParsePluginRef：两种写法等价 ----
+
+func TestParsePluginRefForms(t *testing.T) {
+	cases := []struct {
+		ref    string
+		kind   string
+		driver string
+		bad    bool
+	}{
+		{"db:postgres", "db", "postgres", false},
+		{"db-postgres", "db", "postgres", false}, // 02 §4 裸写
+		{"mq-kafka", "mq", "kafka", false},
+		{"file-sftp", "file", "sftp", false},
+		{"echo-echo", "echo", "echo", false},
+		{":echo", "echo", "echo", false}, // 省略 kind，driver 即 kind
+		{"db-postgres-v2", "db", "postgres-v2", false},
+		{"", "", "", true},
+		{"db:", "", "", true},
+		{"nosuch-kind", "", "", true},
+		{"nosuch:postgres", "", "", true},
+		{":postgres", "", "", true}, // driver 不是 kind，无法推断
+		{"postgres", "", "", true},
+	}
+	for _, c := range cases {
+		k, d, err := ParsePluginRef(c.ref)
+		if c.bad {
+			if err == nil {
+				t.Errorf("%q: want error, got %s/%s", c.ref, k, d)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%q: %v", c.ref, err)
+			continue
+		}
+		if k != c.kind || d != c.driver {
+			t.Errorf("%q → %s/%s want %s/%s", c.ref, k, d, c.kind, c.driver)
+		}
+	}
+}
+
+// ---- Validate：id 唯一性与引用格式 ----
+
+func TestValidateRejects(t *testing.T) {
+	bad := []string{
+		"version: 1\ninstances:\n  - plugin: db-file\n",                                            // 缺 id（数组形态）
+		"version: 1\ninstances:\n  - id: a\n    plugin: db-file\n  - id: a\n    plugin: db-file\n", // 重复 id
+		"version: 1\ninstances:\n  - id: a\n    plugin: \"\"\n",                                    // 空引用
+	}
+	for _, body := range bad {
+		if _, err := write(t, body); err == nil {
+			t.Errorf("want error for body:\n%s", body)
+		}
+	}
+}

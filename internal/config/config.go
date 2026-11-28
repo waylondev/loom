@@ -6,17 +6,65 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 // File 是宿主配置文件顶层结构。
+//
+// 02 §4 的样例用**映射**形态（`instances: {prod-pg: {...}}`），早期实现只认
+// **数组**形态（`instances: [{id: prod-pg, ...}]`）。两种形态都由
+// File.UnmarshalYAML 归一化为同一切片，避免"照文档写配置反而起不来"。
 type File struct {
 	// Version 配置文件格式版本。
 	Version int `yaml:"version"`
 
 	// Instances 是全部实例定义（02 §4：plugin:instance 唯一）。
 	Instances []Instance `yaml:"instances"`
+}
+
+// UnmarshalYAML 归一化 02 §4 的映射形态与数组形态（二者等价）。
+func (f *File) UnmarshalYAML(node *yaml.Node) error {
+	var raw struct {
+		Version   int       `yaml:"version"`
+		Instances yaml.Node `yaml:"instances"`
+	}
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	f.Version = raw.Version
+	f.Instances = nil
+
+	switch raw.Instances.Kind {
+	case 0:
+		return nil
+	case yaml.SequenceNode:
+		var list []Instance
+		if err := raw.Instances.Decode(&list); err != nil {
+			return err
+		}
+		f.Instances = list
+		return nil
+	case yaml.MappingNode:
+		// 映射形态：键即实例 id，值省略 id 字段
+		out := make([]Instance, 0, len(raw.Instances.Content)/2)
+		for i := 0; i+1 < len(raw.Instances.Content); i += 2 {
+			id := raw.Instances.Content[i].Value
+			var inst Instance
+			if err := raw.Instances.Content[i+1].Decode(&inst); err != nil {
+				return fmt.Errorf("instance %q: %w", id, err)
+			}
+			if inst.ID == "" {
+				inst.ID = id
+			}
+			out = append(out, inst)
+		}
+		f.Instances = out
+		return nil
+	default:
+		return fmt.Errorf("instances must be a list or a map keyed by instance id")
+	}
 }
 
 // Instance 是单个实例定义（02 §4 权威）。
@@ -77,29 +125,48 @@ func (f *File) Validate() error {
 	return nil
 }
 
-// ParsePluginRef 解析 "kind:driver" 引用。kind 缺省时取 ":driver" → kind 由 driver 推断。
+// ParsePluginRef 解析插件引用，两种写法等价（02 §4 与 04 §2 的命名同源）：
+//
+//	db:postgres   冒号形态（kind:driver）
+//	db-postgres   裸写形态（= 插件二进制名去掉 loom-plugin- 前缀；kind 取首个 '-' 前）
+//	:echo         省略 kind（仅当 driver 本身是合法 kind，测试专用）
+//
+// 返回的 kind **恒非空**：调用方（session）靠它比对命令 kind，
+// 因此不允许"kind 留空由调用方推断"的中间态。
 func ParsePluginRef(ref string) (kind, driver string, err error) {
+	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", "", errors.New("plugin ref must not be empty")
 	}
-	// 形如 "db:postgres" / ":echo"
-	for i := 0; i < len(ref); i++ {
-		if ref[i] == ':' {
-			kind, driver = ref[:i], ref[i+1:]
-			break
-		}
+	if i := strings.IndexByte(ref, ':'); i >= 0 {
+		kind, driver = ref[:i], ref[i+1:]
+	} else if i := strings.IndexByte(ref, '-'); i > 0 {
+		kind, driver = ref[:i], ref[i+1:]
+	} else {
+		return "", "", fmt.Errorf("plugin ref %q: want kind:driver or kind-driver (e.g. db:postgres / db-postgres)", ref)
 	}
 	if driver == "" {
 		return "", "", fmt.Errorf("plugin ref %q: missing driver", ref)
 	}
 	if kind == "" {
-		// kind 由 driver 推断（echo→echo；其余须显式）
-		return "", driver, nil
+		// ":echo" → kind 由 driver 推断（仅限 driver 本身就是 kind 名的测试写法）
+		if isKnownKind(driver) {
+			return driver, driver, nil
+		}
+		return "", "", fmt.Errorf("plugin ref %q: missing kind", ref)
 	}
-	switch kind {
-	case "db", "mq", "file", "echo":
-	default:
+	if !isKnownKind(kind) {
 		return "", "", fmt.Errorf("plugin ref %q: unknown kind %q (want db|mq|file)", ref, kind)
 	}
 	return kind, driver, nil
+}
+
+// isKnownKind 判断 kind 是否属于宿主命令面（04 §2：db/mq/file + 测试 kind echo）。
+// 这是**命令面**的固定枚举（CLI 子树），不是能力/驱动枚举——driver 仍由插件自述。
+func isKnownKind(k string) bool {
+	switch k {
+	case "db", "mq", "file", "echo":
+		return true
+	}
+	return false
 }

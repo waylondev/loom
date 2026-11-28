@@ -3,7 +3,10 @@ go 1.26.4
 use (
 	.
 	./plugins/db-file
+	./plugins/db-postgres
 	./plugins/db-redis
 	./plugins/echo
+	./plugins/file-sftp
+	./plugins/mq-kafka
 	./sdk
 )

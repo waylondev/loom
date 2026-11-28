@@ -2,7 +2,10 @@
 // 这是唯一的类型源：宿主与插件都依赖本模块，禁止各自复制导致漂移。
 package types
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ConnConfig 是宿主传给插件的连接描述符。
 // WriteAllowed 是宿主策略的计算结果（ADR-005）：判定过程与输入对插件不可见，
@@ -20,6 +23,9 @@ type InstanceRequest struct {
 	InstanceID       string `json:"instance_id"`
 	DeadlineUnixNano int64  `json:"deadline_unix_nano"` // 0=无宿主期限
 }
+
+// GetInstanceID 供宿主 client 在取消链路里取路由键（嵌入后对全部请求类型可见）。
+func (r InstanceRequest) GetInstanceID() string { return r.InstanceID }
 
 // ---- DB ----
 
@@ -167,14 +173,13 @@ type PluginError struct {
 	Message string    `json:"message"`
 }
 
+// Error 实现 error；文本形态即**线协议编码**（ADR-017）：恒为 `<CODE>: <message>`。
+// 即便 message 为空也保留分隔符——否则宿主侧无法把裸 code 与普通文本区分。
 func (e *PluginError) Error() string {
 	if e == nil {
 		return ""
 	}
-	if e.Message != "" {
-		return string(e.Code) + ": " + e.Message
-	}
-	return string(e.Code)
+	return string(e.Code) + wireSep + e.Message
 }
 
 // E 便捷构造：E(ErrConnectFailed, "dial failed")
@@ -191,4 +196,47 @@ func FromError(err error) *PluginError {
 		return pe
 	}
 	return &PluginError{Code: ErrGeneric, Message: err.Error()}
+}
+
+// ---- 错误码的线协议编码（ADR-017） ----
+//
+// net/rpc（gob）只能传 error 的**文本**（server 端 `err.Error()` → client 端
+// `errors.New(...)`），具体类型会在跨进程时蒸发。若不额外编码，插件侧
+// `CONNECT_FAILED` / `SERVICE_NOT_AVAILABLE` / `PATH_VIOLATION` 等结论一律
+// 退化为 GENERIC（退出码 1），03 §3 / 08 §4 的 code→exit 映射就失效。
+//
+// 约定：SDK 侧错误文本固定为 `<CODE>: <message>`（即 PluginError.Error() 的
+// 既有形态），宿主 client 侧用 DecodeWireError 还原为 *PluginError。
+// gob 消息体不变，故本编码对第三方插件向后兼容——插件无需感知，只需
+// 照旧 `return types.E(code, msg)`。
+const wireSep = ": "
+
+// DecodeWireError 把线协议错误文本还原为 *PluginError（未知前缀 → GENERIC）。
+// 已是 *PluginError 时原样返回（本地调用路径）。
+func DecodeWireError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*PluginError); ok {
+		return err
+	}
+	msg := err.Error()
+	if i := strings.Index(msg, wireSep); i > 0 {
+		if code := ErrorCode(msg[:i]); IsKnownCode(code) {
+			return &PluginError{Code: code, Message: msg[i+len(wireSep):]}
+		}
+	}
+	return &PluginError{Code: ErrGeneric, Message: msg}
+}
+
+// IsKnownCode 判断 code 是否属于 03 §3.2 稳定清单（防误判普通文本前缀）。
+func IsKnownCode(code ErrorCode) bool {
+	switch code {
+	case ErrGeneric, ErrBadArgument, ErrUnknownInstance, ErrReadOnlyViolation,
+		ErrPathViolation, ErrPluginUnavailable, ErrSdkVersionMismatch,
+		ErrServiceNotAvailable, ErrConnectFailed, ErrTimeout,
+		ErrCredentialNotFound, ErrCancelled, ErrPolicyInvalid, ErrPluginCrashed:
+		return true
+	}
+	return false
 }

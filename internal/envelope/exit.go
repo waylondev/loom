@@ -33,7 +33,9 @@ func CodeForExit(code string) int {
 		return ExitOK
 	case "GENERIC", "POLICY_INVALID", "CANCELLED":
 		return ExitGeneric
-	case "BAD_ARGUMENT":
+	case "BAD_ARGUMENT", "UNKNOWN_INSTANCE":
+		// 03 §3.1：实例未配置同属"参数/用法错误"（exit 2），
+		// 不是 GENERIC(1)——agent 需要区分"我传错了"与"环境坏了"。
 		return ExitBadArgs
 	case "READONLY_VIOLATION", "PATH_VIOLATION":
 		return ExitGuardDenied

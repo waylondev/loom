@@ -70,6 +70,35 @@ type Options struct {
 	ExtraEnv []string
 }
 
+// inheritEnvKeys 是唯一允许继承给插件进程的宿主环境变量名（T9 / 05 §3.2.M）。
+//
+// 原则：只保留**运行时必需**的定位类变量（可执行文件查找、临时目录、家目录），
+// 与"业务/安全"相关的变量一律不透传——`LOOM_*`（含 `LOOM_WRITE_POLICY`）、
+// `env:VAR` 凭据的 VAR 名、代理/证书变量都不在表内。业务参数一律经
+// ConnConfig（RPC）传递，不借道环境变量。
+var inheritEnvKeys = []string{
+	"PATH", "PATHEXT", // 子进程查找工具链
+	"SYSTEMROOT", "WINDIR", "SystemDrive", // Windows 系统目录（DLL 解析）
+	"TEMP", "TMP", "TMPDIR", // 临时目录
+	"HOME", "USERPROFILE", // 家目录（TLS 证书/known_hosts 等）
+	"LANG", "LC_ALL", // 日志本地化（不影响语义）
+}
+
+// MinimalEnv 构造插件进程的最小环境：白名单继承 + 调用方显式注入的 extra。
+//
+// 宿主自身的 `os.Environ()` **绝不**整体传递（M4/T9 验收：插件
+// `/proc/<pid>/environ` 读不到 `env:VAR` 凭据与 `LOOM_WRITE_POLICY`）。
+func MinimalEnv(extra []string) []string {
+	env := make([]string, 0, len(inheritEnvKeys)+len(extra))
+	for _, k := range inheritEnvKeys {
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	env = append(env, extra...)
+	return env
+}
+
 // ---- 协议行解析 ----
 
 // protocolLine 是 go-plugin 服务端写到 stdout 的第一行：
@@ -188,16 +217,16 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 
 	stdout := &pluginStdout{}
 
-	// 1. 环境最小化（SkipHostEnv 等价）：只注入 cookie + 白名单
+	// 1. 环境最小化（SkipHostEnv 等价）：只注入白名单 + cookie
 	cmd := exec.Command(opt.Bin)
-	env := make([]string, 0, len(opt.ExtraEnv)+1)
-	env = append(env, opt.ExtraEnv...)
-	env = append(env,
+	extra := make([]string, 0, len(opt.ExtraEnv)+2)
+	extra = append(extra, opt.ExtraEnv...)
+	extra = append(extra,
 		fmt.Sprintf("%s=%s", types.MagicCookieKey, types.MagicCookieValue),
 		// 告诉服务端我们支持的 api 协议版本（go-plugin 版本协商；共一个版本）
 		fmt.Sprintf("PLUGIN_PROTOCOL_VERSIONS=%d", apiProtocolVersion),
 	)
-	cmd.Env = env
+	cmd.Env = MinimalEnv(extra)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, types.E(types.ErrPluginUnavailable,

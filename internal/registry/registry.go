@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/loom-cli/loom/internal/guard"
+	loomrt "github.com/loom-cli/loom/internal/runtime"
 )
 
 // Manifest 是插件自述（04 §3 权威）。
@@ -104,9 +105,12 @@ func Find(kind, driver, dir string) (string, error) {
 //
 // **插件不可信**：manifest 内容仅作声明，不作为守卫依据（守卫在宿主）。
 // validate 的输出被当作 JSON 解析；解析失败 → 插件不可用。
+//
+// **环境最小化（T9）**：validate 同样是**插件进程**，不得继承宿主环境
+// （否则 `env:VAR` 凭据与 `LOOM_WRITE_POLICY` 会泄给插件）。
 func ReadManifest(bin string, extraEnv []string) (*Manifest, error) {
 	cmd := exec.Command(bin, "validate")
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = loomrt.MinimalEnv(extraEnv)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("plugin validate failed: %w", err)

@@ -6,16 +6,36 @@ GOPROXY  ?= https://goproxy.cn,direct
 LDFLAGS  ?= -s -w
 HOST_BIN ?= loom
 
-.PHONY: build test test-race vet lint fuzz golden size release clean
+.PHONY: build build-host build-plugins test test-modules test-race vet lint fuzz golden size release clean
 
 # 构建宿主 + 依赖（Unix：全部插件）
-build: build-host
+build: build-host build-plugins
 
 build-host:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) build -ldflags="$(LDFLAGS)" -o $(HOST_BIN) ./cmd/loom
 
+# 全部第一方插件（独立 module，GOWORK=off）
+build-plugins:
+	mkdir -p dist/plugins
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/echo        -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-echo-echo .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-file     -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-file .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-redis    -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-redis .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-postgres -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-postgres .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/mq-kafka    -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-mq-kafka .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/file-sftp   -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-file-sftp .
+
 test:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test ./...
+
+# sdk + 全部插件模块测试（与 CI 一致）
+test-modules:
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C sdk ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/echo ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/db-file ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/db-redis ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/db-postgres ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/mq-kafka ./...
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) test -C plugins/file-sftp ./...
 
 test-race:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test -race ./...

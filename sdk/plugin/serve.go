@@ -20,29 +20,39 @@ import (
 // 插件（如 db-file）注册 `"*"` 一个实现，SDK 查表时先精确匹配、未命中再回退通配。
 const wildcardInstance = "*"
 
+// server 是插件进程内唯一的 RPC 服务对象。
+//
+// 并发模型（ADR-010 + 05 §3.6）：
+//   - 注册表与取消表用 mu 保护，但**调用能力实现时不持锁**——否则 mq.consume
+//     这类长调用（--wait 数十秒）会把同进程其他 instance 与 Cancel RPC 一起堵死；
+//   - 取消按 instance 登记：宿主发 `Plugin.Cancel{InstanceID}` → 该 instance
+//     在途调用的 ctx 被取消（软取消；进程不退出）。
 type server struct {
-	meta  Meta
-	mu    sync.Mutex
-	db    map[string]DBQuery   // instanceID -> impl（"*"=通配）
-	mq    map[string]MQConsume // instanceID -> impl
-	file  map[string]FileRead  // instanceID -> impl
-	dbw   map[string]DBWrite   // instanceID -> impl（可选）
-	mqp   map[string]MQPublish // instanceID -> impl（可选）
-	filew map[string]FileWrite // instanceID -> impl（可选）
-	echo  map[string]Echo      // instanceID -> impl（测试专用 kind）
+	meta Meta
+
+	mu      sync.Mutex
+	db      map[string]DBQuery   // instanceID -> impl（"*"=通配）
+	mq      map[string]MQConsume // instanceID -> impl
+	file    map[string]FileRead  // instanceID -> impl
+	dbw     map[string]DBWrite   // instanceID -> impl（可选）
+	mqp     map[string]MQPublish // instanceID -> impl（可选）
+	filew   map[string]FileWrite // instanceID -> impl（可选）
+	echo    map[string]Echo      // instanceID -> impl（测试专用 kind）
+	cancels map[string]context.CancelFunc
 }
 
 // newServer 构建按 instance 挂载的实现。
 func newServer(meta Meta, impls map[string]any) *server {
 	s := &server{
-		meta:  meta,
-		db:    map[string]DBQuery{},
-		mq:    map[string]MQConsume{},
-		file:  map[string]FileRead{},
-		dbw:   map[string]DBWrite{},
-		mqp:   map[string]MQPublish{},
-		filew: map[string]FileWrite{},
-		echo:  map[string]Echo{},
+		meta:    meta,
+		db:      map[string]DBQuery{},
+		mq:      map[string]MQConsume{},
+		file:    map[string]FileRead{},
+		dbw:     map[string]DBWrite{},
+		mqp:     map[string]MQPublish{},
+		filew:   map[string]FileWrite{},
+		echo:    map[string]Echo{},
+		cancels: map[string]context.CancelFunc{},
 	}
 	for id, impl := range impls {
 		s.register(id, impl)
@@ -60,6 +70,13 @@ func lookup[T any](m map[string]T, instanceID string) (T, bool) {
 	}
 	var zero T
 	return zero, false
+}
+
+// pick 带锁查表（调用方不得在持锁状态下执行能力实现）。
+func pick[T any](s *server, m map[string]T, instanceID string) (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return lookup(m, instanceID)
 }
 
 // register 用类型断言把 impl 挂到能力集（04 §4 接口拆分，N13）。
@@ -93,41 +110,92 @@ func (s *server) SdkVersion(_ struct{}, out *string) error {
 	return nil
 }
 
-// newCtx 用请求里的 deadline 重建 ctx（ADR-010 软取消）。
-// net/rpc 层无 ctx 传递，deadline 经请求报文带过来。
-func newCtx(req types.InstanceRequest) context.Context {
-	ctx := context.Background()
-	if req.DeadlineUnixNano > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, time.Unix(0, req.DeadlineUnixNano))
-		_ = cancel
+// Cancel 软取消某 instance 的在途调用（ADR-010；宿主命令超时/信号打断时发）。
+func (s *server) Cancel(req types.InstanceRequest, out *types.EmptyResult) error {
+	s.mu.Lock()
+	cancel := s.cancels[req.InstanceID]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	return ctx
+	*out = types.EmptyResult{}
+	return nil
+}
+
+// newCtx 用请求里的 deadline 重建 ctx（ADR-010 软取消），并登记可取消句柄。
+// 返回的 done 必须 defer 调用：注销登记 + 释放 ctx。
+//
+// net/rpc 层无 ctx 传递，deadline 经请求报文带过来；宿主主动 Cancel 走
+// `Plugin.Cancel` RPC，命中同一登记表。
+func (s *server) newCtx(req types.InstanceRequest) (context.Context, func()) {
+	ctx := context.Background()
+	// deadline 的 cancel 也要归还（否则 leak：deadline 计时器直到超时才释放）
+	var stopDeadline context.CancelFunc
+	if req.DeadlineUnixNano > 0 {
+		ctx, stopDeadline = context.WithDeadline(ctx, time.Unix(0, req.DeadlineUnixNano))
+	}
+	ctx, cancel := context.WithCancel(ctx)
+
+	s.mu.Lock()
+	// 同 instance 若已有在途调用，其取消句柄被覆盖（单实例串行语义，05 §3.6）
+	s.cancels[req.InstanceID] = cancel
+	s.mu.Unlock()
+
+	done := func() {
+		s.mu.Lock()
+		delete(s.cancels, req.InstanceID)
+		s.mu.Unlock()
+		cancel()
+		if stopDeadline != nil {
+			stopDeadline()
+		}
+	}
+	return ctx, done
 }
 
 // ---- DB RPC（方法名满足 net/rpc 导出规则：导出类型+导出方法） ----
 
-// Connect 建立 db 连接（每 instance 一次；幂等可重入）。
+// Connect 为 instance 建立句柄（db/mq/file 各自的连接语义不同，但都是
+// "为该 instance 准备好一个可用句柄"）。**按插件自身 kind 分派**（sdk 用
+// meta.Kind 选实现集，插件作者无需感知）：否则 file/mq 插件永远拿不到连接，
+// 只会看到 "no db impl for instance"——这是 M3 三插件接入时暴露的真实缺陷。
 func (s *server) Connect(req types.ConnectReq, out *types.EmptyResult) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := lookup(s.db, req.InstanceID)
-	if !ok {
-		return types.E(types.ErrUnknownInstance, "no db impl for instance "+req.InstanceID)
-	}
-	if err := d.Connect(ctx, req.InstanceID, req.Config); err != nil {
-		return types.FromError(err)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	switch s.meta.Kind {
+	case "mq":
+		c, ok := pick(s, s.mq, req.InstanceID)
+		if !ok {
+			return types.E(types.ErrUnknownInstance, "no mq impl for instance "+req.InstanceID)
+		}
+		if err := c.Connect(ctx, req.InstanceID, req.Config); err != nil {
+			return types.FromError(err)
+		}
+	case "file":
+		f, ok := pick(s, s.file, req.InstanceID)
+		if !ok {
+			return types.E(types.ErrUnknownInstance, "no file impl for instance "+req.InstanceID)
+		}
+		if err := f.Connect(ctx, req.InstanceID, req.Config); err != nil {
+			return types.FromError(err)
+		}
+	default: // db
+		d, ok := pick(s, s.db, req.InstanceID)
+		if !ok {
+			return types.E(types.ErrUnknownInstance, "no db impl for instance "+req.InstanceID)
+		}
+		if err := d.Connect(ctx, req.InstanceID, req.Config); err != nil {
+			return types.FromError(err)
+		}
 	}
 	*out = types.EmptyResult{}
 	return nil
 }
 
 func (s *server) Query(req types.QueryRequest, out *types.QueryResult) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := lookup(s.db, req.InstanceID)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	d, ok := pick(s, s.db, req.InstanceID)
 	if !ok {
 		return types.E(types.ErrUnknownInstance, "no db impl for instance "+req.InstanceID)
 	}
@@ -140,10 +208,9 @@ func (s *server) Query(req types.QueryRequest, out *types.QueryResult) error {
 }
 
 func (s *server) Schema(req types.SchemaRequest, out *types.SchemaResult) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, ok := lookup(s.db, req.InstanceID)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	d, ok := pick(s, s.db, req.InstanceID)
 	if !ok {
 		return types.E(types.ErrUnknownInstance, "no db impl for instance "+req.InstanceID)
 	}
@@ -156,10 +223,9 @@ func (s *server) Schema(req types.SchemaRequest, out *types.SchemaResult) error 
 }
 
 func (s *server) Write(req types.WriteRequest, out *types.WriteResult) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w, ok := lookup(s.dbw, req.InstanceID)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	w, ok := pick(s, s.dbw, req.InstanceID)
 	if !ok {
 		// 写接口未实现 → SERVICE_NOT_AVAILABLE（N13/退出码二分，05 §2.3）
 		return types.E(types.ErrServiceNotAvailable, "db.write not implemented for instance "+req.InstanceID)
@@ -174,10 +240,9 @@ func (s *server) Write(req types.WriteRequest, out *types.WriteResult) error {
 
 // FileWrite 是 file 写 RPC（与 DB 写方法区分；能力名 file.write）。
 func (s *server) FileWrite(req types.FileWriteRequest, out *types.WriteResult) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w, ok := lookup(s.filew, req.InstanceID)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	w, ok := pick(s, s.filew, req.InstanceID)
 	if !ok {
 		return types.E(types.ErrServiceNotAvailable, "file.write not implemented for instance "+req.InstanceID)
 	}
@@ -190,16 +255,15 @@ func (s *server) FileWrite(req types.FileWriteRequest, out *types.WriteResult) e
 }
 
 func (s *server) Close(req types.InstanceRequest, out *types.EmptyResult) error {
-	ctx := newCtx(req)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d, ok := lookup(s.db, req.InstanceID); ok {
+	ctx, done := s.newCtx(req)
+	defer done()
+	if d, ok := pick(s, s.db, req.InstanceID); ok {
 		_ = d.Close(ctx, req.InstanceID)
 	}
-	if c, ok := lookup(s.mq, req.InstanceID); ok {
+	if c, ok := pick(s, s.mq, req.InstanceID); ok {
 		_ = c.Close(ctx, req.InstanceID)
 	}
-	if f, ok := lookup(s.file, req.InstanceID); ok {
+	if f, ok := pick(s, s.file, req.InstanceID); ok {
 		_ = f.Close(ctx, req.InstanceID)
 	}
 	*out = types.EmptyResult{}
@@ -208,10 +272,9 @@ func (s *server) Close(req types.InstanceRequest, out *types.EmptyResult) error 
 
 // Echo RPC（测试专用 kind）
 func (s *server) Echo(req types.EchoReq, out *types.EchoResp) error {
-	ctx := newCtx(req.InstanceRequest)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := lookup(s.echo, req.InstanceID)
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	e, ok := pick(s, s.echo, req.InstanceID)
 	if !ok {
 		return types.E(types.ErrUnknownInstance, "no echo impl for instance "+req.InstanceID)
 	}
@@ -220,6 +283,83 @@ func (s *server) Echo(req types.EchoReq, out *types.EchoResp) error {
 		return types.FromError(err)
 	}
 	*out = types.EchoResp{Message: res}
+	return nil
+}
+
+// ---- MQ / File 读 RPC ----
+// 方法与 DB 同构：查表 → 重建 ctx → 调用实现（不持锁）。
+
+func (s *server) Consume(req types.ConsumeRequest, out *types.ConsumeResult) error {
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	c, ok := pick(s, s.mq, req.InstanceID)
+	if !ok {
+		return types.E(types.ErrServiceNotAvailable, "mq.consume not implemented for instance "+req.InstanceID)
+	}
+	res, err := c.Consume(ctx, req)
+	if err != nil {
+		return types.FromError(err)
+	}
+	*out = *res
+	return nil
+}
+
+func (s *server) Publish(req types.PublishRequest, out *types.PublishResult) error {
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	p, ok := pick(s, s.mqp, req.InstanceID)
+	if !ok {
+		return types.E(types.ErrServiceNotAvailable, "mq.publish not implemented for instance "+req.InstanceID)
+	}
+	res, err := p.Publish(ctx, req)
+	if err != nil {
+		return types.FromError(err)
+	}
+	*out = *res
+	return nil
+}
+
+func (s *server) List(req types.ListRequest, out *types.ListResult) error {
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	f, ok := pick(s, s.file, req.InstanceID)
+	if !ok {
+		return types.E(types.ErrServiceNotAvailable, "file.list not implemented for instance "+req.InstanceID)
+	}
+	res, err := f.List(ctx, req)
+	if err != nil {
+		return types.FromError(err)
+	}
+	*out = *res
+	return nil
+}
+
+func (s *server) Open(req types.OpenRequest, out *types.ReadResult) error {
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	f, ok := pick(s, s.file, req.InstanceID)
+	if !ok {
+		return types.E(types.ErrServiceNotAvailable, "file.open not implemented for instance "+req.InstanceID)
+	}
+	res, err := f.Open(ctx, req)
+	if err != nil {
+		return types.FromError(err)
+	}
+	*out = *res
+	return nil
+}
+
+func (s *server) Delete(req types.DeleteRequest, out *types.EmptyResult) error {
+	ctx, done := s.newCtx(req.InstanceRequest)
+	defer done()
+	w, ok := pick(s, s.filew, req.InstanceID)
+	if !ok {
+		return types.E(types.ErrServiceNotAvailable, "file.delete not implemented for instance "+req.InstanceID)
+	}
+	if _, err := w.Delete(ctx, req); err != nil {
+		return types.FromError(err)
+	}
+	*out = types.EmptyResult{}
 	return nil
 }
 

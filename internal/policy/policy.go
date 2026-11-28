@@ -1,12 +1,24 @@
-// Package policy 实现写策略 R1–R6（05 §2 权威）与维度匹配（M5）。
+// Package policy 实现写策略 R1–R6（05 §2 权威）与维度匹配（§2.4）。
 //
 // 规则（05 §2）：
-//   - R1 空/解析失败 → 拒绝启动（POLICY_INVALID，退出码 4）
+//   - R1 空/解析失败 → 拒绝启动（POLICY_INVALID，退出码 1）
 //   - R2 策略决不放行：flag 无法提升（--allow-write 等不存在）
 //   - R3 缺失维度（ops/topics/paths）→ 该维度 deny（fail-closed）；显式 "*"/"all" 放行
-//   - R4 通配符：仅尾 `*`（单段）/ `**`（多段）；无中缀 glob；无正则
+//   - R4 通配符：仅段尾 `*`（单段）/ `**`（多段）；无中缀 glob；无正则
 //   - R5 0600 + 启动校验 + 审计；默认拒绝启动（strict_perms=true 放宽为告警）
 //   - R6 热重载：解析失败/空保持上一次有效版本（保良旧）
+//
+// 文件格式（05 §2 权威）：
+//
+//	allow:
+//	  - service: "db.write"          # 能力名；缺省=所有能力
+//	    instance: "prod-pg"          # 可选；缺省=所有实例（审计标记宽泛）
+//	    operations: ["INSERT", "UPDATE"]
+//	    topics: []
+//	    paths: []
+//
+// 兼容旧写法 `instances: {<id>: {allow: {...}}}`（无 service 维度），解析时
+// 归一化为同一 AllowEntry 列表（ADR-019）。
 package policy
 
 import (
@@ -26,8 +38,12 @@ type Policy struct {
 	// Version 策略版本（保留给未来迁移）。
 	Version int `yaml:"version"`
 
-	// Instances 按实例 ID 的写权限（05 §2: 实例级维度）。
-	Instances map[string]InstancePolicy `yaml:"instances"`
+	// Allow 是写放行条目（05 §2 / 08 §2 权威；维度匹配见 §2.4）。
+	Allow []AllowEntry `yaml:"allow"`
+
+	// Instances 是**旧写法**（instance → allow），仅为向后兼容保留；
+	// 解析后归一化进 Allow，运行期不再读取（ADR-019）。
+	Instances map[string]InstancePolicy `yaml:"instances,omitempty"`
 
 	// StrictPerms=false 时放宽 0600 检查为告警（R5 默认拒绝启动；显式关闭才放宽）。
 	StrictPerms *bool `yaml:"strict_perms,omitempty"`
@@ -39,22 +55,35 @@ type Policy struct {
 	BroadWildcard []string `yaml:"-"`
 }
 
-// InstancePolicy 是单实例的写维度权限。
-type InstancePolicy struct {
-	// Allow 是放行维度；缺失 → deny（R3 fail-closed）。
-	Allow *AllowSpec `yaml:"allow,omitempty"`
-}
+// AllowEntry 是单条写放行（08 §2 权威）。
+type AllowEntry struct {
+	// Service 是能力名（与 loom schema 一致，如 db.write / mq.publish / file.write）。
+	// 缺省 = 匹配所有能力（审计标记宽泛）。
+	Service string `yaml:"service,omitempty"`
 
-// AllowSpec 放行维度。
-type AllowSpec struct {
+	// Instance 是实例名；缺省 = 所有实例（审计标记宽泛）。
+	Instance string `yaml:"instance,omitempty"`
+
 	// Operations 是 db 写允许的操作（ADR-015：词表 = guard.WriteOps()，含 SQL 四动词 + redis 写命令）。
 	Operations []string `yaml:"operations,omitempty"`
 
-	// Topics 是 mq.publish 允许的 topic 列表。
+	// Topics 是 mq.publish 允许的 topic 列表（段尾 * / **）。
 	Topics []string `yaml:"topics,omitempty"`
 
-	// Paths 是 file.write/delete 允许的路径列表（root 内，05 §1.7）。
+	// Paths 是 file.write/delete 允许的路径列表（root 内相对路径，段尾 * / **）。
 	Paths []string `yaml:"paths,omitempty"`
+}
+
+// InstancePolicy 是旧写法的单实例维度（仅解析期使用）。
+type InstancePolicy struct {
+	Allow *AllowSpec `yaml:"allow,omitempty"`
+}
+
+// AllowSpec 是旧写法的维度集合。
+type AllowSpec struct {
+	Operations []string `yaml:"operations,omitempty"`
+	Topics     []string `yaml:"topics,omitempty"`
+	Paths      []string `yaml:"paths,omitempty"`
 }
 
 // Load 从路径加载策略（不存在 → 返回 nil（无策略=全只读），05 §2 R1 前）。
@@ -88,30 +117,78 @@ func Parse(b []byte, sourcePath string) (*Policy, error) {
 	return &p, nil
 }
 
-// normalize 校验策略一致性并记录宽泛授权（R3/R4）。
+// normalize 归一化旧写法 + 校验条目一致性并记录宽泛授权（R1/R3/R4）。
 func (p *Policy) normalize() error {
+	// 旧写法 instances → Allow 条目（无 service 维度 = 匹配所有能力）
 	for id, inst := range p.Instances {
 		if inst.Allow == nil {
-			continue // allow 缺失 → 实例全 deny（R3）
+			continue // 旧写法 allow 缺失 → 该实例全 deny（R3），无需派生条目
+		}
+		p.Allow = append(p.Allow, AllowEntry{
+			Instance:   id,
+			Operations: inst.Allow.Operations,
+			Topics:     inst.Allow.Topics,
+			Paths:      inst.Allow.Paths,
+		})
+	}
+
+	if len(p.Allow) == 0 {
+		// 没有任何放行条目 = 全只读（合法且 fail-closed；R3）
+		return nil
+	}
+
+	for i, e := range p.Allow {
+		where := fmt.Sprintf("allow[%d]", i)
+		if e.Service != "" && !validServiceName(e.Service) {
+			return fmt.Errorf("%s: invalid service %q (want <kind>.<name>，如 db.write)", where, e.Service)
+		}
+		if e.Service == "" {
+			p.BroadWildcard = append(p.BroadWildcard, where+":service:*")
+		}
+		if e.Instance == "" {
+			p.BroadWildcard = append(p.BroadWildcard, where+":instance:*")
 		}
 		// operations 白名单（R3/R4）
-		for _, op := range inst.Allow.Operations {
+		for _, op := range e.Operations {
 			if err := validateOp(op); err != nil {
-				return fmt.Errorf("instance %q: %w", id, err)
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			if isBroad(op) {
+				p.BroadWildcard = append(p.BroadWildcard, where+":operation:"+op)
 			}
 		}
-		for _, t := range inst.Allow.Topics {
+		for _, t := range e.Topics {
+			if err := validateWildcard(t); err != nil {
+				return fmt.Errorf("%s: topics: %w", where, err)
+			}
 			if isBroad(t) {
-				p.BroadWildcard = append(p.BroadWildcard, "instance:"+id+":topic:"+t)
+				p.BroadWildcard = append(p.BroadWildcard, where+":topic:"+t)
 			}
 		}
-		for _, pt := range inst.Allow.Paths {
+		for _, pt := range e.Paths {
+			if err := validateWildcard(pt); err != nil {
+				return fmt.Errorf("%s: paths: %w", where, err)
+			}
 			if isBroad(pt) {
-				p.BroadWildcard = append(p.BroadWildcard, "instance:"+id+":path:"+pt)
+				p.BroadWildcard = append(p.BroadWildcard, where+":path:"+pt)
 			}
 		}
 	}
 	return nil
+}
+
+// validServiceName 校验能力名格式 `<kind>.<name>`（与 ADR-013 能力名规则同源）。
+func validServiceName(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // validateOp 校验操作白名单（ADR-015：词表 = guard.WriteOps() 单一来源）。
@@ -131,63 +208,99 @@ func validateOp(op string) error {
 	return fmt.Errorf("operation %q not in guard write vocabulary (WriteOps: INSERT/UPDATE/DELETE/MERGE + redis write commands)", op)
 }
 
-// isBroad 判断宽泛通配（* / all）。
+// validateWildcard 校验 R4：只允许段尾 `*` / `**`，任意位置其它 `*` 非法。
+func validateWildcard(s string) error {
+	if s == "" {
+		return errors.New("empty wildcard entry")
+	}
+	if s == "*" || s == "**" {
+		return nil
+	}
+	// 仅允许**末尾**一段通配：去掉尾部 * / ** 后不得再含 '*'
+	trimmed := strings.TrimSuffix(strings.TrimSuffix(s, "**"), "*")
+	if strings.Contains(trimmed, "*") {
+		return fmt.Errorf("wildcard %q must use '*'/'**' only at the end (R4)", s)
+	}
+	return nil
+}
+
+// isBroad 判断宽泛通配（* / all / **）。
 func isBroad(s string) bool {
 	u := strings.ToLower(s)
 	return u == "*" || u == "all" || u == "**"
 }
 
-// ---- 维度匹配（M5：宿主强制，不信任插件） ----
+// ---- 维度匹配（§2.4：宿主强制，不信任插件） ----
 
-// CanWrite 判定 instance 是否允许写该 operation（db 写）。
-// 无策略 / 无实例规则 / allow 缺失 / operations 缺失 → false（R3 fail-closed）。
-func (p *Policy) CanWriteOp(instance, op string) bool {
+// Allows 是 §2.4 的统一判定入口：service + instance + op 三维命中才放行。
+// op 为空表示该能力不使用 operations 维度（如 file.write 走 paths）时由调用方
+// 选择相应方法，本方法仅用于 operations 维度。
+func (p *Policy) Allows(service, instance, op string) bool {
+	return p.CanWriteOp(service, instance, op)
+}
+
+// entryMatches 判定条目的 service/instance 维度是否命中。
+func entryMatches(e AllowEntry, service, instance string) bool {
+	if e.Service != "" && e.Service != service {
+		return false
+	}
+	if e.Instance != "" && e.Instance != instance {
+		return false
+	}
+	return true
+}
+
+// CanWriteOp 判定 instance 是否允许写该 operation（db 写）。
+// 无策略 / 无命中条目 / 维度缺失 → false（R3 fail-closed）。
+func (p *Policy) CanWriteOp(service, instance, op string) bool {
 	if p == nil {
 		return false
 	}
-	inst, ok := p.Instances[instance]
-	if !ok || inst.Allow == nil {
-		return false
-	}
-	for _, a := range inst.Allow.Operations {
-		if opMatch(strings.ToUpper(op), strings.ToUpper(a)) {
-			return true
+	for _, e := range p.Allow {
+		if !entryMatches(e, service, instance) {
+			continue
+		}
+		for _, a := range e.Operations {
+			if opMatch(strings.ToUpper(op), strings.ToUpper(a)) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// CanPublishTopic 判定 mq.publish 是否允许 topic。
-// topic 段分隔符为 '.'（05 §2.4：段尾 * 不跨段）。
-func (p *Policy) CanPublishTopic(instance, topic string) bool {
+// CanPublishTopic 判定 mq.publish 是否允许 topic（段分隔符 '.'，§2.4）。
+func (p *Policy) CanPublishTopic(service, instance, topic string) bool {
 	if p == nil {
 		return false
 	}
-	inst, ok := p.Instances[instance]
-	if !ok || inst.Allow == nil {
-		return false
-	}
-	for _, a := range inst.Allow.Topics {
-		if wildcardMatch(topic, a, ".") {
-			return true
+	for _, e := range p.Allow {
+		if !entryMatches(e, service, instance) {
+			continue
+		}
+		for _, a := range e.Topics {
+			if wildcardMatch(topic, a, ".") {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// CanWritePath 判定 file.write/delete 是否允许路径（root 内，05 §1.7 越界由 guard 管）。
-// 路径段分隔符为 '/'（05 §2.4：* 单段、** 多段、仅段尾）。
-func (p *Policy) CanWritePath(instance, path string) bool {
+// CanWritePath 判定 file.write/delete 是否允许路径（root 内相对路径，§2.4）。
+// 路径段分隔符 '/'；`*` 单段、`**` 多段、仅段尾。
+func (p *Policy) CanWritePath(service, instance, path string) bool {
 	if p == nil {
 		return false
 	}
-	inst, ok := p.Instances[instance]
-	if !ok || inst.Allow == nil {
-		return false
-	}
-	for _, a := range inst.Allow.Paths {
-		if wildcardMatch(path, a, "/") {
-			return true
+	for _, e := range p.Allow {
+		if !entryMatches(e, service, instance) {
+			continue
+		}
+		for _, a := range e.Paths {
+			if wildcardMatch(path, a, "/") {
+				return true
+			}
 		}
 	}
 	return false

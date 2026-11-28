@@ -309,6 +309,13 @@ func echoE2E(t *testing.T, chaos bool) (string, int) {
 		bin = filepath.Join(home, "plugins", "loom-plugin-echo-echo")
 	}
 	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"), bin)
+	// echo 与 db/mq/file 共用标准插件流程 → 需要配置实例（ADR-008 以 instance 寻址）
+	writeConfig(t, home, `version: 1
+instances:
+  - id: main
+    plugin: "echo:echo"
+    config: {}
+`)
 
 	env := []string{"--home", home}
 	if chaos {

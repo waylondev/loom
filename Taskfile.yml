@@ -37,6 +37,12 @@ tasks:
         vars: { DIR: plugins/db-file, NAME: loom-plugin-db-file }
       - task: build:plugin
         vars: { DIR: plugins/db-redis, NAME: loom-plugin-db-redis }
+      - task: build:plugin
+        vars: { DIR: plugins/db-postgres, NAME: loom-plugin-db-postgres }
+      - task: build:plugin
+        vars: { DIR: plugins/mq-kafka, NAME: loom-plugin-mq-kafka }
+      - task: build:plugin
+        vars: { DIR: plugins/file-sftp, NAME: loom-plugin-file-sftp }
 
   build:plugin:
     desc: 构建单个插件（DIR + NAME 变量）
@@ -50,12 +56,43 @@ tasks:
       GOPROXY: "{{.GOPROXY}}"
 
   test:
-    desc: 全量测试（go test ./...）
+    desc: 宿主模块测试（go test ./...）
     cmds:
       - go test ./...
     env:
       CGO_ENABLED: "{{.CGO_ENABLED}}"
       GOPROXY: "{{.GOPROXY}}"
+
+  test:modules:
+    desc: sdk + 全部插件模块测试（每模块独立 go test；CI 同款）
+    cmds:
+      - cmd: go test ./...
+        dir: sdk
+      - cmd: go test ./...
+        dir: plugins/echo
+      - cmd: go test ./...
+        dir: plugins/db-file
+      - cmd: go test ./...
+        dir: plugins/db-redis
+      - cmd: go test ./...
+        dir: plugins/db-postgres
+      - cmd: go test ./...
+        dir: plugins/mq-kafka
+      - cmd: go test ./...
+        dir: plugins/file-sftp
+    env:
+      GOWORK: "off"
+      CGO_ENABLED: "{{.CGO_ENABLED}}"
+      GOPROXY: "{{.GOPROXY}}"
+
+  check:
+    desc: 本地全量门禁（build + vet + test + 模块测试 + 体积）
+    cmds:
+      - task: build
+      - task: vet
+      - task: test
+      - task: test:modules
+      - task: size
 
   test:race:
     desc: race 测试（ubuntu 全量）
