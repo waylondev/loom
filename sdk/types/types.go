@@ -234,29 +234,74 @@ func DecodeWireError(err error) error {
 	return &PluginError{Code: ErrGeneric, Message: msg}
 }
 
-// NormalizeJSON 把解码结果里的 nil 切片替换为空切片（就地修改 dst 指向的结构体）。
+// NormalizeJSON 把 JSON 可见的 nil 切片就地替换为空切片。
 //
-// 为什么需要：gob 把零长切片编码成"长度 0"，解码后是 nil —— 到了 agent 眼里
-// 就是 JSON null，而契约要求数组字段恒为数组（03 §2.3 字段集恒定，agent 不做
-// 防御性解析）。在唯一的跨进程解码点调用一次，比在每个结果类型上重复处理更可靠。
+// 为什么需要：gob 把零长切片编码成"长度 0"，解码后是 nil；Go 里未初始化的
+// slice 字段也是 nil——两者到了 agent 眼里都是 JSON null，而契约要求数组字段
+// 恒为数组（03 §2.3 字段集恒定，agent 不做防御性解析）。
+//
+// 递归覆盖：结构体字段、切片元素、map 的 value。map 与切片是引用类型，内部
+// 替换会反映到原值上（无需调用方持有指针）；结构体需可寻址（传 *T）才能补字段。
+//
+// 调用点应在**信封写出处**而非某个解码点：信封是所有结果形态的唯一汇聚点，
+// 挂在那里才不会像"只挂跨进程路径"那样漏掉宿主本地构造的结果（ADR-030）。
 func NormalizeJSON(dst any) {
 	if dst == nil {
 		return
 	}
-	rv := reflect.ValueOf(dst)
-	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+	normalizeValue(reflect.ValueOf(dst), 0)
+}
+
+// maxNormalizeDepth 防自引用结构无限递归（正常信封最多几层）。
+const maxNormalizeDepth = 12
+
+func normalizeValue(v reflect.Value, depth int) {
+	if depth > maxNormalizeDepth || !v.IsValid() {
 		return
 	}
-	rv = rv.Elem()
-	if rv.Kind() != reflect.Struct {
-		return
-	}
-	for i := 0; i < rv.NumField(); i++ {
-		f := rv.Field(i)
-		if !f.CanSet() || f.Kind() != reflect.Slice || !f.IsNil() {
-			continue
+	switch v.Kind() {
+	case reflect.Ptr:
+		if v.IsNil() {
+			return
 		}
-		f.Set(reflect.MakeSlice(f.Type(), 0, 0))
+		normalizeValue(v.Elem(), depth+1)
+	case reflect.Interface:
+		if v.IsNil() {
+			return
+		}
+		normalizeValue(v.Elem(), depth+1)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			f := v.Field(i)
+			if !f.CanSet() {
+				continue // 不可寻址的结构体值：字段无法就地补，只保底其内部引用类型
+			}
+			if f.Kind() == reflect.Slice && f.IsNil() {
+				f.Set(reflect.MakeSlice(f.Type(), 0, 0))
+				continue
+			}
+			normalizeValue(f, depth+1)
+		}
+	case reflect.Slice:
+		if v.IsNil() {
+			return // 顶层 nil 切片无从替换；由持有者可寻址的位置（结构体字段/map value）处理
+		}
+		for i := 0; i < v.Len(); i++ {
+			normalizeValue(v.Index(i), depth+1)
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			mv := v.MapIndex(k)
+			inner := mv
+			if inner.Kind() == reflect.Interface && !inner.IsNil() {
+				inner = inner.Elem()
+			}
+			if inner.Kind() == reflect.Slice && inner.IsNil() {
+				v.SetMapIndex(k, reflect.MakeSlice(inner.Type(), 0, 0))
+				continue
+			}
+			normalizeValue(mv, depth+1)
+		}
 	}
 }
 

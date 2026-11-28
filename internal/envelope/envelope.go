@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"github.com/loom-cli/loom-sdk/types"
 )
 
 // Envelope 是 stdout 唯一输出结构（03 §2.2）。
@@ -97,11 +99,18 @@ func Write(w io.Writer, env *Envelope) error {
 	return err
 }
 
-// normalize 补齐契约要求的字段（warnings 恒为数组）。
+// normalize 补齐契约要求的字段并规整数组形态。
+//
+// 两件事：
+//  1. `warnings` 无告警时必须是 `[]` 而不是 null；
+//  2. `result` 内部的 nil 切片同理（ADR-030）。**这里而不是解码点**做归一，
+//     是因为信封是所有结果的唯一汇聚点——宿主本地构造的结果（config show /
+//     status / schema）根本不经过插件解码，挂在解码点必漏。
 func normalize(env *Envelope) {
 	if env.Warnings == nil {
 		env.Warnings = []string{}
 	}
+	types.NormalizeJSON(env.Result)
 }
 
 // Emit 写 stdout 信封（宿主唯一入口），并记录 exit_code 供进程退出码使用。

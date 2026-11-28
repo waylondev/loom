@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **6,277,632 B ≈ 6.0 MB** < 10 MB（N3）✅ |
+| 宿主空载体积 | **6,280,192 B ≈ 6.0 MB** < 10 MB（N3）✅ |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿（含 ~124s CLI 集成）✅ |
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -27,7 +27,7 @@
 
 | 项 | 值 |
 |---|---|
-| 宿主二进制 | `dist/acceptance/loom.exe` = **6,277,632 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
+| 宿主二进制 | `dist/acceptance/loom.exe` = **6,280,192 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
 | 体积门禁 | <10 MB ✅（余量约 4.0 MB） |
 | 插件 | `echo`（测试 kind）、`db-file`、`db-postgres`、`db-redis`、`mq-kafka`、`file-sftp`（各独立 module） |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
@@ -121,6 +121,9 @@
 | 3 | **插件名/包装残留** | `"db-file: write failed: …"`、`"GENERIC: …"` 进信封 message | 宿主 `typesMsg()` 只取 `Message`；插件去掉名字前缀（N16） |
 | 4 | **mq-kafka 测试引用已删符号** | 仍有 `types.ErrReadOnlyViolation` → 该 module 编译不过 | 改为 `UNKNOWN_INSTANCE` 路由断言（同时证明无插件内授权闸门） |
 | 5 | **T9 测试用已删环境变量做探针** | 断言 `LOOM_WRITE_POLICY` 不泄漏（该变量已不存在） | 探针改为 `LOOM_HOME` + 凭据 VAR |
+| 6 | **宿主本地错误仍带包装前缀** | `message` = `load config failed: open …`、`read manifest failed: …` 等 8 处（只表达"失败了"，无定位信息——`command`/`code` 已说明） | 全部去除；定位类前缀（哪个 instance / 文件 / flag）保留，判据入 ADR-028 |
+| 7 | **空数组归一化覆盖不全** | `NormalizeJSON` 只挂跨进程解码点，宿主本地结果漏网：`config show` 在无配置时返回 `"instances":null`（违反 ADR-030） | 归一化上移到信封写出点 `envelope.normalize`，递归覆盖 struct/切片/map；`redactConfig` 返回指针 |
+| 8 | **`config show` 缺配置静默成功** | `ok:true` 但无任何提示——"配置为空"与"配置文件不存在"不可区分 | 加 `warnings:["config file not found: <path>"]`（不静默） |
 
 ## 7. 未验证 / 已知缺口
 

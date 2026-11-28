@@ -91,7 +91,7 @@ func newPluginCmd() *cobra.Command {
 			m, merr := registry.ReadManifest(bin, []string{})
 			if merr != nil {
 				envelope.Emit(envelope.Fail("plugin.show", "PLUGIN_UNAVAILABLE",
-					"read manifest failed: "+merr.Error(), envelope.ExitPluginUnavailable,
+					merr.Error(), envelope.ExitPluginUnavailable,
 					time.Since(start).Milliseconds()))
 				return nil
 			}
