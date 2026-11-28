@@ -16,7 +16,7 @@
 | 信号与优雅退出 | SIGINT/SIGTERM → 停止新命令 → 通知插件 Close → 释放 → exit 0（Windows 用 `Ctrl+C` 与 `os/signal` 等价处理） |
 | 文件系统布局 | `~/.loom/`（由 `os.UserHomeDir()` 解析，Windows 为 `%USERPROFILE%`） |
 | 换行符 | 信封 JSON 以 `\n` 结尾（平台无关，Go 统一）；stderr 日志同样 `\n` |
-| 路径分隔符 | 内部一律 `filepath` 处理；策略路径/root 使用平台原生分隔；**审计/信封中的路径统一正斜杠**（便于跨平台比对） |
+| 路径分隔符 | 内部一律 `filepath` 处理；`root`/用户路径使用平台原生分隔；**审计/信封中的路径统一正斜杠**（便于跨平台比对） |
 | 可执行权限 | Unix 校验 +x；Windows 校验 `.exe` |
 | 权限位 | Unix 0600 目录 `~/.loom` 校验；Windows 通过 ACL（参考 dsh 的 diagnose-windows-sandbox-acl 思路做最小校验） |
 | 时区 | 信封/审计时间戳 RFC3339（UTC），不依赖本地时区 |
@@ -34,8 +34,7 @@
 
 ```
 ~/.loom/
-├── config.yaml          # 主配置（instances/plugins/policy 引用）0600
-├── write-policy.yaml    # 写策略文件（存在即自动加载；LOOM_WRITE_POLICY 可覆盖路径，语义见 05 §2）
+├── config.yaml          # 主配置（instances / plugins）0600
 ├── plugins/             # 插件目录（二进制 + plugin.yaml）
 │   ├── loom-plugin-db-postgres[.exe]
 │   └── plugin.yaml
@@ -45,7 +44,7 @@
 ```
 
 - `loom init` 创建以上结构与默认 0600 权限（Windows 尽力 ACL）。
-- 环境变量：`LOOM_HOME`（覆盖 `~/.loom`）、`LOOM_WRITE_POLICY`、`LOOM_LOG_LEVEL`。
+- 环境变量：`LOOM_HOME`（覆盖 `~/.loom`）、`LOOM_LOG_LEVEL`。
 - `index.json` 记录每个已安装插件的 SHA-256；宿主 spawn 前校验（05 §0 T7）；`loom plugin install` 负责维护（04 §7）。
 - `audit.jsonl` 含 prev_hash 哈希链 + 拒绝符号链接目标 + `loom audit verify`（05 §4.2）。
 
@@ -71,5 +70,5 @@
 
 ## 6. 与安全/契约的联动
 
-- 凭据 / 策略文件权限校验（05 §3/§2）在 Windows 上的等价形态：best-effort ACL + 显式文档（不因 Windows 弱化 fail-closed）。
+- 凭据文件权限校验（05 §3）在 Windows 上的等价形态：best-effort ACL + 显式文档（不因 Windows 弱化 fail-closed）。
 - `loom doctor` 列出各平台检查项（权限/路径/插件可执行/keyring 可用性）。

@@ -13,8 +13,8 @@ func TestChainVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	s.Log(EventGuardDeny, "demo", "db-file", "db.query", "deleted denied")
-	s.Log(EventWriteAllow, "demo", "db-file", "db.write", "insert allowed")
+	s.Log(EventBoundaryDeny, "demo", "db-file", "db.query", "deleted denied")
+	s.Log(EventWriteInvoke, "demo", "db-file", "db.write", "insert allowed")
 	s.Log(EventWriteResult, "demo", "db-file", "db.write", "affected=1")
 	if !s.Healthy() {
 		t.Fatal("store should be healthy")
@@ -41,8 +41,8 @@ func TestVerifyDetectsTamper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	s.Log(EventGuardDeny, "a", "db-file", "db.query", "x")
-	s.Log(EventWriteAllow, "a", "db-file", "db.write", "y")
+	s.Log(EventBoundaryDeny, "a", "db-file", "db.query", "x")
+	s.Log(EventWriteInvoke, "a", "db-file", "db.write", "y")
 
 	// 篡改第二条 detail
 	b, _ := os.ReadFile(path)
@@ -94,7 +94,7 @@ func TestFailClosedOnWriteError(t *testing.T) {
 	// 子路径在"文件"之下 → 打开/写必失败
 	bad := filepath.Join(parent, "audit.jsonl")
 	s := &Store{path: bad, ok: true}
-	s.Log(EventWriteAllow, "a", "b", "c", "d")
+	s.Log(EventWriteInvoke, "a", "b", "c", "d")
 	if s.Healthy() {
 		t.Fatal("store must be unhealthy after write failure (fail-closed)")
 	}

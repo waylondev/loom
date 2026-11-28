@@ -5,39 +5,29 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/loom-cli/loom-sdk/types"
 )
 
-// TestBuildConnConfigReadOnly 断言连接级只读双保险（ADR-005 / 05 §1.5）：
-// WriteAllowed=false → 连接参数强制 default_transaction_read_only=on。
-func TestBuildConnConfigReadOnly(t *testing.T) {
+// TestBuildConnConfigSimpleProtocol 断言连接使用 simple protocol：
+// 只有它能让整串 SQL（多语句、PL/pgSQL 块）原样交给 PG，与 psql 一致。
+// 同时断言**没有**任何只读开关——权限归 PG 账号。
+func TestBuildConnConfigSimpleProtocol(t *testing.T) {
 	pc, err := buildConnConfig(types.ConnConfig{
-		DSN:          "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
-		WriteAllowed: false,
+		DSN: "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
 	})
 	if err != nil {
 		t.Fatalf("buildConnConfig: %v", err)
 	}
-	if got := pc.RuntimeParams["default_transaction_read_only"]; got != "on" {
-		t.Fatalf("read-only param=%q (want on; 连接级只读是第二道防线)", got)
+	if pc.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("exec mode=%v (want simple protocol)", pc.DefaultQueryExecMode)
+	}
+	if got := pc.RuntimeParams["default_transaction_read_only"]; got != "" {
+		t.Fatalf("plugin must not inject read-only param, got %q", got)
 	}
 	// DSN 的其它参数不被破坏
 	if pc.User != "u" || pc.Database != "db" {
 		t.Errorf("dsn parse broken: user=%q db=%q", pc.User, pc.Database)
-	}
-}
-
-// TestBuildConnConfigWriteAllowed 放行写时必须**移除**只读参数，否则写永远失败。
-func TestBuildConnConfigWriteAllowed(t *testing.T) {
-	pc, err := buildConnConfig(types.ConnConfig{
-		DSN:          "postgres://u:p@127.0.0.1:5432/db?sslmode=disable",
-		WriteAllowed: true,
-	})
-	if err != nil {
-		t.Fatalf("buildConnConfig: %v", err)
-	}
-	if got := pc.RuntimeParams["default_transaction_read_only"]; got != "" {
-		t.Fatalf("write path must drop read-only param, got %q", got)
 	}
 }
 
@@ -49,7 +39,6 @@ func TestBuildConnConfigParams(t *testing.T) {
 			"application_name": "loom-agent",
 			"connect_timeout":  "7",
 		},
-		WriteAllowed: false,
 	})
 	if err != nil {
 		t.Fatalf("buildConnConfig: %v", err)
@@ -77,22 +66,6 @@ func TestBuildConnConfigBadDSN(t *testing.T) {
 	}
 }
 
-// TestWriteRejectsWhenReadOnly 插件侧双保险：WriteAllowed=false 时拒绝写，即使宿主放行。
-func TestWriteRejectsWhenReadOnly(t *testing.T) {
-	i := &impl{conns: map[string]*conn{"demo": {writeAllowed: false}}}
-	_, err := i.Write(context.Background(), types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "DELETE FROM t",
-	})
-	if err == nil {
-		t.Fatal("write must be rejected on read-only connection")
-	}
-	pe, ok := err.(*types.PluginError)
-	if !ok || pe.Code != types.ErrReadOnlyViolation {
-		t.Fatalf("code=%v (want READONLY_VIOLATION)", err)
-	}
-}
-
 // TestUnknownInstance 未 Connect 就调用 → UNKNOWN_INSTANCE（ADR-010 路由）。
 func TestUnknownInstance(t *testing.T) {
 	i := &impl{conns: map[string]*conn{}}
@@ -108,12 +81,6 @@ func TestManifestContract(t *testing.T) {
 	m := manifestJSON()
 	if m.Kind != "db" || m.Driver != "postgres" {
 		t.Errorf("kind/driver=%s/%s", m.Kind, m.Driver)
-	}
-	if m.Guard.SQLParam != "sql" {
-		t.Error("guard.sql_param must be declared (05 §1.1 fail-closed)")
-	}
-	if m.Guard.Dialect != "postgres" {
-		t.Errorf("guard.dialect=%q (want postgres, ADR-013)", m.Guard.Dialect)
 	}
 	for _, c := range m.Capabilities {
 		if !strings.HasPrefix(c, "db.") {

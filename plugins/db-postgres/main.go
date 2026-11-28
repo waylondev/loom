@@ -1,12 +1,13 @@
 // Command loom-plugin-db-postgres 是 PostgreSQL 数据库插件（M3 第一方驱动）。
 //
-// 能力：db.query / db.write / db.schema（manifest guard.sql_param=sql，guard.dialect=postgres）。
+// 能力：db.query / db.write / db.schema。
 //
-// 连接级只读双保险（ADR-005 / 05 §1.5）：
-//   - 宿主把策略结论 `ConnConfig.WriteAllowed` 交给插件（N5：插件只得到结论）；
-//   - WriteAllowed=false 时，本插件在**连接参数**上强制
-//     `default_transaction_read_only=on`——即便宿主守卫被绕过，PG 会话本身拒绝 DML。
-//     （PG 的该参数对 DDL 不设防，DDL 由宿主第一道 AST 防线拒绝，05 §1.5 引擎限定。）
+// 完整客户端：SQL 原样交给 PG（不切分、不改写、不预设只读），与 psql 一致。
+// 因此连接使用 simple protocol（PG 的 extended protocol 无法承载多语句），
+// 这也正是 psql 的做法——每请求一个新进程，prepared statement 缓存没有收益。
+//
+// 权限由 PG 账号（GRANT / RLS / default_transaction_read_only 角色设置）决定，
+// 插件与宿主都不做二次授权判定。
 //
 // 子命令：
 //   - validate：输出 manifest JSON（宿主 registry.ReadManifest 调用；04 §3）
@@ -33,11 +34,6 @@ const (
 	driver     = "postgres"
 	version    = "0.1.0"
 	sdkVersion = "0.1.0"
-
-	// manifest guard.sql_param：SQL 文本所在参数名（05 §1.1，fail-closed 必填）。
-	sqlParam = "sql"
-	// manifest guard.dialect（ADR-013）：走 SQL 分类器（PG 方言）。
-	dialect = "postgres"
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -48,18 +44,11 @@ type manifest struct {
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
-	Guard         guardDecl                  `json:"guard"`
-}
-
-type guardDecl struct {
-	SQLParam string `json:"sql_param"`
-	Dialect  string `json:"dialect,omitempty"`
 }
 
 // conn 是单 instance 的连接句柄。
 type conn struct {
-	c            *pgx.Conn
-	writeAllowed bool
+	c *pgx.Conn
 }
 
 // impl 是 db 能力实现（通配实例 "*"，ADR-012；per-instance 连接表自管，ADR-010）。
@@ -79,25 +68,25 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	c, err := pgx.ConnectConfig(ctx, pc)
 	if err != nil {
-		return types.E(types.ErrConnectFailed, "db-postgres: connect failed: "+sanitize(err.Error()))
+		return types.E(types.ErrConnectFailed, sanitize(err.Error()))
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if old, ok := i.conns[instanceID]; ok {
 		_ = old.c.Close(context.Background())
 	}
-	i.conns[instanceID] = &conn{c: c, writeAllowed: cfg.WriteAllowed}
+	i.conns[instanceID] = &conn{c: c}
 	return nil
 }
 
-// buildConnConfig 组装 pgx 连接配置（含只读强制），独立成函数以便单测断言。
+// buildConnConfig 组装 pgx 连接配置（simple protocol：整串 SQL 原样交给 PG），独立成函数以便单测断言。
 func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 	if cfg.DSN == "" {
-		return nil, types.E(types.ErrBadArgument, "db-postgres: dsn 必须提供（instance config dsn 或 credentials.dsn）")
+		return nil, types.E(types.ErrBadArgument, "dsn 必须提供（instance config dsn 或 credentials.dsn）")
 	}
 	pc, err := pgx.ParseConfig(cfg.DSN)
 	if err != nil {
-		return nil, types.E(types.ErrBadArgument, "db-postgres: invalid dsn: "+sanitize(err.Error()))
+		return nil, types.E(types.ErrBadArgument, sanitize(err.Error()))
 	}
 	// Params 透传（ADR-018）：DSN 承载 host/port/db/user/password 与 sslmode；
 	// 其余运行期参数经 Params 提供。未知键忽略，避免把拼写错误变成连接失败。
@@ -114,12 +103,9 @@ func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 			pc.RuntimeParams["options"] = v
 		}
 	}
-	// 连接级只读（ADR-005 第二道防线）
-	if !cfg.WriteAllowed {
-		pc.RuntimeParams["default_transaction_read_only"] = "on"
-	} else {
-		delete(pc.RuntimeParams, "default_transaction_read_only")
-	}
+	// simple protocol：让整串 SQL（多语句、DDL、PL/pgSQL 块）原样交给 PG，
+	// 与 psql 一致。extended protocol 会把多语句判为非法。
+	pc.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	return pc, nil
 }
 
@@ -129,12 +115,12 @@ func (i *impl) get(instanceID string) (*conn, error) {
 	defer i.mu.Unlock()
 	c, ok := i.conns[instanceID]
 	if !ok {
-		return nil, types.E(types.ErrUnknownInstance, "db-postgres: no connection for instance "+instanceID)
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
 	}
 	return c, nil
 }
 
-// Query 执行只读查询。
+// Query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
 func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
 	c, err := i.get(req.InstanceID)
 	if err != nil {
@@ -194,40 +180,20 @@ ORDER BY table_schema, table_name`
 	return res, rows.Err()
 }
 
-// Write 执行写语句（宿主策略已放行；连接只读开关再兜底）。
+// Write 执行写语句：SQL 原样交给 PG，一次 Exec（simple protocol）。
+//
+// 不切分、不包事务：多语句与 PL/pgSQL 块由服务端执行，与 psql 一致。
+// 需要原子性时由调用方显式 `BEGIN … COMMIT`（服务端支持，宿主不拦）。
 func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
 	c, err := i.get(req.InstanceID)
 	if err != nil {
 		return nil, err
 	}
-	if !c.writeAllowed {
-		// 双保险：即使宿主守卫被绕过，只读会话也拒绝写（ADR-005）
-		return nil, types.E(types.ErrReadOnlyViolation,
-			"db-postgres: connection is read-only (WriteAllowed=false)")
-	}
-	// ADR-022：按宿主守卫放行的语句序列逐条执行，同一事务内 → 失败整体回滚，
-	// affected 为各条之和。空 Statements 时回退为 SQL 单串执行（兼容旧宿主）。
-	stmts := req.Statements
-	if len(stmts) == 0 {
-		stmts = []string{req.SQL}
-	}
-	tx, err := c.c.Begin(ctx)
+	tag, err := c.c.Exec(ctx, req.SQL)
 	if err != nil {
-		return nil, queryErr("begin tx", err)
+		return nil, queryErr("write", err)
 	}
-	total := 0
-	for _, stmt := range stmts {
-		tag, err := tx.Exec(ctx, stmt)
-		if err != nil {
-			_ = tx.Rollback(ctx)
-			return nil, queryErr("write", err)
-		}
-		total += int(tag.RowsAffected())
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, queryErr("commit", err)
-	}
-	return &types.WriteResult{Affected: total}, nil
+	return &types.WriteResult{Affected: int(tag.RowsAffected())}, nil
 }
 
 // Close 关闭 per-instance 连接。
@@ -241,16 +207,18 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-// queryErr 把执行期错误规整为稳定 code（连接仍可用 → GENERIC；连接已坏 → CONNECT_FAILED）。
+// queryErr 只决定 error.code（连接已坏 → CONNECT_FAILED，其余 → GENERIC），
+// message 保留 PG 的原始报错文本，不加前缀、不改写。
+// 唯一例外是 DSN 里的口令：sanitize 只把密文替换为 ***，其余字符逐字保留。
 func queryErr(op string, err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := sanitize(err.Error())
-	if ce := err; strings.Contains(strings.ToLower(ce.Error()), "connection") {
-		return types.E(types.ErrConnectFailed, "db-postgres: "+op+" failed: "+msg)
+	if strings.Contains(strings.ToLower(err.Error()), "connection") {
+		return types.E(types.ErrConnectFailed, msg)
 	}
-	return types.E(types.ErrGeneric, "db-postgres: "+op+" failed: "+msg)
+	return types.E(types.ErrGeneric, msg)
 }
 
 // norm 把 pgx 扫描值归一化为 JSON 友好类型。
@@ -305,7 +273,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql":   { "type": "string", "description": "SQL 语句（只读，PostgreSQL 方言）" },
+					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
 					"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
 				},
 				"additionalProperties": false
@@ -314,7 +282,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "INSERT/UPDATE/DELETE/MERGE（需写策略放行）" }
+					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -324,7 +292,6 @@ func manifestJSON() manifest {
 				"additionalProperties": false
 			}`),
 		},
-		Guard: guardDecl{SQLParam: sqlParam, Dialect: dialect},
 	}
 }
 

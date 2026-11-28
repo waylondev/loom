@@ -117,7 +117,7 @@ func serveSSH(nc net.Conn, cfg *ssh.ServerConfig, dir string) {
 }
 
 // connect 用插件自己的 Connect 建立会话。
-func connect(t *testing.T, ts *testServer, writeAllowed bool, extra map[string]string) *impl {
+func connect(t *testing.T, ts *testServer, extra map[string]string) *impl {
 	t.Helper()
 	host, port, err := net.SplitHostPort(ts.addr)
 	if err != nil {
@@ -134,10 +134,7 @@ func connect(t *testing.T, ts *testServer, writeAllowed bool, extra map[string]s
 		params[k] = v
 	}
 	i := &impl{conns: map[string]*conn{}}
-	err = i.Connect(context.Background(), "demo", types.ConnConfig{
-		Params:       params,
-		WriteAllowed: writeAllowed,
-	})
+	err = i.Connect(context.Background(), "demo", types.ConnConfig{Params: params})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -148,7 +145,7 @@ func connect(t *testing.T, ts *testServer, writeAllowed bool, extra map[string]s
 // TestSFTPRoundTrip 真线协议端到端：写 → 读 → 列 → 删。
 func TestSFTPRoundTrip(t *testing.T) {
 	ts := startServer(t)
-	i := connect(t, ts, true, nil)
+	i := connect(t, ts, nil)
 
 	// 写（服务端 jail 内相对路径）
 	wres, err := i.Write(context.Background(), types.FileWriteRequest{
@@ -211,7 +208,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 // TestSFTPTruncate 读取截断（05 §3.6）。
 func TestSFTPTruncate(t *testing.T) {
 	ts := startServer(t)
-	i := connect(t, ts, true, nil)
+	i := connect(t, ts, nil)
 	if _, err := i.Write(context.Background(), types.FileWriteRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		Path:            "/srv/uploads/big.txt",
@@ -232,32 +229,11 @@ func TestSFTPTruncate(t *testing.T) {
 	}
 }
 
-// TestSFTPReadOnlyWriteDenied WriteAllowed=false → READONLY_VIOLATION（05 §1.5）。
-func TestSFTPReadOnlyWriteDenied(t *testing.T) {
-	ts := startServer(t)
-	i := connect(t, ts, false, nil)
-	_, err := i.Write(context.Background(), types.FileWriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/x.txt",
-		Data:            []byte("x"),
-	})
-	pe, ok := err.(*types.PluginError)
-	if !ok || pe.Code != types.ErrReadOnlyViolation {
-		t.Fatalf("code=%v (want READONLY_VIOLATION)", err)
-	}
-	if _, err := i.Delete(context.Background(), types.DeleteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/x.txt",
-	}); err == nil {
-		t.Fatal("delete must be denied on read-only connection")
-	}
-}
-
 // TestSFTPRootEscapeRejected 插件侧纵深防御：绝对路径不得越过 root。
 func TestSFTPRootEscapeRejected(t *testing.T) {
 	ts := startServer(t)
 	// 即便宿主被绕过（这里直接调插件），插件也必须拒绝 root 外路径
-	i := connect(t, ts, true, nil)
+	i := connect(t, ts, nil)
 	_, err := i.Open(context.Background(), types.OpenRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		Path:            "/etc/passwd",
@@ -273,7 +249,7 @@ func TestSFTPRootEscapeRejected(t *testing.T) {
 func TestSFTPHostKeyPinning(t *testing.T) {
 	ts := startServer(t)
 	// 正确主机密钥 → 连接成功
-	i := connect(t, ts, true, map[string]string{"host_key": ts.hostKeyB64})
+	i := connect(t, ts, map[string]string{"host_key": ts.hostKeyB64})
 	if _, err := i.List(context.Background(), types.ListRequest{
 		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
 		Path:            "/srv/uploads",
@@ -316,9 +292,6 @@ func TestManifestContract(t *testing.T) {
 	m := manifestJSON()
 	if m.Kind != "file" || m.Driver != "sftp" {
 		t.Errorf("kind/driver=%s/%s", m.Kind, m.Driver)
-	}
-	if m.Guard.SQLParam != "" {
-		t.Error("file capability must not declare guard.sql_param (04 §3 条款 5)")
 	}
 	if len(m.Capabilities) != 4 {
 		t.Errorf("capabilities=%v", m.Capabilities)

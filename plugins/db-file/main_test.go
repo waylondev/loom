@@ -17,59 +17,24 @@ func newImpl(t *testing.T) (*impl, string) {
 	return i, dir
 }
 
-// TestConnectWriteAllowed 连接级只读双保险：
-// WriteAllowed=false → 只读 URI + query_only；写语句被引擎拒绝（ADR-005）。
-func TestConnectWriteAllowed(t *testing.T) {
+// TestConnectAutoCreate 连接即建库（与 sqlite3 CLI 一致）：文件不存在也能连上并写。
+func TestConnectAutoCreate(t *testing.T) {
 	ctx := context.Background()
 	i, dir := newImpl(t)
-	dbPath := filepath.Join(dir, "ro.db")
+	dbPath := filepath.Join(dir, "auto.db")
 
-	// WriteAllowed=false：打开（文件已由 init 预建，避免 ping 失败）
-	if err := initDB(dbPath); err != nil {
-		t.Fatalf("initDB: %v", err)
+	if err := i.Connect(ctx, "rw", types.ConnConfig{DSN: dbPath}); err != nil {
+		t.Fatalf("Connect(auto-create): %v", err)
 	}
-	cfg := types.ConnConfig{DSN: dbPath, WriteAllowed: false}
-	if err := i.Connect(ctx, "ro", cfg); err != nil {
-		t.Fatalf("Connect(ro): %v", err)
-	}
-	e, err := i.connFor("ro")
-	if err != nil {
-		t.Fatalf("connFor: %v", err)
-	}
-	if e.writeAllowed {
-		t.Fatal("writeAllowed should be false")
-	}
-
-	// 只读连接执行写语句 → 引擎拒绝
-	_, werr := i.Write(ctx, types.WriteRequest{InstanceRequest: types.InstanceRequest{InstanceID: "ro"}, SQL: "INSERT INTO users (name) VALUES ('x')"})
-	if werr == nil {
-		t.Fatal("write on read-only connection must fail")
-	}
-	if pe, ok := werr.(*types.PluginError); !ok || pe.Code != types.ErrReadOnlyViolation {
-		t.Fatalf("expected READONLY_VIOLATION, got %v", werr)
-	}
-	// 清理：关闭连接释放文件句柄（否则 TempDir RemoveAll 失败）
-	if err := i.Close(ctx, "ro"); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-}
-
-// TestConnectWriteAllowedTrue 写模式连接可读写（rwc 自动建库）。
-func TestConnectWriteAllowedTrue(t *testing.T) {
-	ctx := context.Background()
-	i, dir := newImpl(t)
-	dbPath := filepath.Join(dir, "rw.db")
-
-	cfg := types.ConnConfig{DSN: dbPath, WriteAllowed: true}
-	if err := i.Connect(ctx, "rw", cfg); err != nil {
-		t.Fatalf("Connect(rw): %v", err)
-	}
-	// 建表（写允许）
-	if _, werr := i.Write(ctx, types.WriteRequest{InstanceRequest: types.InstanceRequest{InstanceID: "rw"}, SQL: "CREATE TABLE t (id INTEGER PRIMARY KEY)"}); werr != nil {
+	if _, werr := i.Write(ctx, types.WriteRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "rw"},
+		SQL:             "CREATE TABLE t (id INTEGER PRIMARY KEY)",
+	}); werr != nil {
 		t.Fatalf("write create table: %v", werr)
 	}
-	// 查询
-	res, qerr := i.Query(ctx, types.QueryRequest{InstanceRequest: types.InstanceRequest{InstanceID: "rw"}, SQL: "SELECT count(*) FROM t"})
+	res, qerr := i.Query(ctx, types.QueryRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "rw"}, SQL: "SELECT count(*) FROM t",
+	})
 	if qerr != nil {
 		t.Fatalf("query: %v", qerr)
 	}
@@ -78,6 +43,65 @@ func TestConnectWriteAllowedTrue(t *testing.T) {
 	}
 	if err := i.Close(ctx, "rw"); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestWriteMultiStatement 多语句整串下发：由驱动执行，affected 取驱动报告值。
+func TestWriteMultiStatement(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	req := func(sql string) types.WriteRequest {
+		return types.WriteRequest{InstanceRequest: types.InstanceRequest{InstanceID: "m"}, SQL: sql}
+	}
+	if err := i.Connect(ctx, "m", types.ConnConfig{DSN: filepath.Join(dir, "m.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer i.Close(ctx, "m")
+
+	if _, err := i.Write(ctx, req("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// 两条 INSERT 一次下发（宿主不切分）
+	if _, err := i.Write(ctx, req("INSERT INTO t (v) VALUES ('a'); INSERT INTO t (v) VALUES ('b')")); err != nil {
+		t.Fatalf("multi insert: %v", err)
+	}
+	res, err := i.Query(ctx, types.QueryRequest{InstanceRequest: types.InstanceRequest{InstanceID: "m"}, SQL: "SELECT count(*) FROM t"})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if res.Rows[0][0] != int64(2) {
+		t.Fatalf("both statements must execute, got %v", res.Rows[0][0])
+	}
+}
+
+// TestWriteCompoundTrigger 复合语句（BEGIN…END 块体）原样交给驱动：
+// 内部的分号不得导致截断——这是宿主不做 SQL 切分的直接证据。
+func TestWriteCompoundTrigger(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	req := func(sql string) types.WriteRequest {
+		return types.WriteRequest{InstanceRequest: types.InstanceRequest{InstanceID: "c"}, SQL: sql}
+	}
+	if err := i.Connect(ctx, "c", types.ConnConfig{DSN: filepath.Join(dir, "c.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer i.Close(ctx, "c")
+
+	if _, err := i.Write(ctx, req("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := i.Write(ctx, req("CREATE TRIGGER trg AFTER INSERT ON t BEGIN UPDATE t SET v='touched' WHERE id=NEW.id; END")); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if _, err := i.Write(ctx, req("INSERT INTO t (v) VALUES ('orig')")); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	res, err := i.Query(ctx, types.QueryRequest{InstanceRequest: types.InstanceRequest{InstanceID: "c"}, SQL: "SELECT v FROM t"})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0][0] != "touched" {
+		t.Fatalf("trigger must fire (v=touched), got %+v", res.Rows)
 	}
 }
 
@@ -94,7 +118,7 @@ func TestWildcardInstance(t *testing.T) {
 
 	// 连接后命中通配
 	dbPath := filepath.Join(t.TempDir(), "w.db")
-	if err := i.Connect(ctx, "demo", types.ConnConfig{DSN: dbPath, WriteAllowed: true}); err != nil {
+	if err := i.Connect(ctx, "demo", types.ConnConfig{DSN: dbPath}); err != nil {
 		t.Fatalf("Connect(demo): %v", err)
 	}
 	e, err := i.connFor("demo")

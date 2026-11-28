@@ -108,6 +108,19 @@ func typesCode(err error) string {
 	return "GENERIC"
 }
 
+// typesMsg 返回错误信封里的 message：**原始错误文本**，不加 code 前缀、不加包装。
+// 定位信息由信封的 instance/plugin/capability 承载，分类由 error.code 承载，
+// 三者不重复。插件侧错误文本即目标系统/驱动的原始报错。
+func typesMsg(err error) string {
+	if err == nil {
+		return ""
+	}
+	if pe, ok := err.(*types.PluginError); ok {
+		return pe.Message
+	}
+	return err.Error()
+}
+
 // exitForErr 映射 error.code 到退出码（08 §4）。
 func exitForErr(code string) int {
 	return envelope.ExitForError(code)

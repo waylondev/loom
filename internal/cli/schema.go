@@ -12,7 +12,7 @@ import (
 
 // newSchemaCmd: `loom schema [service] [plugin <plugin>]`（03 §4.1 权威）。
 // 无参 → 全部能力 schema；schema <service> → 单个服务；schema plugin <plugin> → 单插件。
-// 无 instance 指定时省略 policy/writable（03 §4.1）。
+// 输出为纯配置+manifest 视图，不含任何授权字段（ADR-027）。
 func newSchemaCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "schema [service|plugin <plugin>]",
@@ -78,7 +78,7 @@ type capInfo struct {
 }
 
 // serviceCatalog 汇总配置中实例声明的能力（不启动插件；纯配置+manifest 静态信息）。
-// 输出 draft-07 合成 schema（03 §4.2）：无 instance 时省略 policy/writable。
+// 输出 draft-07 合成 schema（03 §4.2）。
 func serviceCatalog(cfg *config.File, env env) map[string]any {
 	// 尝试读 manifest（失败则以 kind-driver 推断能力集）
 	manifestCaps := map[string][]string{} // instanceID -> caps
@@ -126,7 +126,7 @@ func serviceCatalog(cfg *config.File, env env) map[string]any {
 		}
 	}
 
-	// 按能力名聚合 instance 列表（无 instance 时省略 policy/writable）
+	// 按能力名聚合 instance 列表
 	capInstances := map[string][]map[string]any{}
 	for _, inst := range cfg.Instances {
 		for _, c := range manifestCaps[inst.ID] {
@@ -146,7 +146,6 @@ func serviceCatalog(cfg *config.File, env env) map[string]any {
 
 // serviceSchema 构造单个服务的 draft-07 schema（03 §4.2 权威）。
 // properties 来自插件 config_schemas（ADR-016）；output 由宿主按能力合成；
-// 无 instance 时省略 policy/writable（03 §4.1）。
 func serviceSchema(name string, insts []map[string]any, ci capInfo) map[string]any {
 	sch := map[string]any{
 		"$schema":    "http://json-schema.org/draft-07/schema#",
@@ -168,20 +167,10 @@ func serviceSchema(name string, insts []map[string]any, ci capInfo) map[string]a
 	if out := outputSchema(name); out != nil {
 		sch["output"] = out
 	}
-	// readonly：由能力名推断（写能力 false，其余 true）
-	sch["readonly"] = !isWriteCapability(name)
+	// 输出形态由 output 表达（rows vs affected）；不输出任何授权字段——
+	// 能否写得看目标系统账号权限，宿主无从得知也不猜（ADR-027）。
 	sch["instances"] = insts
-	// 不携带 instance → 省略 policy/writable（03 §4.1）
 	return sch
-}
-
-// isWriteCapability 判断能力是否为写能力（宿主命令面写语义；04 §4 只读/写拆分）。
-func isWriteCapability(name string) bool {
-	switch name {
-	case "db.write", "mq.publish", "file.write", "file.delete":
-		return true
-	}
-	return false
 }
 
 // outputSchema 合成能力返回结构（信封 result 字段；03 §4.2）。
@@ -296,6 +285,5 @@ func pluginSchema(env env, pluginRef string) (map[string]any, bool) {
 		"sdk_version":    m.SDKVersion,
 		"capabilities":   m.Capabilities,
 		"config_schemas": m.ConfigSchemas,
-		"guard":          m.Guard,
 	}, true
 }

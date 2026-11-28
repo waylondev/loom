@@ -5,16 +5,15 @@ import (
 	"testing"
 )
 
-// TestMinimalEnvExcludesSecrets T9 / 05 §3.2.M：插件进程环境不得携带
-// `LOOM_WRITE_POLICY` 与 `env:VAR` 凭据的 VAR 名。
+// TestMinimalEnvExcludesSecrets T9 / 05 §3：插件进程环境不得携带宿主 `LOOM_*`
+// 变量与 `env:VAR` 凭据的 VAR 名。
 func TestMinimalEnvExcludesSecrets(t *testing.T) {
-	t.Setenv("LOOM_WRITE_POLICY", "/secret/write-policy.yaml")
 	t.Setenv("PROD_PG_DSN", "postgres://u:p@h/db")
 	t.Setenv("LOOM_HOME", "/secret/home")
 
 	env := MinimalEnv(nil)
 	joined := strings.Join(env, "\n")
-	for _, forbidden := range []string{"LOOM_WRITE_POLICY", "PROD_PG_DSN", "LOOM_HOME"} {
+	for _, forbidden := range []string{"LOOM_HOME", "PROD_PG_DSN"} {
 		for _, line := range env {
 			if strings.HasPrefix(line, forbidden+"=") {
 				t.Fatalf("%s must not leak into plugin env (T9); env=%v", forbidden, env)

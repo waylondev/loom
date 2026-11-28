@@ -101,7 +101,6 @@ func newPluginCmd() *cobra.Command {
 				"version":      m.Version,
 				"sdk_version":  m.SDKVersion,
 				"capabilities": m.Capabilities,
-				"guard":        m.Guard,
 				"binary":       bin,
 			}, time.Since(start).Milliseconds()))
 			return nil

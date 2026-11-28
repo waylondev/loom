@@ -1,14 +1,14 @@
 // Command loom-plugin-db-redis 是 Redis 数据库插件（ADR-012 流程 + ADR-013 redis 方言）。
 //
 // 能力：
-//   - db.query / db.write / db.schema（manifest guard.sql_param=sql 必填；
-//     guard.dialect=redis，ADR-013：守卫按 Redis 命令白名单分类，05 §1.3）
-//   - 引擎：github.com/redis/go-redis/v9（**官方事实标准客户端**，ADR-024：
-//     协议实现一律用成熟客户端，插件不自行实现 RESP 帧/解析）。
+//   - db.query / db.write / db.schema
+//   - 引擎：github.com/redis/go-redis/v9（官方事实标准客户端：协议实现一律用成熟
+//     客户端，插件不自行实现 RESP 帧/解析）。
 //     连接目标由 ConnConfig.DSN 指定：`redis://[user:pass@]host:port[/db]`，
 //     也接受裸 `host:port`。连不上 → CONNECT_FAILED(5)，不做任何本地替代后端。
-//   - 连接级只读（ADR-005 双保险）：ConnConfig.WriteAllowed=false 时插件拒绝任何写命令
-//     （实现层兜底，即使守卫被绕过也拦写）。
+//   - 完整客户端：命令原样交给 Redis。命令按行分隔（与 redis-cli 批模式一致）——
+//     这是 Redis 文本命令的固有形态，不是宿主切分。
+//   - 权限由 Redis ACL（`ACL SETUSER`）决定，插件与宿主都不做二次授权判定。
 //
 // 子命令：
 //   - validate：输出 manifest JSON（宿主 registry.ReadManifest 调用；04 §3）
@@ -35,12 +35,6 @@ const (
 	driver     = "redis"
 	version    = "0.2.0"
 	sdkVersion = "0.1.0"
-
-	// manifest guard.sql_param：Redis 命令文本所在参数名（宿主守卫按此取命令，05 §1.3）。
-	sqlParam = "sql"
-	// manifest guard.dialect（ADR-013）：本插件入参是 Redis 命令（非 SQL），
-	// 宿主守卫走 Redis 白名单分类器（05 §1.3）。
-	dialect = "redis"
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -51,19 +45,12 @@ type manifest struct {
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
-	Guard         guard                      `json:"guard"`
-}
-
-type guard struct {
-	SQLParam string `json:"sql_param"`
-	Dialect  string `json:"dialect,omitempty"` // ADR-013：db 能力文法方言
 }
 
 // engine 是每 instance 的 Redis 客户端（官方 go-redis，连接由 DSN 决定）。
 type engine struct {
-	cli          *redis.Client
-	addr         string
-	writeAllowed bool
+	cli  *redis.Client
+	addr string
 }
 
 // impl 是 db 能力实现（通配实例 "*"，ADR-012：单进程服务任意多实例）。
@@ -88,13 +75,13 @@ func (i *impl) connFor(instanceID string) (*engine, error) {
 func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
 	opt, err := parseRedisDSN(cfg.DSN)
 	if err != nil {
-		return types.E(types.ErrBadArgument, "db-redis: "+err.Error())
+		return types.E(types.ErrBadArgument, err.Error())
 	}
 	cli := redis.NewClient(opt)
 	if perr := cli.Ping(ctx).Err(); perr != nil {
 		_ = cli.Close()
 		return types.E(types.ErrConnectFailed,
-			"db-redis: ping "+opt.Addr+" failed: "+perr.Error())
+			perr.Error())
 	}
 
 	i.mu.Lock()
@@ -102,7 +89,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if old, ok := i.conn[instanceID]; ok {
 		_ = old.cli.Close()
 	}
-	i.conn[instanceID] = &engine{cli: cli, addr: opt.Addr, writeAllowed: cfg.WriteAllowed}
+	i.conn[instanceID] = &engine{cli: cli, addr: opt.Addr}
 	return nil
 }
 
@@ -139,10 +126,10 @@ func parseRedisDSN(dsn string) (*redis.Options, error) {
 func (e *engine) do(ctx context.Context, cmdline string) (any, error) {
 	parts, err := tokenize(cmdline)
 	if err != nil {
-		return nil, types.E(types.ErrBadArgument, "db-redis: "+err.Error())
+		return nil, types.E(types.ErrBadArgument, err.Error())
 	}
 	if len(parts) == 0 {
-		return nil, types.E(types.ErrBadArgument, "db-redis: empty command")
+		return nil, types.E(types.ErrBadArgument, "empty command")
 	}
 	parts[0] = strings.ToUpper(parts[0])
 	args := make([]any, len(parts))
@@ -158,9 +145,9 @@ func (e *engine) do(ctx context.Context, cmdline string) (any, error) {
 		var ne net.Error
 		if errors.As(derr, &ne) {
 			return nil, types.E(types.ErrConnectFailed,
-				"db-redis: "+e.addr+": "+derr.Error())
+				derr.Error())
 		}
-		return nil, types.E(types.ErrGeneric, "db-redis: "+derr.Error())
+		return nil, types.E(types.ErrGeneric, derr.Error())
 	}
 	return v, nil
 }
@@ -249,10 +236,10 @@ func rowsFor(v any) ([]string, [][]any, int) {
 
 // ---- 能力实现 ----
 
-// Query 执行只读 Redis 命令（守卫已放行读命令；WriteAllowed=false 只读面）。
+// Query 执行 Redis 命令并返回结果集。
 func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
 	if req.SQL == "" {
-		return nil, types.E(types.ErrBadArgument, "db-redis: empty command")
+		return nil, types.E(types.ErrBadArgument, "empty command")
 	}
 	e, err := i.connFor(req.InstanceID)
 	if err != nil {
@@ -278,7 +265,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 		count += n
 	}
 	if count == 0 {
-		return nil, types.E(types.ErrBadArgument, "db-redis: no command executed")
+		return nil, types.E(types.ErrBadArgument, "no command executed")
 	}
 	if len(allCols) > 0 && len(allRows) == 0 {
 		allRows = [][]any{{}}
@@ -286,31 +273,22 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	return &types.QueryResult{Columns: dedupCols(allCols), Rows: allRows, RowCount: count}, nil
 }
 
-// Write 执行写 Redis 命令（守卫已放行写命令 + 策略已放行操作）。
-// 连接级只读兜底：WriteAllowed=false 时拒绝（ADR-005 双保险）。
-// ADR-022：优先按 req.Statements（守卫放行的命令序列）执行，affected = 命令条数。
+// Write 执行 Redis 命令（命令按行分隔，与 redis-cli 批模式一致）。
+// affected = 成功执行的命令条数。
 func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
 	if req.SQL == "" {
-		return nil, types.E(types.ErrBadArgument, "db-redis: empty command")
+		return nil, types.E(types.ErrBadArgument, "empty command")
 	}
 	e, err := i.connFor(req.InstanceID)
 	if err != nil {
 		return nil, err
 	}
-	if !e.writeAllowed {
-		return nil, types.E(types.ErrReadOnlyViolation,
-			"db-redis: connection is read-only (WriteAllowed=false, ADR-005)")
-	}
-	stmts := req.Statements
-	if len(stmts) == 0 {
-		for _, ln := range strings.Split(req.SQL, "\n") {
-			if ln = strings.TrimSpace(ln); ln != "" {
-				stmts = append(stmts, ln)
-			}
-		}
-	}
 	affected := 0
-	for _, cmd := range stmts {
+	for _, ln := range strings.Split(req.SQL, "\n") {
+		cmd := strings.TrimSpace(ln)
+		if cmd == "" {
+			continue
+		}
 		if _, derr := e.do(ctx, cmd); derr != nil {
 			return nil, derr
 		}
@@ -367,14 +345,13 @@ func main() {
 				"db.write",
 				"db.schema",
 			},
-			// ADR-016：draft-07 入参 schema。syntax 参数（params 取参已由宿主守卫按
-			// sql_param=sql 处理；schema 内列明 Redis 命令线协议输入契约）。
+			// ADR-016：draft-07 入参 schema（Redis 命令文本，按行分隔，与 redis-cli 批模式一致）。
 			ConfigSchemas: map[string]json.RawMessage{
 				"db.query": json.RawMessage(`{
 					"type": "object",
 					"required": ["sql"],
 					"properties": {
-						"sql": { "type": "string", "description": "Redis 只读命令（白名单，如 GET/TTL/KEYS）" },
+						"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" },
 						"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
 					},
 					"additionalProperties": false
@@ -383,7 +360,7 @@ func main() {
 					"type": "object",
 					"required": ["sql"],
 					"properties": {
-						"sql": { "type": "string", "description": "Redis 写命令（需策略放行，如 SET/DEL）" }
+						"sql": { "type": "string", "description": "Redis 命令（返回 affected = 成功命令条数，如 SET/DEL；权限由 ACL 决定）" }
 					},
 					"additionalProperties": false
 				}`),
@@ -393,7 +370,6 @@ func main() {
 					"additionalProperties": false
 				}`),
 			},
-			Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // fail-closed + ADR-013
 		}
 		b, _ := json.Marshal(m)
 		fmt.Println(string(b))

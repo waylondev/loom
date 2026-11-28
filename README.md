@@ -19,9 +19,13 @@ Agent 要读数据库、取消息、拉文件，而每个协议都有自己的�
 常见做法是在 agent 里塞一堆驱动和 `if dialect`；loom 的做法是把协议适配切成**独立进程插件**，
 宿主只保留三件事：
 
-> **发现插件 → 守卫判定 → 输出信封**
+> **发现插件 → 转发请求 → 输出信封**
 
 于是：新增一个数据库 = 新增一个插件，**宿主代码零改动**；插件崩溃不拖垮宿主；agent 永远只见一种输出形状。
+
+**loom 不替你做决定。** 它不做"这条 SQL 是不是好主意"的判断，也不维护"允许的语句白名单"——
+那是数据库账号（GRANT / RLS / 只读副本）、消息 ACL、SFTP chroot 的职责，而它们做得比任何自研分类器都完整。
+loom 只保证：**你说什么，就完整送到目标系统；返回什么，就原样交给你。**
 
 ---
 
@@ -32,18 +36,23 @@ Agent 要读数据库、取消息、拉文件，而每个协议都有自己的�
 
 | 原则 | 落到 loom 上的一句话 |
 |---|---|
-| **KISS** | 宿主只做发现 / 守卫 / 信封，其余一律下沉插件 |
-| **DRY** | 一份事实一个来源：SQL 只在宿主切分一次，插件不得重切 |
+| **KISS** | 宿主只做发现 / 转发 / 信封，其余一律下沉插件 |
+| **DRY** | 一份事实一个来源：SQL 只由驱动解释一次，宿主不切分、不改写 |
 | **SOLID** | 接口只在边界：宿主面向"能力名 + manifest"，永不面向具体插件类型 |
 | **高内聚** | 一个包一句话说清职责；没有 `util` / `common` 包 |
 | **低耦合** | 只有两条依赖：宿主 → SDK、插件 → SDK |
 | **高扩展** | 加驱动 = 加独立 module + 一份自述 manifest |
 | **组合优于自研** | **不自研任何客户端**；协议一律用官方 / 事实标准库 |
 
-两条最容易被误解、也最常被追问的：
+**零号原则：不制造能力天花板。** 任何"替用户把关"的规则，先回答：目标系统是否已有同等或更强的机制？
+有 → 删除这条规则。这一条优先级高于以上全部，理由是实测的：自研 SQL 分类器既拦不住
+`SELECT my_writing_func()`，又会把合法的 `CREATE TRIGGER … BEGIN … END` 判成非法——
+**有孔洞的闸门 + 拦死合法用法 = 负资产**。
 
-- **安全默认 ≠ 能力上限。** 默认全只读是**策略**，不是天花板。写能力（含安全子集 DDL）被策略显式授权后完全可用，agent 可以把它当**完整数据库客户端**用。
-- **不自研客户端。** 手写 RESP / 数据库握手 / YAML 解析一律拒绝。唯一例外是宿主插件传输层 —— 因为「只 import go-plugin 客户端的空程序」实测就有 **10.66 MB**，单这一条依赖已越过 10 MB 体积门禁本身；该层只做协议机械动作，复用 `yamux` + `net/rpc`，并且一旦上游出现无 gRPC 依赖的轻量客户端就整体删除。
+三条方法论：**Agent-First**（输出给机器吃）、**Library-First**（不自研客户端）、
+**Spec-Driven**（规格 → 契约测试 → 实现，文档与代码冲突先改文档）。
+借鉴而不重造：完整客户端语义学 psql / sqlite3，结构化输出与子命令树学 kubectl / gh，
+进程插件握手学 go-plugin（细节见 AGENTS.md §2.4）。
 
 ---
 
@@ -53,13 +62,12 @@ Agent 要读数据库、取消息、拉文件，而每个协议都有自己的�
 ┌─────────┐   stdout（单行 JSON 信封）   ┌──────────────┐   net/rpc / yamux   ┌────────────────────┐
 │  Agent  │ ──────────────────────────▶ │   loom 宿主   │ ──────────────────▶ │ loom-plugin-<k>-<d> │
 │(LLM/脚本)│ ◀────────────────────────── │   零协议库    │                     │  子进程 + manifest  │
-└─────────┘                             └──────┬───────┘                     └────────────────────┘
-                                               │ 守卫：方言分类 + 写策略（fail-closed）
+└─────────┘                             └──────────────┘                     └────────────────────┘
 ```
 
 - **进程隔离**：每 instance 一进程，崩溃不传染；请求带实例标识与截止时间，可软取消。
 - **宿主零协议库**：`cmd/loom` + `internal/*` 不 import go-plugin / gRPC / protobuf；协议库只出现在 `sdk/plugin`。
-- **能力自述**：方言与入参 schema 由 manifest 声明，缺失即拒绝加载（fail-closed）。
+- **能力自述**：能力与入参 schema 由 manifest 声明，缺失即拒绝加载（fail-closed）。
 - **诊断干净**：正常路径 stderr 为空，插件内部调试日志已静默。
 
 ---
@@ -70,7 +78,7 @@ Agent 要读数据库、取消息、拉文件，而每个协议都有自己的�
 
 | 命令 | 说明 |
 |---|---|
-| `db` | `query` / `write` / `schema`（连接级只读双保险） |
+| `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表结构） |
 | `mq` | `consume` / `publish` |
 | `file` | `list` / `open` / `write` / `delete` |
 | `plugin` | `list` / `show`（读 manifest） |
@@ -79,14 +87,17 @@ Agent 要读数据库、取消息、拉文件，而每个协议都有自己的�
 | `audit` | 审计检索与校验 |
 | `config` `init` `doctor` `version` `echo` | 配置 / 初始化 / 自检 / 版本 / 链路测试 |
 
+> `db query` 与 `db write` 的区别是**结果形态**（`columns+rows` vs `affected`），不是权限。
+> 两者都能执行驱动支持的任何语句；能写与否由数据库账号决定。
+
 插件能力（全部为真实客户端，生产路径无本地替代后端）：
 
 | 能力 | 插件 | 引擎 | 状态 |
 |---|---|---|---|
-| `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 多语句 / 事务原子性 / 守卫 / 只读连接 |
-| `db.*` | `db-postgres` | `jackc/pgx/v5`（`guard.dialect=postgres`） | ✅ 协议 / 守卫 / 只读单测 + CLI 全链；真实实例 rows 断言待服务环境补测 |
-| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 真连 DSN、命令方言守卫、TTL 归读、引号解析、`CONNECT_FAILED`；CLI E2E 需 `LOOM_TEST_REDIS_DSN` |
-| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费 / 只读双保险单测；真实 broker 断言待服务环境补测 |
+| `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 触发器体复合语句 / 多语句 / 错误保真 |
+| `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 单测 + CLI 全链；真实实例 rows 断言待服务环境补测 |
+| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 真连 DSN、命令往返、`CONNECT_FAILED`；CLI E2E 需 `LOOM_TEST_REDIS_DSN` |
+| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费单测；真实 broker 断言待服务环境补测 |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 
@@ -120,26 +131,45 @@ instances:
 ```
 
 ```powershell
-# 4. 默认只读：查询可用，写被拒（READONLY_VIOLATION，退出码 3）
-.\loom.exe db query  --instance app --sql "SELECT 1 AS n"
-
-# 5. 要写，显式授权（$LOOM_HOME/write-policy.yaml）
-#    version: 1
-#    allow:
-#      - service: db.write
-#        instance: app
-#        operations: [INSERT, UPDATE, DELETE, CREATE, ALTER, DROP]
+# 4. 建表（库文件不存在会自动创建，与 sqlite3 CLI 一致）
 .\loom.exe db write  --instance app --sql "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
+
+# 5. 插入 / 查询
 .\loom.exe db write  --instance app --sql "INSERT INTO t (v) VALUES ('a'), ('b')"
 .\loom.exe db query  --instance app --sql "SELECT * FROM t"
+.\loom.exe db schema --instance app
+
+# 6. 驱动支持什么就能做什么：多语句、触发器、显式事务
+.\loom.exe db write --instance app --sql "CREATE TRIGGER trg AFTER INSERT ON t BEGIN UPDATE t SET v='touched' WHERE id=NEW.id; END"
+.\loom.exe db write --instance app --sql "BEGIN; INSERT INTO t (v) VALUES ('c'); COMMIT"
 ```
 
-> **首次使用注意**：只读连接对不存在的 SQLite 文件会 `CONNECT_FAILED`（fail-closed，不静默建库）。
-> 先跑一次被策略授权的 `CREATE TABLE`，库文件就会被创建，之后查询正常。
->
-> **策略边界**：无策略文件 = 全只读。DDL 只放行 `TABLE` / `INDEX` / `VIEW` / `SEQUENCE`；
-> `FUNCTION` / `PROCEDURE` / `TRIGGER` / `EXTENSION` / `DATABASE` / `SCHEMA` / `USER` / `ROLE` 永久拒绝，
-> 与策略无关。策略文件在非 Windows 平台要求 `0600`（Windows 无 POSIX 权限语义，best-effort 跳过）。
+> **没有策略文件，也没有只读开关。** 想只读，就给 loom 一个只读账号（SQLite 用文件权限 /
+> `PRAGMA query_only`，PG 用只读角色或 `default_transaction_read_only`，Redis 用 ACL）——
+> 这是唯一权威、也最完整的授权点。
+
+---
+
+## 错误语义
+
+`error.code` 表达类别，`error.message` 是**目标系统的原始报错**（不包装、不改写）：
+
+| code | 含义 | exit |
+|---|---|---|
+| `BAD_ARGUMENT` | 参数形状不对（空 `--sql`、越界上限） | 2 |
+| `UNKNOWN_INSTANCE` | 实例未配置 | 2 |
+| `PATH_VIOLATION` | 路径逃出 instance root | 3 |
+| `PLUGIN_UNAVAILABLE` / `SERVICE_NOT_AVAILABLE` | 插件缺失 / 能力未声明 | 4 |
+| `CREDENTIAL_NOT_FOUND` | 凭据引用解析失败（fail-closed，不降级） | 4 |
+| `CONNECT_FAILED` | 连不上目标系统 | 5 |
+| `TIMEOUT` | 超过命令超时 | 6 |
+| `GENERIC` | 目标系统自身的错误（语法、约束、权限…），看 message 原文 | 1 |
+
+```json
+{"ok":false,"command":"db.write","instance":"app","plugin":"db-file","result":null,
+ "warnings":[],"error":{"code":"GENERIC","message":"SQL logic error: no such table: nope (1)"},
+ "metrics":{"duration_ms":5},"exit_code":1}
+```
 
 ---
 
@@ -147,7 +177,7 @@ instances:
 
 ```
 ├─ cmd/loom        宿主入口（唯一可执行门面）
-├─ internal/       宿主：registry / guard / policy / runtime / envelope / audit / credentials
+├─ internal/       宿主：registry / runtime / envelope / audit / credentials / config / pathroot
 ├─ sdk/            client（宿主调用面）+ plugin（插件服务端）+ types（唯一共享类型面）
 ├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-redis / mq-kafka / file-sftp / echo）
 ├─ docs/           设计文档与决策记录（ADR）
@@ -171,9 +201,9 @@ cd plugins/db-file; go test ./...; cd ..\..
 
 # 体积门禁（I9：<10MB）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.05 MB
+(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,277,632 B）
 
-# 完整客户端验收（31 项断言：连接 / DDL / DML / 查询 / 原子性 / 安全 / 协议）
+# 完整客户端验收
 bash scripts/acceptance-db.sh sqlite
 REDIS_DSN=redis://127.0.0.1:6379/0 bash scripts/acceptance-db.sh redis
 ```
@@ -187,26 +217,26 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
-| **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file + db-redis + config_schemas | ✅ |
+| **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
 | **M3** | 第一方驱动：db-postgres / db-redis / mq-kafka / file-sftp | ✅（PG / Kafka 真实服务端断言待环境；MySQL / Oracle 未做） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall/doctor` | ⏳ 未开始 |
-| **M5** | 策略 / 凭据 / 审计闭环 | 🚧 写策略与凭据已实现；审计落盘未接线 |
+| **M5** | 凭据 / 审计闭环 | 🚧 凭据已实现；审计落盘未接线 |
 
-> 验收报告：[docs/10-acceptance.md](docs/10-acceptance.md)（真实回归，无 mock：宿主 6.05 MB、六个插件 module 全绿）。
+> 验收报告：[docs/10-acceptance.md](docs/10-acceptance.md)。
 
 ---
 
 ## 兼容目标
 
 单一插件系统接入 **oracle / postgresql / redis / mysql / oceanbase / kafka / mqtt / sftp** 等协议。
-路径一致：每个目标 = 一个 `loom-plugin-<kind>-<driver>` 独立 module + manifest 自述 `guard.dialect`
-与入参 schema，**宿主零改动**。
+路径一致：每个目标 = 一个 `loom-plugin-<kind>-<driver>` 独立 module + manifest 自述能力与入参 schema，
+**宿主零改动**。
 
 ---
 
 ## 文档与契约
 
-- **工程契约（必读，自足）**：[AGENTS.md](AGENTS.md) —— 设计理念、不变量、依赖规则、代码品味、门禁。
+- **工程契约（必读，自足）**：[AGENTS.md](AGENTS.md) —— 设计理念、三条方法论、不变量、依赖规则、代码品味、门禁。
 - **设计与决策记录**：[docs/README.md](docs/README.md)
 
 ## 许可证

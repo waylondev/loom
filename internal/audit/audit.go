@@ -1,10 +1,10 @@
-// Package audit 记录守卫与写操作审计（05 §4 权威）。
+// Package audit 记录边界拒绝、写调用与凭据装载审计（05 §4 权威）。
 //
 // 设计（05 §4）：
 //   - 审计文件 ~/.loom/audit.jsonl（0600，宿主可写）；
 //   - 每条记录含 prev_hash（SHA-256 链）：篡改可被 loom audit verify 检出；
 //   - 拒绝符号链接目标（防审计重定向）；
-//   - 审计写失败 → **fail-closed**：拒绝后续写放行（05 §4）。
+//   - 审计写失败 → Healthy()=false（可观测信号；不用于拦截调用——loom 不做授权）。
 package audit
 
 import (
@@ -24,8 +24,8 @@ import (
 type EventType string
 
 const (
-	EventGuardDeny      EventType = "guard_deny"      // 守卫拦截
-	EventWriteAllow     EventType = "write_allow"     // 写放行
+	EventBoundaryDeny   EventType = "boundary_deny"   // 声明式边界拒绝（如 PATH_VIOLATION）
+	EventWriteInvoke    EventType = "write_invoke"    // 写调用（结果由目标系统决定）
 	EventWriteResult    EventType = "write_result"    // 写结果
 	EventCredentialLoad EventType = "credential_load" // 凭据装载
 )
@@ -145,11 +145,11 @@ func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
 	defer s.mu.Unlock()
 	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: detail}
 	if err := s.lockedAppend(r); err != nil {
-		s.ok = false // fail-closed：审计失败后禁止写放行
+		s.ok = false // 审计通道降级：Healthy() 反映，供 doctor/审计自检
 	}
 }
 
-// Healthy 报告审计通道是否健康（写放行前宿主必须检查）。
+// Healthy 报告审计通道是否健康（供 doctor/自检观察；不参与调用授权）。
 func (s *Store) Healthy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
