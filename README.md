@@ -46,10 +46,12 @@ Agent 要读数据库、取消息、拉文件，但每个协议都有一堆方�
 |---|---|---|---|
 | `db.query` / `db.write` / `db.schema` | `db-file` | modernc sqlite（纯 Go CGO=0） | ✅ 端到端实测（含守卫/写策略/只读连接） |
 | `db.query` / `db.write` / `db.schema` | `db-redis` | miniredis 内存 Redis + RESP 协议（插件内自研最小客户端） | ✅ 端到端实测（Redis 命令方言守卫、TTL/PTTL 归读、写命令进策略词表 ADR-015） |
+| `db.query` / `db.write` / `db.schema` | `db-postgres` | pgx v5（`guard.dialect=postgres`） | ✅ 协议/守卫/只读连接单测 + CLI 全链实测；真实 PG 实例的 rows 断言待有服务环境补测 |
+| `mq.consume` / `mq.publish` | `mq-kafka` | segmentio/kafka-go（`brokers`/`topic_prefix`） | ✅ 配置/一次性有界消费/只读双保险单测；真实 broker 的消息断言待有服务环境补测 |
+| `file.list` / `file.open` / `file.write` / `file.delete` | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 进程内**真实 SSH+SFTP 服务端**端到端（读写列删、截断、root 越界、host key pinning） |
 | `echo.echo` | `echo` | — | ✅ 链路/golden/混沌测试 |
-| `mq.*` `file.*` | — | — | ⚠️ 命令面已有，无实现插件（调用 → SERVICE_NOT_AVAILABLE） |
 
-> `mq.*` / `file.*` 是 M3 里程碑的第一方插件目标（见路线图）。
+> 三类能力（db / mq / file）均有实现插件，`SERVICE_NOT_AVAILABLE` 不再出现在正常配置下。
 
 ## 快速开始（Hello, DB）
 
@@ -114,12 +116,12 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema、生命周期 status、Taskfile/CI 全齐） | ✅ 完成 |
 | **M2** | 只读守卫 + SQL/Redis 方言分类器 + db-file 文件型插件（SQLite 本地验证）+ db-redis 真实协议接入 + config_schemas | ✅ 完成 |
-| **M3** | 第一方驱动插件：db-postgres / db-redis / mq-kafka / file-sftp（+ mysql/oracle 视需要） | 🚧 进行中（db-redis ✅，其余待做） |
+| **M3** | 第一方驱动插件：db-postgres / db-redis / mq-kafka / file-sftp（+ mysql/oracle 视需要） | ✅ 完成（四插件全部落地；PG/Kafka 的真实服务端 rows/messages 断言待有服务环境补测，Oracle 专项未做） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall/status/doctor` | ⏳ 未开始 |
 | **M5** | 策略与自省 + 凭据 + 审计闭环 | 🚧 部分（写策略/凭据已实现；审计落盘未接线） |
 
-> **M1+M2 基础验证报告**：[docs/10-acceptance.md](docs/10-acceptance.md)（真实回归，无 mock——宿主 5.96MB、三插件 validate 输出 config_schemas、schema draft-07/status 生命周期/读写/守卫全链实测）。
-> **架构现状一句话**："一切皆插件"的机制底座已成立（新驱动=新增插件+自述方言/入参 schema，宿主零改动）；补齐 M3 驱动插件与 M4 构建工具链即开箱即用。
+> **M1+M2+M3 验证报告**：[docs/10-acceptance.md](docs/10-acceptance.md)（真实回归，无 mock——宿主 5.95MB、六个插件 module 全绿、schema draft-07/status 生命周期/读写/守卫/路径越界/环境最小化全链实测）。
+> **架构现状一句话**："一切皆插件"的机制底座已成立（新驱动=新增插件+自述方言/入参 schema，宿主零改动）；补齐 M4 构建工具链即开箱即用。
 
 ## 兼容目标（用户需求）
 

@@ -86,8 +86,10 @@
 ### 3.3 `loom echo`（M1 链路）
 
 ```json
-{"ok":true,"command":"echo.echo","plugin":"echo-echo","result":{"message":"echo: hello from live regression"},"metrics":{"duration_ms":369},"exit_code":0}
+{"ok":true,"command":"echo.echo","instance":"main","plugin":"echo-echo","result":{"message":"echo: hello from live regression"},"metrics":{"duration_ms":369},"exit_code":0}
 ```
+
+> 第二轮起 echo 走**标准插件流程**（ADR-020 ⑤），与 db/mq/file 同构 → 需要配置实例（`--instance main`，ADR-008）。
 
 ### 3.4 db-file（真实 SQLite 落盘）
 
@@ -136,8 +138,88 @@
 $live = Join-Path $env:TEMP 'loom-live'
 & .\loom.exe --home $live schema db.query      # draft-07
 & .\loom.exe --home $live status               # 生命周期
-& .\loom.exe --home $live echo "hi"            # echo
+& .\loom.exe --home $live echo "hi" --instance main   # echo（需配置实例）
 & .\loom.exe --home $live db query --instance app --sql "SELECT * FROM users"
 & .\loom.exe --home $live db write --instance app --sql "INSERT INTO users (name) VALUES ('x')"
 & .\loom.exe --home $live db write --instance app --sql "DELETE FROM users"   # 3
+```
+---
+
+# 第二轮：M1/M2 基础加固 + M3 三插件（2026-11-28）
+
+> 触发：M1/M2 复核（"基础打牢"）。本轮以**先补断言、再看失败**的方式推进——新增的
+> `internal/cli/hardening_test.go` 直接抓出 5 个真实缺陷（见 §7.3）。
+
+## 7.1 环境与门禁
+
+| 项 | 实测 |
+|---|---|
+| 宿主二进制（`-ldflags="-s -w"`, CGO=0） | **5.96 MB**（6,241,792 B）< 10MB（N3 ✅） |
+| 宿主依赖 | cobra / yaml.v3 / yamux / loom-sdk；`go.mod` 无 go-plugin / gRPC / protobuf（ADR-011 ✅） |
+| `gofmt -l .` | 空（CI gofmt 门禁通过） |
+| `go vet ./...` | 通过（宿主 + 6 插件 module；`sdk/plugin` 的 `WithDeadline` cancel 泄漏已修） |
+| `go test ./...`（宿主） | 全绿（`internal/cli` ~180s，含真实插件子进程链路） |
+| 各 module `go test`（GOWORK=off） | sdk / echo / db-file / db-redis / db-postgres / mq-kafka / file-sftp 全绿 |
+| 插件独立性（04 §8） | 6 个 `go.mod` 均不 require 宿主、不互 require；源码不 import `internal|cmd` ✅ |
+
+## 7.2 新增/变更插件（M3）
+
+三个新 module 全部 `validate` 自述通过：
+
+```
+db-postgres  kind=db   caps=[db.query,db.write,db.schema]  guard={sql_param:sql, dialect:postgres}
+mq-kafka     kind=mq   caps=[mq.consume,mq.publish]        guard={sql_param:""}
+file-sftp    kind=file caps=[file.list,file.open,file.write,file.delete]
+```
+
+| 插件 | 关键实现点 | 验证方式 |
+|---|---|---|
+| `db-postgres` | pgx v5；`WriteAllowed=false` → 连接注入 `default_transaction_read_only=on`；`Params` 透传 application_name/connect_timeout/options | 单测（连接配置开/关两态）+ CLI 全链（守卫/策略/错误码保真） |
+| `mq-kafka` | kafka-go；`Consume` 一次性有界（≤1000 + `--wait` 语义时限，ADR-009）；`Publish` 在插件侧再拒一次（`WriteAllowed=false`） | 单测（brokers 解析/topic_prefix/不可达 broker/只读拒写/未知 instance） |
+| `file-sftp` | pkg/sftp + x/crypto/ssh；host key pinning；root 相对路径转换 | **进程内真实 SSH+SFTP 服务端**端到端：write→list→open→delete、MaxBytes 截断、root 越界、错误 host key 拒连、缺凭据 fail-closed |
+
+**PG / Kafka 的真实服务端断言缺口**（诚实记录）：本机无 PG / Kafka / docker，`loom db query` 的 `rows`、`loom mq consume` 的 `messages` 未在真实服务上断言；当前验证到"连接阶段"（`CONNECT_FAILED`，错误码与消息均来自插件真实拨号）。Oracle 专项（05 §1.4）未做。
+
+## 7.3 本轮抓出并修复的缺陷（全部有回归测试）
+
+| # | 缺陷 | 症状 | 修复 | 回归测试 |
+|---|---|---|---|---|
+| 1 | **exit_code 恒等被破** | 失败命令 stdout 信封 `exit_code:2`，但 shell `$?` = 0 → agent 按退出码分支全部失效（N1） | `envelope.Emit` 记录退出码，`cli.Run` 返回 `LastExit()`；未发信封的 cobra 错误兜底发 `BAD_ARGUMENT` 信封 | `TestExitCodeIdentity` |
+| 2 | **插件错误码跨 RPC 退化为 GENERIC** | 插件 `CONNECT_FAILED`/`PATH_VIOLATION` → 宿主只看得到 `GENERIC`(1)，03 §3.1 的 code→exit 映射整体失效 | ADR-017：`<CODE>: <message>` 文本即编码 + `types.DecodeWireError` 白名单还原 | `TestPluginErrorCodeSurvivesRPC`、`sdk/types` 单测 |
+| 3 | **`UNKNOWN_INSTANCE` 退出码错** | 映射表缺该码 → 落 default = 1，文档要求 2 | `CodeForExit` 归入 `ExitBadArgs` | `TestUnknownInstance` |
+| 4 | **安全信号被环境噪声掩盖** | `--path ../../etc/passwd` 在插件未安装时报 `PLUGIN_UNAVAILABLE`(4)，越界结论丢失 | ADR-020 校验分层：L2 本地守卫先于 L3 插件绑定 | `TestFilePathViolationHostSide`、`TestFileMissingRootIsBadArgument` |
+| 5 | **mq/file 的 Connect 完全不可用** | `sdk/plugin.Connect` 只查 db 实现集 → file/mq 调用返回 `UNKNOWN_INSTANCE: no db impl for instance …`，`file.*`/`mq.*` 在 CLI 层整体不通 | `Connect` 按 `meta.Kind` 分派 db/mq/file 实现集 | `TestFileMQConnectDispatch` |
+
+另外修复/补齐（无独立缺陷编号）：
+- **echo 旁路**：`echo.go` 曾自带 locate→spawn→RPC→信封整条链路、不读 manifest（与 08 §2.1 和 M2「框架收敛」验收项矛盾）→ 改为走 `session`（唯一差异 `needConnect=false`）。
+- **失败信封缺定位**：能力命令失败时 `instance`/`plugin` 为空 → 新增 `envelope.FailOn`，agent 能定位到具体 instance/plugin。
+- **T9 环境最小化**：`runtime.MinimalEnv` 白名单；`Spawn` 与 `registry.ReadManifest` 的 `validate` 子进程均不继承宿主环境。
+- **SDK RPC 路由缺口**：client 有 `Consume/Publish/List/Open/Delete/FileWrite`，server 无对应方法 → 补齐 + `Plugin.Cancel` 软取消 + per-instance cancel 表。
+- **配置面与 02 §4 不符**：文档写 `instances: {id: {...}}`（映射）+ `plugin: db-postgres`（裸写）+ `dsn: "env:VAR"`（内联引用），实现只认数组 + `kind:driver` + 独立 `credentials:` 段 → 三种写法现在全部支持（数组形态向后兼容），凭据明文仍只进 RPC 报文。
+- **策略 schema 与 05 §2 不符**：文档是顶层 `allow:` 列表，实现只认 `instances:` → 两种形态归一化（ADR-019），R4 通配校验前置到解析期。
+- **`instances` 引用解析重复实现**：`cli.parseRef` 与 `config.ParsePluginRef` 各写一套 → 收敛为一处（ADR-007 DRY）。
+
+## 7.4 真实链路冒烟（无需外部服务的部分，全部实跑）
+
+| 命令 | 结果 | 退出码 |
+|---|---|---|
+| `db query --instance pg --sql "SELECT 1"`（无 dsn） | `{"ok":false,...,"error":{"code":"BAD_ARGUMENT","message":"BAD_ARGUMENT: db-postgres: dsn 必须提供…"},"instance":"pg","plugin":"db-postgres"}` | 2 |
+| `db query --instance pg --sql "DELETE FROM users"` | `READONLY_VIOLATION`（守卫拒绝，**未发起连接**） | 3 |
+| `db write --instance pg --sql "INSERT …"`（无策略） | `READONLY_VIOLATION`（策略维度拒绝） | 3 |
+| `file list --instance up --path "../../etc/passwd"` | `PATH_VIOLATION: guard: path 越界（root=/srv/uploads target=/etc/passwd，05 §1.7）`，`duration_ms:1`（**未 spawn 插件**） | 3 |
+| `file list --instance up --path "."`（无 SFTP 服务） | `CONNECT_FAILED: file-sftp: ssh dial 127.0.0.1:2222 失败…` | 5 |
+| `mq consume --instance bus --topic t`（无 broker） | `CONNECT_FAILED: mq-kafka: dial 127.0.0.1:19092 失败…` | 5 |
+
+> 三条 `CONNECT_FAILED` 是**预期结论**（本机无 PG/Kafka/SFTP 服务），其价值在于证明：L1–L4 全部通过 → 插件被真实拉起 → `ConnConfig.Params` 被插件正确读取 → 错误码经 RPC 保真 → 退出码映射正确。
+
+## 7.5 复现
+
+```bash
+# 全量门禁（宿主 + 全部插件 module）
+go build ./... && go vet ./... && go test ./...
+for m in sdk plugins/*; do (cd $m && GOWORK=off go test ./...); done
+gofmt -l .            # 必须为空
+
+# 存量 13 个 hardening 回归
+go test ./internal/cli -run 'TestExitCodeIdentity|TestEnvelopeFieldSetConstant|TestPluginErrorCodeSurvivesRPC|TestCorruptPolicyRejected|TestPolicySpecFormatE2E|TestFilePathViolationHostSide|TestFileMissingRootIsBadArgument|TestUnknownInstance|TestPluginEnvNoPolicyLeak|TestConfigDocShapeE2E|TestFailureEnvelopeCarriesInstance|TestInlineCredentialRefE2E|TestFileMQConnectDispatch'
 ```

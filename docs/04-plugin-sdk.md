@@ -94,6 +94,17 @@ type DBWrite interface {
 
 - `Connect` 以 `instanceID` 区分连接；每一 instance 一份 `ConnConfig`（含各自 `WriteAllowed`）；同一进程内多个 instance 互不串连（ADR-010）。
 - `types.ConnConfig` 含 `WriteAllowed bool`（宿主计算的策略结果，见 ADR-005）。**这是插件感知"当前是否放行写"的唯一通道**，且是宿主给予的结论（判定过程与输入对插件不可见——N5 语义）。
+- **`types.ConnConfig` 的字段与来源（ADR-018）**：
+
+  | 字段 | 内容 | 来源 |
+  |---|---|---|
+  | `DSN` | 连接串（db/mq 必需；file 缺省为 `root`） | `instance.config.dsn`，或 `credentials.dsn` 解析值（后者优先） |
+  | `Params` | 开放键值表：`instance.config` 全部键的**平面化**字符串（标量原样、`[]` 以 `,` 连接、嵌套用 JSON）+ `credentials` 解析值同名并入 + file 类的 `root` | 宿主组装，插件按键名取用（`brokers`/`host`/`port`/`user`/`root`/`sslmode`…） |
+  | `WriteAllowed` | 宿主策略结论 | guard + policy（ADR-005） |
+  | `Timeout` | 命令级超时上限 | CLI `--timeout`（ADR-010） |
+
+- **`Params` 是宿主→插件的唯一配置通道**：宿主不认识 `brokers`/`sslmode` 这类键名（保持"零驱动感知"），插件缺键时应 **fail-closed** 报 `CONNECT_FAILED`/`BAD_ARGUMENT`，**不得**改从环境变量取值（违反 T9 最小环境，插件也拿不到）。
+- **凭据值的可见面**：`instance.config` 中形如 `env:VAR` / `file:path` / `keyring:name` 的值（05 §3.2 内联引用的写法）由**宿主**在组装 `ConnConfig` 时解析为明文；明文只进入本次 RPC 报文，**绝不**进插件 `cmd.Env`（T9）。
 - **守卫交互**：宿主读取 manifest `guard.sqlParam` 取值，经 AST 分类器判定后，将 `WriteAllowed=false/true` 写入该 instance 的 `ConnConfig`。插件不得自行从 SQL 判断是否可写。
 
 ### 4.2 MQ 插件
@@ -132,6 +143,12 @@ type FileWrite interface {
 
 - **`root` 归属**：`root`（允许访问的根目录）是 **instance config 字段**（`~/.loom/config.yaml` 的 instance 级配置，与 dsn/brokers 同级），不是连接参数也不是能力入参。定义见 05 §1.7。
 - **路径安全**：宿主 guard 层对 List/Open/Write/Delete 的目标做根内归一化校验（05 §1.7）；远程符号链接不受本地校验约束，依赖服务端 chroot/jail（05 §1.7）。
+
+### 4.4 `Connect` 的统一语义（三种 kind 共用同一 RPC）
+
+- 三种 kind 的连接语义不同（db 建连接 / mq 建 client / file 建 SSH+SFTP 会话），但对宿主是**同一个** `Plugin.Connect` RPC：请求带 `InstanceID` + `ConnConfig`，实现由 SDK **按插件自身 `meta.Kind` 分派**到 `db` / `mq` / `file` 实现集（插件作者无需感知，也不会拿到别的 kind 的实现集）。
+- **`Connect` 是连接型能力的前置，不是协议固定步骤**：db/mq/file 命令必须 `Connect`；`echo`（测试 kind）没有连接语义，宿主侧跳过这一步（08 §2.1 L5）。宿主不会为 echo 调用 Connect，插件也不需要为它实现空 `Connect`。
+- `Connect` 必须**幂等可重入**（重复调用先释放旧句柄）：宿主按 instance 复用进程，超时硬取消后会重建。
 
 ## 5. SDK 职责（插件作者不用写的部分）
 
@@ -190,7 +207,8 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 
 ## 9. 错误码与日志（对插件作者的要求）
 
-- 插件返回 `error`；不自行设计错误码体系（SDK 转译）。
+- 插件返回 `error`；不自行设计错误码体系（SDK 转译）。需要给出**具体**错误码时用 `types.E(code, msg)`，码值取 03 §3.2 稳定清单，其余情况交给 SDK 转译。
+- **错误码跨进程保真（ADR-017）**：net/rpc（gob）只传 error 的**文本**，故 SDK 约定错误文本为 `<CODE>: <message>`；宿主 `sdk/client` 用 `types.DecodeWireError` 还原为 `*PluginError`（未知前缀降级 `GENERIC`）。插件侧**无需做任何事**——照旧 `return types.E(...)` 即保住 code→exit 映射。
 - 禁止写 stdout；日志用 SDK logger（自动前缀到 stderr）。
 - 错误消息中禁止包含 DSN/密码（SDK 代脱敏，另见 05 §4.5）。
 - 插件不得读写 `~/.loom/` 配置或写策略文件。

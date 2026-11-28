@@ -225,6 +225,56 @@ instances:
 - **理由**：与 ADR-013（`guard.dialect` 文法自述）对称——**入参契约由插件自述**，宿主只做合成与透传；新能力 = 插件声明 config_schemas，宿主零改动。"扩展只改插件"在自省面闭环（schema 是 Agent 消费的第一入口，03 §4.1）。
 - **代价**：插件 manifest 体积略增（每能力一个 schema）；宿主 `output` 仍是按已知能力合成的枚举（`db.query`/`db.write`/...，未知能力省略）——output 的结构化自述（SDK 类型反射）留 ADR-014 注册表驱动装配一并解决。
 
+### ADR-017 插件错误码的线协议编码（net/rpc 只传 error 文本）
+
+- **问题**：`sdk/plugin` 服务端返回 `*types.PluginError{Code, Message}`，但 go-plugin 的 net/rpc 走 gob，`error` 接口只传递 `Error()` 的**字符串**；客户端拿到的是 `errors.New(text)`，类型已蒸发。结果：插件侧 `CONNECT_FAILED` / `PATH_VIOLATION` / `SERVICE_NOT_AVAILABLE` / `READONLY_VIOLATION` 等结论跨进程后**一律退化为 `GENERIC`**，03 §3.1 的 code→exit 映射（5/4/3/3）全部失效——agent 只能看到"通用失败"。
+- **决策**：
+  1. **错误文本即编码**：`PluginError.Error()` 固定为 `<CODE>: <message>`（`": "` 分隔）。这是 SDK 侧一直在用的形态，把它提升为**协议约定**。
+  2. **宿主侧还原**：`types.DecodeWireError(err)` 在 `sdk/client` 的每次调用上执行——前缀命中 `IsKnownCode` 白名单则还原为 `*PluginError`，否则降级 `GENERIC`（不把任意文本误判成码）。
+  3. **gob 消息体不变**：不新增 RPC 方法、不改请求/响应结构，第三方插件**无需改动**，照旧 `return types.E(code, msg)` 即自动获得保真。
+- **理由**：错误码是 agent 分支决策的唯一依据（03 §3.1），必须跨进程保真；用既有文本形态承载编码，改动面最小、向后兼容，且不违反宿主零协议库约束。
+- **代价**：`message` 里若天然含有形如 `XXX: ` 的前缀且 XXX 恰是已知码，会被误识别——靠 `IsKnownCode` 白名单收敛风险；`DecodeWireError` 成为 client 的必经路径（单测覆盖）。
+
+### ADR-018 `ConnConfig.Params`：instance.config 平面化进连接描述符
+
+- **问题**：04 §4.1 的 `ConnConfig` 只有 `DSN`，而真实驱动需要多参数（Kafka `brokers`、SFTP `host`/`port`/`user`/`root`、PG `sslmode`）。M3 插件要么读不到配置，要么各自发明"从 env 读"的旁路——后者直接违反 T9（插件环境最小化，`cmd.Env` 只有白名单），前者让"新增驱动只改插件"不成立。
+- **决策**：
+  1. **宿主平面化**：`session.connConfig` 把 `instance.config` 的全部键转成字符串写进 `ConnConfig.Params`——标量原样、`[]any`/`[]string` 以 `,` 连接、其余结构 `json.Marshal`。
+  2. **凭据同层**：`credentials.ResolveAll` 的解析结果按同名键并入 `Params`（`dsn` 优先取凭据解析值），凭据**值**只出现在这次 RPC 报文里，仍绝不进插件 `cmd.Env`（T9 不变）。
+  3. **file 类补 `root`**：`root` 与 `dsn` 一样作为文件类连接的默认寻址（04 §4.3）。
+  4. **插件只读不猜**：插件从 `Params` 取自己需要的键，缺键即 fail-closed 报 `CONNECT_FAILED`；宿主对键名零语义（不认识 `brokers` 也不认识 `sslmode`）。
+- **理由**：连接描述符是宿主→插件的**唯一**配置通道；把它做成开放键值集合，才能让宿主保持"零驱动感知"而插件仍能收到完整配置。
+- **代价**：`Params` 是弱类型字符串表（数值/布尔需插件自行解析）；嵌套结构退化为 JSON 字符串（M3 无人使用，若需要再走新 ADR 引入结构化 `Params`）。
+
+### ADR-019 写策略 schema 以 `allow:` 列表为规范格式（旧 `instances:` 兼容）
+
+- **问题**：05 §2 的写策略样例是顶层 `allow:` 列表（每项 `service`/`instance`/`operations`/`topics`/`paths`），与 08 §2 的 `Policy{Allow []AllowEntry}` 一致；但实现只认 `instances: <id>: allow:` 的旧写法。文档样例照抄进 `write-policy.yaml` 会被**静默解析成空策略**（= 全只读），fail-closed 方向安全但语义错位，且 agent/用户按文档写必然"写不进去"。
+- **决策**：
+  1. `policy.Load` **同时**接受两种顶层形态：规范 `allow:` 列表，与旧 `instances:` 映射；旧写法解析后归一化为同一 `[]AllowEntry`。
+  2. **R3 缺维度拒绝不变**：条目缺 `service` 等必需维度仍报错；`operations` 词表仍取 `guard.WriteOps()`（ADR-015）。
+  3. **空 `allow` 合法**（= 全只读），不视为损坏；YAML 破损/非法 op → `POLICY_INVALID`(1)，不静默降级。
+  4. **通配校验前置**：`paths`/`topics` 仅允许尾部 `*`/`**`（R4），中缀通配在**解析期**拒绝，不留到匹配期。
+- **理由**：文档是权威，实现向文档收敛；同时保持旧策略文件可读（不制造迁移事故）。fail-closed 语义与 R1–R6 全部不变。
+- **代价**：`policy.Load` 多一层形态嗅探（单测覆盖两种形态 + 混合非法形态）。
+
+### ADR-020 校验分层与错误优先级单调（本地守卫先于插件绑定）；echo 收敛到唯一执行路径
+
+- **问题**：M1/M2 复核发现两处"基础不牢"：
+  1. **错误优先级倒置**：`newSession` 把"定位实例"和"定位插件二进制"合成一步，导致 `--path ../../etc/passwd`（越界，安全相关）在插件未安装时报 `PLUGIN_UNAVAILABLE(4)`，而 `--path ""`（参数错）也报 `PLUGIN_UNAVAILABLE`。**环境状态掩盖了输入结论**——agent 得到的是"环境坏了"，而真实原因是"你越界了/你参数错了"，安全信号被稀释。
+  2. **echo 旁路**：08 §2.1 要求 db/mq/file/echo 共用唯一执行路径（M2 验收已勾选），但 `echo.go` 自行实现了 locate→spawn→RPC→信封一整条链路，且不读 manifest、不做能力声明二分。它同时是插件作者的样板——"抄 echo 抄出旁路"会直接破坏 ADR-011/012 的收敛命题。
+- **决策**：
+  1. **流程分层**（08 §2.1 细化为 L1–L5，顺序即错误优先级）：
+     - L1 `newSession`：`--instance` → `config.Load` → `findInstance` → `parseRef` → 超时 ctx（只依赖 config）
+     - L2 **本地守卫**：`guardGeneric`（参数形状/限额）、`resolvePath`（file root 边界，05 §1.7）、`requireSQLText`——**只依赖 config，不依赖插件是否安装**
+     - L3 `bind`：`registry.Find` → `ReadManifest` → 能力声明二分
+     - L4 **方言守卫 + 策略**：`guardSQL`（需 manifest `guard.sql_param`/`guard.dialect`）→ policy 维度放行
+     - L5 `run`：Spawn →（连接型能力）Connect → 能力 RPC → stdout 纯净校验 → 信封
+  2. **优先级单调**：`BAD_ARGUMENT`/`PATH_VIOLATION`/`UNKNOWN_INSTANCE` 恒先于 `PLUGIN_UNAVAILABLE`/`SERVICE_NOT_AVAILABLE`；`POLICY_INVALID` 先于任何执行。安全判定不得被环境缺失掩盖。
+  3. **echo 回归唯一路径**：`echo.go` 改为使用 `session`；唯一差异点是 `needConnect=false`（echo 无连接语义，08 §2.1 的 Connect 属能力族前置而非协议固定步骤）。`session.extraEnv` 承载命令面显式声明的白名单环境变量（`LOOM_ECHO_CHAOS`），T9 语义不变。
+  4. **echo 需配置实例**（ADR-008：命令以 instance 寻址）——不再有"无 config 也能 echo"的隐式旁路。
+- **理由**：错误码是 agent 的决策输入，"谁的错"必须稳定可判；插件安装状态属于环境噪声，不能参与输入合法性的判定。echo 作为样板必须与生产插件同构，否则收敛命题在文档上是勾选的、在代码上是假的。
+- **代价**：`echo` 从"免配置自检"变为"需配置实例"（M1 冒烟需先写 config；docs/10 验收用例同步）；`session` 增加 `bind` 阶段与 `needConnect`/`extraEnv` 两个字段；命令面需显式调用 `bind()`（漏调即无 manifest，`guardSQL` 会 panic——由 CLI 回归测试兜住）。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

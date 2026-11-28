@@ -3,6 +3,8 @@
 loom-plugin-*.exe
 *.test
 *.out
+# Taskfile/Makefile 的插件产物目录
+/dist/
 
 # ── Go 编译缓存与覆盖率 ──
 *.test
@@ -28,3 +30,5 @@ yarn-error.log*
 *.db-journal
 *.db-wal
 *.db-shm
+# ── 会话记忆/工作过程数据（不入库） ──
+.workbuddy/
