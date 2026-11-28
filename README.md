@@ -150,6 +150,55 @@ instances:
 
 ---
 
+## 用免费云端实例验证（无需本机装中间件）
+
+本机没有 Docker / 数据库时，可以用各家免费额度把真实链路跑通。下表按**当前插件的实际能力**给出结论，
+不是"厂商有免费版"的清单：
+
+| 目标 | 免费方案（公开可注册） | loom 现在能直连吗 | 说明 |
+|---|---|---|---|
+| SQLite | 无需服务，本地文件 | ✅ **完整验证** | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
+| PostgreSQL | Neon、Supabase、Aiven for PostgreSQL、Prisma Postgres | ✅ **可用** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS |
+| Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
+| Kafka | Aiven Kafka Free、Confluent Cloud、Redpanda | ❌ **暂不可用** | 公网托管 Kafka 一律要求 SASL_SSL；`mq-kafka` 当前只实现了 PLAINTEXT |
+| MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ❌ **未实现** | 插件尚未落地 |
+| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ❌ **未实现** | 插件尚未落地 |
+| SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
+
+PG 与 Redis 的配置形态：
+
+```yaml
+instances:
+  pg:
+    plugin: "db:postgres"
+    config:
+      dsn: "postgres://user:pass@ep-xxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
+  cache:
+    plugin: "db:redis"
+    config:
+      dsn: "rediss://default:pass@xxx.upstash.io:6379"
+```
+
+凭据不要写进配置文件，用引用（解析后只留在宿主，不进插件环境）：
+
+```yaml
+    credentials:
+      dsn: "env:NEON_DSN"          # 或 file:~/.secrets/neon（要求 0600）、keyring:neon
+```
+
+```powershell
+$env:NEON_DSN='postgres://...'
+.\loom.exe db schema --instance pg
+.\loom.exe db query  --instance pg --sql "SELECT version()"
+REDIS_DSN=rediss://... bash scripts/acceptance-db.sh redis
+```
+
+> **Kafka 的真实阻塞点**：`mq-kafka` 的 `Connect` 只建了 PLAINTEXT `Dialer`，没有 SASL/TLS 配置键。
+> 这不是"托管商不支持"，而是插件少了一层（kafka-go 本身支持 SASL）。补齐需要给 manifest 加
+> `sasl_mechanism` / `sasl_user` / `sasl_password` / `tls` 四个键——属功能增量，未纳入当前里程碑。
+
+---
+
 ## 错误语义
 
 `error.code` 表达类别，`error.message` 是**目标系统的原始报错**（不包装、不改写）：
@@ -222,7 +271,7 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall/doctor` | ⏳ 未开始 |
 | **M5** | 凭据 / 审计闭环 | 🚧 凭据已实现；审计落盘未接线 |
 
-> 验收报告：[docs/10-acceptance.md](docs/10-acceptance.md)。
+> 验收报告：[docs/09-acceptance.md](docs/09-acceptance.md)。
 
 ---
 

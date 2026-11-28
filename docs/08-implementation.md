@@ -132,7 +132,7 @@ L5 run          runtime.Spawn：最小环境（T9）+ cookie env + 协议行 + y
 ```
 
 - **没有"L4 方言守卫 + 策略"这一层**（ADR-027）。理由有两层：(a) SQL/Redis 分类器作为安全控制不成立——绕过面无穷，判定集永远追不上执行集；(b) 它制造能力天花板——驱动支持 DDL/过程/维护语句，宿主一刀切拒绝，等于用一层不可靠的解析器换掉一个成熟驱动的全部能力。
-- **一致性由"原样下发"保证**：宿主不切分，插件不再切分，所以不存在"判定集 ≠ 执行集"的缝（ADR-022 的 `Statements` 因此一并删除）。
+- **一致性由"原样下发"保证**：宿主不切分、插件不切分，请求里也不存在语句列表字段——只有 `SQL string` / `Command string`。既然不存在"清单"，就不存在"清单 ≠ 执行集"的缝。真实影响行数由目标系统自己的计数给出（SQLite `total_changes()`、PG 逐条 `CommandComplete`），见 04 §9。
 - **为什么 L2 在 L3 之前**：`--path ../../etc/passwd` 是边界判定、`--path ""` 是参数错，结论都不依赖"插件是否已安装"。放到 L3 之后会让 `PLUGIN_UNAVAILABLE`（环境噪声）掩盖 `PATH_VIOLATION`（边界信号）。
 - **Connect 是能力族前置，不是协议固定步骤**：db/mq/file 需要显式 `Connect`，echo 无连接语义（`needConnect=false`）；这是 echo 与其它 kind 的唯一差异点。
 - 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（`sdk/types`）；各步单一职责（registry=发现、pathroot=边界、runtime=进程、envelope=输出、plugin=协议）；跨模块不复制类型；**上述流程只有一个实现**（`internal/cli/session.go`），命令面只提供 flag→请求映射，不得自带 spawn/RPC/信封（ADR-020 ⑤）。
@@ -161,7 +161,7 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（M1 当时实测 5.93MB，当前 **6.0MB / 6,280,192 B**，ADR-011）
+  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,280,192 B ≈ 6.0MB**，ADR-011）
   - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07（$schema/properties/required/output/instances，ADR-016）
   - [x] `loom status` 显示插件 discovered/ready（生命周期状态机）
   - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
@@ -235,7 +235,8 @@ M1 (go.work + host + sdk + echo)
 - M1 不依赖真实 DB；M2 用 `plugins/db-file`（SQLite 嵌入式单文件）验证完整客户端语义，无需真实 PG；M3 的真实 PG/Kafka 断言需要服务环境（CI 可选）。
 - 每阶段结束跑 07 §3 门禁；改动先同步 docs（N12）。
 
-## 7. 与评审日志的衔接
+## 7. 变更治理
 
-- 任何对 00–08 的修订（含实现期微调改动）记录到 [09-review-log.md](09-review-log.md) 的 N12 变更条目，注明日期/原因/影响需求。
-- Round 2（对抗评审）的架构/安全修订见 09-review-log.md Round 2 条目；**Round 4（2026-11-28）废止宿主授权层**，见 ADR-027/028/029 与 N12 变更记录。
+- 对外可见行为（命令、字段、错误码、边界）的变更：**先改 `docs/`**（架构级变更同时补 ADR），再改实现与验收（N12、AGENTS §7）。
+- 实现与文档冲突时以文档为准；不允许"先写代码后补文档"。
+- 每阶段结束跑 07 §3 门禁；提交信息写清动机与影响面。

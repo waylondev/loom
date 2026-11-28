@@ -131,7 +131,8 @@ func (m *Manifest) Validate() error {
 	// ADR-013 ①：能力名**机制化**校验（格式 + kind 归属），不再按已知能力名枚举拒绝新能力。
 	// 每个 capability 必须是 <kind>.<name>：两段非空、仅 [a-z0-9._-]、'.' 恰好一个；
 	// 且前缀必须等于 manifest 声明的 Kind（db 插件不得声明 mq.consume，防跨 kind 伪装）。
-	// 新 kind/能力（nosql.query、cache.get…）格式合法 + 前缀归属即通过（宿主装配见 ADR-014）。
+	// 新 kind/能力（nosql.query、cache.get…）格式合法 + 前缀归属即通过，
+	// 之后走同一条执行路径（08 §2.1 / ADR-020）。
 	kindOK := validNameSegment(m.Kind)
 	for _, c := range m.Capabilities {
 		if !validCapability(m.Kind, c) {

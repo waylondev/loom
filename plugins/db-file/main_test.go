@@ -62,8 +62,14 @@ func TestWriteMultiStatement(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	// 两条 INSERT 一次下发（宿主不切分）
-	if _, err := i.Write(ctx, req("INSERT INTO t (v) VALUES ('a'); INSERT INTO t (v) VALUES ('b')")); err != nil {
+	w, err := i.Write(ctx, req("INSERT INTO t (v) VALUES ('a'); INSERT INTO t (v) VALUES ('b')"))
+	if err != nil {
 		t.Fatalf("multi insert: %v", err)
+	}
+	// affected 必须是真实总和：database/sql 的 RowsAffected() 在多语句时只保留最后一条语句
+	// 的计数（实测 1），插件须从 total_changes() 取差值（04 §4.1）。
+	if w.Affected != 2 {
+		t.Errorf("affected = %d, want 2（多语句的真实影响行数）", w.Affected)
 	}
 	res, err := i.Query(ctx, types.QueryRequest{InstanceRequest: types.InstanceRequest{InstanceID: "m"}, SQL: "SELECT count(*) FROM t"})
 	if err != nil {

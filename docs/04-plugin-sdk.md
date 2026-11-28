@@ -54,7 +54,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。
 4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。**出参**由 SDK 类型经 `loom schema` 合成（`output`），插件不重复声明（03 §4.2）。
 5. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
-6. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载（处理链路属 ADR-014）。
+6. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载，走同一条执行路径（08 §2.1 / ADR-020）。
 7. `plugin.yaml`（作者侧工程文件，`loom plugin init` 生成，M4）：`apiVersion/kind/driver/binary/version/sdkVersion/description/capabilities` 的 YAML 形态，`plugin build` 时折算进运行期 manifest。同样**没有** `readOnly`/`guard` 字段。
 
 ## 4. 接口：读写分离（SDK 定义）
@@ -85,7 +85,9 @@ type DBWrite interface {
   |---|---|---|
   | `SQL string` | 调用方原始 SQL/命令文本 | **整串一次下发**（`Exec`/`Do`），不切分、不改写、不自行包事务 |
 
-  宿主不切分 SQL：`CREATE TRIGGER … BEGIN …; … END`、多语句脚本、显式 `BEGIN…COMMIT` 全部由驱动/服务端解释，与 `psql`/`sqlite3` 一致（`db-file`/`db-postgres` 因此使用 simple protocol）。`affected` 按驱动口径返回。
+  宿主不切分 SQL：`CREATE TRIGGER … BEGIN …; … END`、多语句脚本、显式 `BEGIN…COMMIT` 全部由驱动/服务端解释，与 `psql`/`sqlite3` 一致（`db-file`/`db-postgres` 因此使用 simple protocol）。
+
+  **`affected` 是该次执行在目标系统中造成的变更行数**：多语句为各语句之和，级联/触发器副作用是否计入由数据库语义决定（SQLite `total_changes()` 计入，PG `CommandTag` 只计顶层语句）。插件必须取真实总量——**不得只取最后一条语句的计数**（`database/sql` 的 `RowsAffected()` / `conn.Exec` 的 tag 在多语句时只保留最后一条，是两个驱动都要绕开的坑）。无法取得时给 0，不猜。
 
 - **`types.ConnConfig` 的字段与来源（ADR-018）**：
 
@@ -209,11 +211,12 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 
 - **插件必须用官方或事实标准客户端连接目标系统**，禁止自研协议实现（如自写 RESP/MySQL 握手/HTTP 分帧）。
   已批准清单见 AGENTS.md §6.2（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite）。
-- **禁止"本地替代后端"**：插件不得自起内存服务冒充连接（曾发生：db-redis 用 `miniredis` 自起空库并忽略 `DSN`，
-  对外表现为"能连 Redis"但实际未拨号）。测试可用内存服务端，但**生产代码路径只允许真连 `ConnConfig.DSN`**。
+- **禁止"本地替代后端"**：插件不得自起内存服务冒充连接（自起空库 + 忽略 `DSN` 会让"能连上"成为假象）。
+  测试可用内存服务端，但**生产代码路径只允许真连 `ConnConfig.DSN`**。
 - **连接失败必须 fail-closed**：`DSN` 缺失 → `BAD_ARGUMENT`(2)；连不上 → `CONNECT_FAILED`(5)；不得静默降级到本地/默认地址。
-- **`WriteRequest.SQL` 整串一次下发（ADR-027）**：不切分、不改写、不自行包事务。多语句/复合语句/显式事务
-  由驱动与服务端解释；`affected` 按驱动口径返回（驱动不提供时给 0，不猜）。
+- **`WriteRequest.SQL` 整串一次下发**：不切分、不改写、不自行包事务。多语句/复合语句/显式事务
+  由驱动与服务端解释；`affected` 取该次执行的**真实变更行数**（多语句为各句之和，含级联副作用与否依库语义），
+  不得只取最后一条语句的计数；无法取得时给 0，不猜。
 - **错误文本原样保留（N16/ADR-028）**：`error.message` 用驱动/目标系统的原始文本，不加插件名前缀、不"友好化"；
   只允许把 DSN 里的凭据替换为 `***`。类别由 `error.code` 表达（连接失败 `CONNECT_FAILED`，语句失败 `GENERIC`）。
 - 若确实需要自研（无库可用），须按 AGENTS.md §6.1 在 `docs/02` 立 ADR 并登记否决候选。

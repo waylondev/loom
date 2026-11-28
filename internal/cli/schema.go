@@ -174,7 +174,7 @@ func serviceSchema(name string, insts []map[string]any, ci capInfo) map[string]a
 }
 
 // outputSchema 合成能力返回结构（信封 result 字段；03 §4.2）。
-// 新能力（ADR-014 注册表驱动装配前）退回 nil → schema 省略 output。
+// 未登记的能力退回 nil → schema 省略 output（仍是合法 draft-07）。
 func outputSchema(name string) map[string]any {
 	switch name {
 	case "db.query":

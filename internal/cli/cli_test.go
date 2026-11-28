@@ -565,7 +565,7 @@ func TestDBRedisQueryWritePassthrough(t *testing.T) {
 	}
 }
 
-// TestDBRedisTTLQuery TTL/PTTL 是读命令：db.query 放行（ADR-015 修正）。
+// TestDBRedisTTLQuery TTL/PTTL 走 db.query（结果形态选择器，不表示权限；ADR-027）。
 func TestDBRedisTTLQuery(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")

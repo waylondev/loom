@@ -189,11 +189,21 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 	if err != nil {
 		return nil, err
 	}
-	tag, err := c.c.Exec(ctx, req.SQL)
+	// 整串一次交给服务端（不切分、不改写、不包事务）。
+	//
+	// affected 不能取 conn.Exec 的 tag：它只保留**最后一条**语句的 CommandTag。
+	// simple protocol 下服务端对每条语句各回一个 CommandComplete，用 PgConn().Exec
+	// 读全部结果并累加，才是整串语句的真实影响行数——无需切分 SQL（ADR-029）。
+	mrr := c.c.PgConn().Exec(ctx, req.SQL)
+	results, err := mrr.ReadAll()
 	if err != nil {
 		return nil, queryErr("write", err)
 	}
-	return &types.WriteResult{Affected: int(tag.RowsAffected())}, nil
+	var affected int64
+	for _, r := range results {
+		affected += r.CommandTag.RowsAffected()
+	}
+	return &types.WriteResult{Affected: int(affected)}, nil
 }
 
 // Close 关闭 per-instance 连接。

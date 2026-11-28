@@ -189,15 +189,43 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 	if err != nil {
 		return nil, err
 	}
-	r, err := e.db.ExecContext(ctx, req.SQL)
+	// 整串一次交给驱动（不切分、不改写、不包事务）。
+	//
+	// affected 不能取 r.RowsAffected()：多语句执行时 database/sql 只保留**最后一条**
+	// 语句的结果（实测 `INSERT a; INSERT b` → RowsAffected()=1，而 total_changes()=2）。
+	// SQLite 自己知道真实总量，用 total_changes() 的调用前后差值即可，无需切分 SQL。
+	// total_changes() 是**连接级**计数，必须与 Exec 在同一连接上读，否则差值无意义。
+	c, err := e.db.Conn(ctx)
+	if err != nil {
+		return nil, types.E(types.ErrConnectFailed, err.Error())
+	}
+	defer func() { _ = c.Close() }()
+
+	before, haveBefore := totalChanges(ctx, c)
+	r, err := c.ExecContext(ctx, req.SQL)
 	if err != nil {
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
+	if haveBefore {
+		if after, ok := totalChanges(ctx, c); ok && after >= before {
+			return &types.WriteResult{Affected: int(after - before)}, nil
+		}
+	}
+	// 退化路径：取不到计数时按驱动口径（最后一条语句）。
 	n, aerr := r.RowsAffected()
 	if aerr != nil {
 		return &types.WriteResult{}, nil
 	}
 	return &types.WriteResult{Affected: int(n)}, nil
+}
+
+// totalChanges 读本连接的累计变更行数（SQLite `total_changes()`）。
+func totalChanges(ctx context.Context, c *sql.Conn) (int64, bool) {
+	var n int64
+	if err := c.QueryRowContext(ctx, "SELECT total_changes()").Scan(&n); err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // Close 关闭 per-instance 连接。

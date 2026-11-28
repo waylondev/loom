@@ -25,10 +25,10 @@
 
 ## 2. 构建与运行基线
 
-- **Go >= 1.22**（本机 1.26.4）；`CGO_ENABLED=0` 全链构建（除 ADR-003 keyring tag 产物）。
+- **Go >= 1.22**（本机 1.26.4）；`CGO_ENABLED=0` 全链构建，**无例外**。
 - 构建产物：单一二进制 `loom`（Windows `loom.exe`）。
 - 体积断言：空载 `-ldflags="-s -w"` < 10MB（每平台 CI 断言，N3）。
-- keyring tag 产物（可选）：`-tags keyring` 仅 macOS/Windows 可全功能（macOS Keychain 需 cgo）；linux Secret Service 纯 Go。该产物**不参与**默认 CGO=0 断言（ADR-003 例外）。
+- keyring：`zalando/go-keyring` 纯 Go，**默认构建即启用**，无 build tag、不引 CGO。平台后端为 Windows Credential Manager / macOS Keychain / Linux Secret Service（经 D-Bus）；后端不可用或条目缺失时 `keyring:` 引用按 ADR-003 fail-closed 报错，不降级。
 
 ## 3. 文件系统布局（~/.loom/）
 
