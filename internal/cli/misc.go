@@ -43,15 +43,19 @@ func newInitCmd() *cobra.Command {
 				warnings = append(warnings, "plugin dir create failed: "+err.Error())
 			}
 
+			created := false
 			if _, err := os.Stat(env.cfgPath); err == nil {
 				warnings = append(warnings, "config already exists, keep untouched")
 			} else {
-				content := `# loom 最小配置（02 §4）。实例定义见 docs/02-architecture.md §4。
+				content := `# loom 最小配置骨架。
+# instances 是映射；plugin 写 "kind:driver"（如 db:file）；config 是该驱动的参数。
 version: 1
 instances: []
 `
 				if werr := os.WriteFile(env.cfgPath, []byte(content), 0o600); werr != nil {
 					warnings = append(warnings, "write config failed: "+werr.Error())
+				} else {
+					created = true
 				}
 			}
 
@@ -59,7 +63,7 @@ instances: []
 				"home":       env.home,
 				"config":     env.cfgPath,
 				"plugin_dir": env.pluginDir,
-				"created":    true,
+				"created":    created,
 			}, time.Since(start).Milliseconds())
 			envOut.Warnings = warnings
 			envelope.Emit(envOut)
