@@ -1,9 +1,9 @@
-// Command loom-plugin-db-file 是文件型本地库插件（ADR-012，h2 文件模式等价物）。
+// Command loom-plugin-db-file 是文件型嵌入式 SQL 库插件（ADR-012）。
 //
 // 能力：
-//   - db.query / db.write / db.schema（manifest guard.sql_param=sql，H2 fail-closed）
-//   - 引擎：modernc.org/sqlite（纯 Go、CGO_ENABLED=0）；单文件持久化，功能对位 H2 的
-//     `jdbc:h2:file:` 模式（嵌入式、单文件、进程内）。
+//   - db.query / db.write / db.schema（manifest guard.sql_param=sql 必填）
+//   - 引擎：modernc.org/sqlite（纯 Go、CGO_ENABLED=0）；单文件持久化、嵌入式、
+//     进程内（ADR-012 决策 2：引擎选型即现有实现，属插件内部细节）。
 //   - 连接级只读双保险（ADR-005）：宿主 ConnConfig.WriteAllowed=false 时以只读 URI
 //     打开（mode=ro + query_only pragma），即使守卫被绕过，引擎本身拒绝写语句。
 //
@@ -293,7 +293,7 @@ func main() {
 						"additionalProperties": false
 					}`),
 				},
-				Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // H2 fail-closed + ADR-013
+				Guard: guard{SQLParam: sqlParam, Dialect: dialect}, // fail-closed + ADR-013
 			}
 			b, _ := json.Marshal(m)
 			fmt.Println(string(b))

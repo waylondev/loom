@@ -47,7 +47,7 @@
 ```
 
 - ✅ 三个插件都声明 `config_schemas`（db-file 为 3 能力各自声明；echo 为 message）
-- ✅ db-file 声明 `guard.sql_param=sql`（H2 fail-closed）、`guard.dialect=generic`（ADR-013）
+- ✅ db-file 声明 `guard.sql_param=sql`（fail-closed 防走私）、`guard.dialect=generic`（ADR-013）
 - ✅ `registry.Validate` 校验通过（无幽灵 schema、JSON 合法）
 
 ## 3. 宿主命令真实回归（逐项）
