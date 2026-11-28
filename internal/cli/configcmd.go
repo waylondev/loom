@@ -22,6 +22,9 @@ func loadConfig(path string) (*config.File, error) {
 
 // redactConfig 输出配置摘要；凭据默认以 *** 遮蔽（--reveal 才显示，05 §3.3）。
 // 信封/audit/stderr 严禁回显 DSN 与密码（05 §3.3）。
+//
+// 返回指针而非值：信封在写出前会对 result 做空切片归一（ADR-030），
+// struct 值装进 any 后不可寻址，nil slice 补不成 []。
 type configView struct {
 	Version   int            `json:"version"`
 	Instances []instanceView `json:"instances"`
@@ -35,8 +38,8 @@ type instanceView struct {
 	Credentials map[string]string `json:"credentials"` // 值已脱敏
 }
 
-func redactConfig(f *config.File, reveal bool) configView {
-	v := configView{Version: f.Version}
+func redactConfig(f *config.File, reveal bool) *configView {
+	v := &configView{Version: f.Version, Instances: []instanceView{}}
 	for _, inst := range f.Instances {
 		iv := instanceView{
 			ID:         inst.ID,

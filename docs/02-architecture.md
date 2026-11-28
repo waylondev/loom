@@ -405,6 +405,18 @@ instances:
   | `instance` / `plugin` / `command` | 定位，已在信封中，**不重复进 message** |
 
   唯一例外：DSN 中的口令在 message 中替换为 `***`（凭据脱敏，逐字保留其余部分）。
+
+  **宿主自身产生的错误同样不包装**（判定规则）：`message` 只承载错误本身，
+  **不得**再加 `load config failed: ` / `read manifest failed: ` / `read audit failed: ` 这类
+  只表达"失败了"、不携带任何定位信息的动宾前缀——`command`/`instance`/`plugin`/`error.code`
+  已经说明了是谁、哪一步、哪一类。反例与正例：
+
+  | 形态 | 判定 |
+  |---|---|
+  | `load config failed: open cfg.yaml: The system cannot find the path specified.` | ❌ 无信息量包装，删前缀 |
+  | `open cfg.yaml: The system cannot find the path specified.` | ✅ 原文即可读 |
+  | `instance "app": missing dsn`、`parse config cfg.yaml: yaml: line 3: ...`、`--timeout invalid: time: invalid duration "x"` | ✅ 保留——前缀指明**哪个 instance / 哪个文件 / 哪个 flag**，是定位信息不是包装 |
+  | `warnings[]` 内的 "plugin dir create failed: …" | ✅ 保留——warnings 无 code 字段，前缀是唯一定位来源 |
 - **实现**：`types.PluginError.Error()` 仍是线协议编码 `<CODE>: <message>`（net/rpc 只传文本，ADR-017）；
   宿主侧用 `typesMsg()` 取 `PluginError.Message` 填入信封，**不再把 `<CODE>: ` 前缀写进 message**。
 - **理由**：agent 需要可执行信息（哪个约束、哪一列、什么状态码）。"操作失败，请稍后重试"这类
@@ -435,10 +447,26 @@ instances:
 - **决策**：在**唯一的跨进程解码点**（`sdk/client.call`）调用 `types.NormalizeJSON(reply)`，
   用反射把解码结果结构体里的 nil 切片置为空切片。一处修复覆盖所有当前与未来结果类型，
   不在每个结果类型上重复处理（DRY）。
-- **否决方案**：① 在信封写出处补 —— 那里拿到的是 `any`，需要枚举类型；② 让插件返回非空占位 —— 污染数据；
-  ③ 每个 client 方法各写一遍 —— 十余处重复。
+- **否决方案**：① 让插件返回非空占位 —— 污染数据；② 每个 client 方法各写一遍 —— 十余处重复。
 - **代价**：每个结果多一次反射遍历（字段数十级，纳秒量级）；`nil` 与 `[]` 的语义差别（"没有"vs"空"）
   在协议层被放弃——这也是 03 §2.3 的既定契约：字段集恒定优先于 nil 语义。
+
+#### 修订：归一化点从"解码点"上移到"信封写出点"
+
+原决策把 `NormalizeJSON` 挂在 `sdk/client.call`（跨进程解码点）。实测发现这**只覆盖插件结果**——
+宿主本地构造的结果根本不经过解码，照样漏：
+
+- `loom config show` 在配置文件不存在时返回 `"instances":null`（`loadConfig` 对缺文件宽容，
+  `config.File.Instances` 是 nil slice）；
+- 同类风险：`status` 的实例列表、`schema` 的 instances、`audit list` 的 records。
+
+而信封是**所有**结果的唯一汇聚点（本地构造与跨进程返回都经 `envelope.Write`），挂在那里才是单点。
+原"否决方案 ①"的理由（"拿到的是 `any`，需要枚举类型"）不成立——反射能处理 `any`，
+`NormalizeJSON` 已递归覆盖 struct 字段 / 切片元素 / map value。
+
+**result 构造纪律**（配套约束）：`result` 用 `map[string]any`、切片或**指针**，不用 struct 值——
+struct 值装进 `any` 后不可寻址，nil 切片补不成 `[]`（`redactConfig` 因此返回 `*configView`）。
+`TestEnvelopeArraysNeverNull` 回归本地路径。
 
 ## 6. 架构对需求的覆盖自查
 

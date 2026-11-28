@@ -30,7 +30,7 @@ func newAuditCmd() *cobra.Command {
 			st, err := audit.New(auditPath)
 			if err != nil {
 				envelope.Emit(envelope.Fail("audit.verify", "GENERIC",
-					"open audit store failed: "+err.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
+					err.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
 			count, badLine, verr := st.Verify()
@@ -59,7 +59,7 @@ func newAuditCmd() *cobra.Command {
 			records, rerr := readAuditTail(auditPath, limit)
 			if rerr != nil {
 				envelope.Emit(envelope.Fail("audit.list", "GENERIC",
-					"read audit failed: "+rerr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
+					rerr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
 			envelope.Emit(envelope.OK("audit.list", "", "", map[string]any{

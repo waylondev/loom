@@ -81,7 +81,7 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	var err error
 	s.cfg, err = config.Load(s.env.cfgPath)
 	if err != nil {
-		return nil, s.fail("BAD_ARGUMENT", "load config failed: "+err.Error())
+		return nil, s.fail("BAD_ARGUMENT", err.Error())
 	}
 	s.inst = findInstance(s.cfg, instance)
 	if s.inst == nil {
@@ -115,7 +115,7 @@ func (s *session) bind() *envelope.Envelope {
 		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
 	if s.manifest, err = registry.ReadManifest(s.bin, nil); err != nil {
-		return s.fail("PLUGIN_UNAVAILABLE", "read manifest failed: "+err.Error())
+		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
 	// 能力声明二分（05 §2）：未声明 → SERVICE_NOT_AVAILABLE(4)
 	if !hasCap(s.manifest.Capabilities, s.capability) {

@@ -427,3 +427,78 @@ instances:
 		}
 	}
 }
+
+// ---- ADR-028：宿主自身错误不加无信息量包装 ----
+
+// TestLocalErrorsNotWrapped 断言宿主本地错误不带 "load config failed: " /
+// "read manifest failed: " 这类只表达"失败了"的前缀。
+// 定位由信封 instance/plugin/command 承载，分类由 error.code 承载。
+func TestLocalErrorsNotWrapped(t *testing.T) {
+	home := newTestHome(t) // 无 config.yaml
+
+	banned := []string{"load config failed", "failed to load config", "config load failed",
+		"read manifest failed", "open audit store failed", "read audit failed"}
+
+	// 配置缺失 → 报错的入口（schema / db query 需要实例，无配置即无法继续）
+	for _, args := range [][]string{
+		{"schema"},
+		{"db", "query", "--instance", "app", "--sql", "SELECT 1"},
+	} {
+		out, _ := runCLI(append([]string{"--home", home}, args...)...)
+		m := parseEnv(t, out)
+		errObj, _ := m["error"].(map[string]any)
+		if errObj == nil {
+			t.Fatalf("%v: 期望失败信封: %s", args, out)
+		}
+		msg, _ := errObj["message"].(string)
+		if msg == "" {
+			t.Fatalf("%v: message 为空", args)
+		}
+		for _, b := range banned {
+			if strings.Contains(msg, b) {
+				t.Errorf("%v: message 含无信息量包装 %q: %s", args, b, msg)
+			}
+		}
+	}
+
+	// 配置缺失 → 仍成功的入口：必须用 warnings 说明"文件不存在"，不得静默
+	out, code := runCLI("--home", home, "config", "show")
+	if code != 0 {
+		t.Fatalf("config show: exit=%d want 0: %s", code, out)
+	}
+	m := parseEnv(t, out)
+	ws, _ := m["warnings"].([]any)
+	found := false
+	for _, w := range ws {
+		if s, _ := w.(string); strings.Contains(s, "config file not found") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("config show 缺配置时未在 warnings 说明文件不存在: %v", ws)
+	}
+}
+
+// TestEnvelopeArraysNeverNull 断言**宿主本地构造**的结果也不出现 null 数组
+// （ADR-030：归一化挂在信封写出点，而非只挂跨进程解码点）。
+func TestEnvelopeArraysNeverNull(t *testing.T) {
+	home := newTestHome(t) // 无 config.yaml → instances 为 nil slice
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"config.show", []string{"config", "show"}},
+		{"status", []string{"status"}},
+	}
+	for _, c := range cases {
+		out, _ := runCLI(append([]string{"--home", home}, c.args...)...)
+		if strings.Contains(out, ":null}") || strings.Contains(out, "\"instances\":null") ||
+			strings.Contains(out, "\"tables\":null") || strings.Contains(out, "\"entries\":null") {
+			t.Errorf("%s: 信封出现 null 数组: %s", c.name, out)
+		}
+		if !strings.Contains(out, "\"warnings\":[]") && !strings.Contains(out, `"warnings":[`) {
+			t.Errorf("%s: warnings 不是数组: %s", c.name, out)
+		}
+	}
+}

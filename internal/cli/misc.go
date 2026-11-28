@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"time"
 
@@ -88,10 +89,18 @@ func newConfigCmd() *cobra.Command {
 			cfg, err := loadConfig(env.cfgPath)
 			if err != nil {
 				envelope.Emit(envelope.Fail("config.show", "BAD_ARGUMENT",
-					"load config failed: "+err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}
-			envelope.Emit(envelope.OK("config.show", "", "", redactConfig(cfg, reveal), time.Since(start).Milliseconds()))
+			// 缺文件时 loadConfig 交回空配置（config show 应能回答"没有配置"），
+			// 但必须告知 agent——否则"配置为空"与"配置文件不存在"无法区分。
+			var warnings []string
+			if _, serr := os.Stat(env.cfgPath); errors.Is(serr, os.ErrNotExist) {
+				warnings = append(warnings, "config file not found: "+env.cfgPath)
+			}
+			e := envelope.OK("config.show", "", "", redactConfig(cfg, reveal), time.Since(start).Milliseconds())
+			e.Warnings = warnings
+			envelope.Emit(e)
 			return nil
 		},
 	}

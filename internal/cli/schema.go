@@ -40,7 +40,7 @@ func newSchemaCmd() *cobra.Command {
 			cfg, err := config.Load(env.cfgPath)
 			if err != nil {
 				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
-					"load config failed: "+err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}
 

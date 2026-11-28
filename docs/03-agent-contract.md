@@ -51,6 +51,8 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 ```
 
 > `error.message` 是**目标系统/驱动的原文**（N16）：不包装、不加插件名前缀、不"友好化"。
+> 宿主自身产生的错误同样如此——不加 `load config failed: ` / `read manifest failed: ` 这类
+> 只表达"失败了"的前缀（ADR-028）；指明"哪个 instance / 哪个文件 / 哪个 flag"的前缀属定位信息，保留。
 > Agent 分支看 `code`，人看 `message`——两者职责不混。
 
 ### 2.3 字段定义（draft-07 schema 节选）
