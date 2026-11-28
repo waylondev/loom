@@ -176,7 +176,7 @@ const (
 - 验收：
   - [x] **完整客户端**：`CREATE TABLE` / `INSERT` / `UPDATE` / `DELETE` / `CREATE INDEX` / `DROP TABLE` 全部可执行（无宿主侧拒绝）
   - [x] **复合语句**：`CREATE TRIGGER … BEGIN …; … END` 一次 `Exec` 交给驱动，触发器真实生效（`TestWriteCompoundTrigger`）
-  - [x] **多语句**：`INSERT a; INSERT b` 整串下发，`affected` 按驱动口径（`TestWriteMultiStatement`）
+  - [x] **多语句**：`INSERT a; INSERT b` 整串下发不切分，`affected` 取**真实变更行数**（SQLite 用同连接 `total_changes()` 前后差值，PG 用 `PgConn().Exec().ReadAll()` 累加 `CommandTag`；`TestWriteMultiStatement` 断言 = 2）
   - [x] **显式事务**：`BEGIN; …; COMMIT` 原样下发
   - [x] **错误原文保真**：表不存在/主键冲突 → `GENERIC` + 驱动原文（不残留 `db-file: ` 前缀，N16）
   - [x] 宿主侧不存在 `guard.sqlParam` / `dialect` 声明、splitter、classifier 或任何语句判定语料（ADR-027：授权归目标系统）
