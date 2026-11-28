@@ -32,7 +32,7 @@ const (
 	version    = "0.1.0"
 	sdkVersion = "0.1.0"
 
-	// 资源上限（05 §3.6；宿主 guard 亦独立钳位，这里是第二道）
+	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
 	maxMessages = 1000
 )
 
@@ -286,7 +286,7 @@ func manifestJSON() manifest {
 				"properties": {
 					"topic": { "type": "string" },
 					"key":   { "type": "string" },
-					"value": { "type": "string", "description": "消息体（UTF-8，≤1MB，宿主 guard 钳位）" }
+					"value": { "type": "string", "description": "消息体（UTF-8，≤1MB，宿主按上限校验）" }
 				},
 				"additionalProperties": false
 			}`),

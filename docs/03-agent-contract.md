@@ -74,6 +74,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 > **恒等规则**：进程真实退出码 **必等于** 信封内 `exit_code`（成功 0、失败按 §3）；shell 脚本可用 `$?` 或解析 JSON 任一方式分支，两者永不冲突。
 >
 > **数组恒为数组**：`warnings`、`result.columns`、`result.rows`、`result.tables`、`result.entries`、`result.messages` 等数组字段**空时是 `[]`，永不是 `null`**（ADR-030）。agent 不需要 `if x == null` 的防御分支。
+>
+> **二进制恒为 base64**：`result.data`（`file.open`）、`result.messages[].key` / `.value`（`mq.consume`）在 JSON 里是 **base64 字符串**（ADR-031）。这是唯一不损坏数据的选择——按 UTF-8 文本直出会把二进制静默换成 U+FFFD。要文本请自行 base64 解码。
+>
+> **可选字段**：`result` 子结构里带 `omitempty` 的字段（如 `file.open.trunc`/`offset`、`file.list.entries[].size`/`mod_time`）**缺省即零值**，`loom schema` 的 `required` 只列必然出现的键。信封**顶层**字段不受此规则影响——顶层永远齐全。
 
 ### 2.4 脱敏规则（N9）
 
@@ -145,8 +149,8 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 `loom schema db.query` 返回**同一个 schema 对象**（`command` 为 `schema.db.query`）；`loom schema plugin db:postgres` 返回该插件的 manifest 视图（`kind`/`driver`/`version`/`sdk_version`/`capabilities`/`config_schemas`）。
 
-- `properties`/`required` = 入参契约，来自插件 manifest 的 `config_schemas`（ADR-016）；旧插件不声明 → 省略 `properties`（仍输出 `$schema`/`output`）。
-- `output` 由宿主按能力合成，对应信封 `result` 结构。
+- `properties`/`required` = **入参**契约，来自插件 manifest 的 `config_schemas`（ADR-016）；旧插件不声明 → 省略 `properties`（仍输出 `$schema`/`output`）。
+- `output` = **出参**契约，对应信封 `result` 结构，由宿主**从 SDK 结果类型反射推导**（ADR-031）：属性名即 json 字段名，`required` 即无 `omitempty` 的字段，`[]byte` 声明为 `string` + `contentEncoding:base64`。它与命令面真实返回的类型是同一份定义，因此不会与实际 `result` 不一致。
 - `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）。
 - **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
 

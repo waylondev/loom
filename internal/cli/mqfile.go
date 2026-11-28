@@ -60,25 +60,12 @@ func runMQConsume(cmd *cobra.Command, args []string) error {
 	}
 
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Consume(s.ctx, types.ConsumeRequest{
+		return cl.RPC().Consume(s.ctx, types.ConsumeRequest{
 			InstanceRequest: s.instReq(),
 			Topic:           topic,
 			MaxMessages:     maxMsg,
 			Wait:            wait,
 		})
-		if err != nil {
-			return nil, err
-		}
-		msgs := []map[string]any{}
-		for _, m := range res.Messages {
-			msgs = append(msgs, map[string]any{
-				"key":       string(m.Key),
-				"value":     string(m.Value),
-				"partition": m.Partition,
-				"offset":    m.Offset,
-			})
-		}
-		return map[string]any{"messages": msgs}, nil
 	}))
 	return nil
 }
@@ -110,16 +97,12 @@ func runMQPublish(cmd *cobra.Command, args []string) error {
 	}
 
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Publish(s.ctx, types.PublishRequest{
+		return cl.RPC().Publish(s.ctx, types.PublishRequest{
 			InstanceRequest: s.instReq(),
 			Topic:           topic,
 			Key:             key,
 			Value:           []byte(value),
 		})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"partition": res.Partition, "offset": res.Offset}, nil
 	}))
 	return nil
 }
@@ -178,17 +161,7 @@ func runFileList(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().List(s.ctx, types.ListRequest{InstanceRequest: s.instReq(), Path: norm})
-		if err != nil {
-			return nil, err
-		}
-		entries := []map[string]any{}
-		for _, en := range res.Entries {
-			entries = append(entries, map[string]any{
-				"name": en.Name, "is_dir": en.IsDir, "size": en.Size,
-			})
-		}
-		return map[string]any{"entries": entries}, nil
+		return cl.RPC().List(s.ctx, types.ListRequest{InstanceRequest: s.instReq(), Path: norm})
 	}))
 	return nil
 }
@@ -218,17 +191,9 @@ func runFileOpen(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Open(s.ctx, types.OpenRequest{
+		return cl.RPC().Open(s.ctx, types.OpenRequest{
 			InstanceRequest: s.instReq(), Path: norm, MaxBytes: maxBytes,
 		})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"data":   string(res.Data),
-			"trunc":  res.Trunc,
-			"offset": res.Offset,
-		}, nil
 	}))
 	return nil
 }
@@ -258,13 +223,9 @@ func runFileWrite(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().FileWrite(s.ctx, types.FileWriteRequest{
+		return cl.RPC().FileWrite(s.ctx, types.FileWriteRequest{
 			InstanceRequest: s.instReq(), Path: norm, Data: []byte(data),
 		})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"affected": res.Affected}, nil
 	}))
 	return nil
 }
@@ -294,7 +255,9 @@ func runFileDelete(cmd *cobra.Command, args []string) error {
 		}); err != nil {
 			return nil, err
 		}
-		return map[string]any{"deleted": true}, nil
+		// 返回指针而非值：信封写出前会对 result 做空切片归一（ADR-030），
+		// struct 值装进 any 后不可寻址，里面的 nil 切片补不成 []。
+		return &types.DeleteResult{Deleted: true}, nil
 	}))
 	return nil
 }

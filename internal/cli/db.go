@@ -68,17 +68,11 @@ func runDBQuery(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Query(s.ctx, types.QueryRequest{
+		// result 直接是 SDK 类型：schema 由同一类型反射推导（outschema.go），
+		// 这里再手写一份 map 就会变成第二份事实来源。
+		return cl.RPC().Query(s.ctx, types.QueryRequest{
 			InstanceRequest: s.instReq(), SQL: sqlText,
 		})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"columns":   res.Columns,
-			"rows":      res.Rows,
-			"row_count": res.RowCount,
-		}, nil
 	}))
 	return nil
 }
@@ -103,14 +97,10 @@ func runDBWrite(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Write(s.ctx, types.WriteRequest{
+		return cl.RPC().Write(s.ctx, types.WriteRequest{
 			InstanceRequest: s.instReq(),
 			SQL:             sqlText,
 		})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"affected": res.Affected}, nil
 	}))
 	return nil
 }
@@ -129,15 +119,7 @@ func runDBSchema(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		res, err := cl.RPC().Schema(s.ctx, types.SchemaRequest{InstanceRequest: s.instReq()})
-		if err != nil {
-			return nil, err
-		}
-		tables := []map[string]any{}
-		for _, t := range res.Tables {
-			tables = append(tables, map[string]any{"name": t.Name})
-		}
-		return map[string]any{"tables": tables}, nil
+		return cl.RPC().Schema(s.ctx, types.SchemaRequest{InstanceRequest: s.instReq()})
 	}))
 	return nil
 }

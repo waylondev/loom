@@ -24,7 +24,7 @@
 | **SOLID** | 接口只出现在**边界**上（请求/结果类型 + 能力名）。实现可整块替换；宿主面向"能力名 + manifest"，永不面向具体插件类型。 | 万能 `Result` 长出插件专属字段；宿主 import 插件包；为单个插件加特例分支 |
 | **高内聚** | 一个包名能用一句话说清职责，且不含第二个职责。 | `util` / `common` / `helper` / `base` 包；config 包里出现网络代码；一个文件里两种无关职责 |
 | **低耦合** | 依赖单向且窄：宿主 → SDK；插件 → SDK。宿主不认识任何具体插件，插件之间互不认识。 | 宿主 import `plugins/*`；插件 import 另一个插件；共享可变全局状态 |
-| **高扩展** | 新增一个数据库或协议 = 新增一个独立 module + 一份 manifest（自述能力与入参 schema），**宿主零改动**。 | 新增驱动要去改宿主 switch / 映射表；要改 SDK 的请求/结果类型 |
+| **高扩展** | 新增**驱动**（同 kind 换个引擎）= 新增独立 module + 一份 manifest，**宿主与 SDK 零改动**；新增 **kind**（宿主还不认识的协议族）= 加一组 SDK 接口 + RPC 方法 + 命令面 + 出参类型，走 ADR。 | 新增驱动要去改宿主 switch / 映射表 / SDK 类型；为单个插件加特例分支 |
 | **组合优于自研** | 先用成熟库；库确实不满足硬约束时，才用**最小代码组合**出缺口，并写明退出条件。 | 手写 RESP / 数据库握手 / YAML 解析 / 重试池 / 连接池 |
 
 **冲突裁决顺序：正确 > 简单 > 一致 > 完备。**
@@ -181,7 +181,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 
 | # | 不变量 | 判定方式 |
 |---|---|---|
-| **I1** | 对 agent 的 stdout **只有一行 JSON 信封**；失败也必须是信封。人类可读信息只走 stderr。 | 信封外的任意 stdout 行 = 污染 → `PLUGIN_CRASHED` |
+| **I1** | 对 agent 的 stdout **只有一行 JSON 信封**；失败也必须是信封。人类可读信息只走 stderr。**信封顶层字段集恒定**；`result` 内的可选字段由 `loom schema` 的 `required` 如实标注。 | 信封外的任意 stdout 行 = 污染 → `PLUGIN_CRASHED`；`loom schema` 声明的键与真实 `result` 不符 |
 | **I2** | 每个信封携带 `exit_code`，且与进程真实退出码**恒等**。 | 端到端断言：进程码 == 信封码 |
 | **I3** | 错误可判：`error.code` 表达**类别**（连接失败 / 参数错误 / 路径越界 / 服务不可用 / 超时…），agent 不读 message 也能分支。 | 错误码表评审 + 语料回归 |
 | **I4** | **错误消息原样保真**：`error.message` 是目标系统/驱动/协议的**原始报错文本**——不截断、不改写、不加前缀、不"友好化"。**宿主自身产生的错误同理**：不写 `load config failed: ` / `read manifest failed: ` 这类只表达"失败了"的动宾前缀；但指明"哪个 instance / 哪个文件 / 哪个 flag"的前缀是定位信息，保留。定位由信封的 `instance`/`plugin`/`command` 承载，分类由 `error.code` 承载。唯一例外：凭据密文替换为 `***`。 | 断言 message 与驱动原始输出逐字一致 |
@@ -207,7 +207,12 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 3. 错误映射（库的错误 → 我方错误码；**文本不改**）
 
 判据：**一个驱动插件，除了建连、映射、遍历结果之外，不应该有第四类代码。**
-出现"自己算 affected"、"自己拼分页"、"自己判方言"、"自己切语句" —— 说明越界了。
+出现"自己拼分页"、"自己判方言"、"自己切语句" —— 说明越界了。
+
+> 一处**必须**由插件自己做的：聚合目标系统已经给出的计数。`affected` 的多语句总量就是例子——
+> 驱动的 `RowsAffected()` 只保留最后一条语句，而数据库本身有真实计数
+> （SQLite `total_changes()`、PG 逐条 `CommandComplete`），把它们加起来是**读数**，不是造数。
+> 反过来，拿末条语句的计数冒充总量，才是越界（把"取不到"包装成"就是这样"）。
 
 ### 6.2 硬性品味条款
 
@@ -244,6 +249,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | 体积 | `CGO_ENABLED=0 go build -ldflags="-s -w"` 后 < 10MB，并记录实测值 |
 | 依赖审查 | 宿主 `go.mod` 出现 go-plugin / gRPC / protobuf 即失败；插件出现自研协议痕迹需人工复核 |
 | 端到端 | `bash scripts/acceptance-db.sh sqlite` 全通过（建连 / DDL / DML / 查询 / 多语句 / 复合语句 / 错误保真 / 协议） |
+| 出参契约 | `loom schema <cap>` 的 `output` 与真实 `result` 逐键一致（`go test ./internal/cli -run OutputSchema\|SchemaDeclared`） |
 
 提交纪律：文档与代码一起攒在工作区，**门禁全绿后一次性提交**；不提交"半绿"状态。
 

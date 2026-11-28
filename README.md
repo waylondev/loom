@@ -101,6 +101,19 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 
+**result 的形状由 `loom schema` 自己交代**，而且是同一份定义生成的（不是两份人工维护的文档）：
+
+```powershell
+.\loom.exe schema db.write     # → {"output":{"properties":{"affected":{"type":"integer"}},"required":["affected"]}, ...}
+.\loom.exe schema file.open    # → {"output":{"properties":{"data":{"type":"string","contentEncoding":"base64"}, ...
+```
+
+两条硬规则，agent 侧照做即可：
+
+- **数组恒为 `[]`**，永不是 `null`；
+- **二进制恒为 base64 字符串**（`file.open.data`、`mq.consume.messages[].key|value`）——把任意字节当文本直出会静默损坏成 U+FFFD，所以不做。
+
+
 ---
 
 ## 快速开始（Hello, DB）
@@ -243,14 +256,14 @@ $env:GOPROXY='https://goproxy.cn,direct'
 
 gofmt -l .                 # 必须为空
 go vet ./...
-go test ./...              # 宿主全部包
+go test ./...              # 宿主全部包（含出参契约：schema 声明 == 真实 result）
 # 每个插件是独立 module，需各自执行：
 cd plugins/db-file; go test ./...; cd ..\..
 # （db-postgres / db-redis / mq-kafka / file-sftp / echo 同理）
 
 # 体积门禁（I9：<10MB）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,280,192 B）
+(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,276,608 B）
 
 # 完整客户端验收
 bash scripts/acceptance-db.sh sqlite

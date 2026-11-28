@@ -161,7 +161,7 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,280,192 B ≈ 6.0MB**，ADR-011）
+  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,276,608 B ≈ 6.0MB**，ADR-011）
   - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07（$schema/properties/required/output/instances，ADR-016）
   - [x] `loom status` 显示插件 discovered/ready（生命周期状态机）
   - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
@@ -179,7 +179,7 @@ const (
   - [x] **多语句**：`INSERT a; INSERT b` 整串下发，`affected` 按驱动口径（`TestWriteMultiStatement`）
   - [x] **显式事务**：`BEGIN; …; COMMIT` 原样下发
   - [x] **错误原文保真**：表不存在/主键冲突 → `GENERIC` + 驱动原文（不残留 `db-file: ` 前缀，N16）
-  - [x] `guard.sqlParam` / `dialect` 声明与走私测试、splitter、classifier、fuzz 语料**全部删除**（ADR-027：随授权层下线）
+  - [x] 宿主侧不存在 `guard.sqlParam` / `dialect` 声明、splitter、classifier 或任何语句判定语料（ADR-027：授权归目标系统）
   - [x] **结构断言**：宿主 `internal/` 无 SQL 解析/分类代码；`ConnConfig` 无授权字段
   - [x] 环境最小化（T9）：`MinimalEnv` 白名单 + cookie；单测断言 `LOOM_*` 与 `PROD_PG_DSN` 不进插件环境
   - [x] 框架收敛（ADR-011/012）：db-file 与 echo 走完全相同的标准插件流程；宿主零驱动
@@ -219,7 +219,8 @@ const (
   - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索
   - [x] 脱敏：DSN 中密码在信封/stderr/审计中替换为 `***`
   - [ ] **审计接线**：`boundary_deny` / `write_invoke` / `write_result` / `credential_load` 从执行路径写入（当前只有 store + 读侧命令）
-  - [ ] 资源上限（`--limit` / `--max-bytes` / `--max-messages` 的插件侧 enforce；宿主不再钳位）
+  - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`）、`--max-messages`（1..1000）已生效；行数上限不设（`QueryRequest.Limit` 已按 ADR-032 删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
+  - [x] 出参契约：`output` 由 SDK 结果类型反射推导，命令面直接返回 SDK 类型（一份事实，ADR-031）
   - [ ] 三平台 CI：golden + 体积 + CGO=0 全绿
 
 ## 6. 实现顺序与依赖

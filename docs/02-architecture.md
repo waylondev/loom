@@ -156,7 +156,7 @@ instances:
   - 流序：依次 Open control / stdout / stderr；`Control.Ping` → `Dispenser.Dispense("loom")` 取 broker id → broker 新流写 id(LE32) 读 ack(==id)；
   - 业务 RPC 服务名 `"Plugin"`（`Plugin.Query` 等，不是 `loom.*`）；首个业务 RPC 为 `SdkVersion` 握手（0.x 全等）；
   - stdout 双信道监视（yamux 流 0 + fd1 管道尾部）→ 单 JSON 信封校验（ADR-006）。
-- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,280,192 B ≈ 6.0 MB**。
+- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,276,608 B ≈ 6.0 MB**。
 - **退出条件**：上游出现不依赖 gRPC 的轻量客户端时，整个 `internal/runtime` 客户端删除，改用上游。
 - **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，裸 TCP 回环）。
 
@@ -294,6 +294,25 @@ instances:
 - **result 构造纪律**：`result` 用 `map[string]any`、切片或**指针**，不用 struct 值——struct 值装进 `any` 后不可寻址，nil 切片补不成 `[]`。
 - **否决**：① 让插件返回非空占位——污染数据；② 每个 client 方法各写一遍——十余处重复；③ 每个结果类型单独处理——新增类型必漏。
 - **代价**：每个信封多一次反射遍历（纳秒量级）；`nil` 与 `[]` 的语义差别（"没有" vs "空"）在协议层被放弃——字段集恒定优先。
+
+### ADR-031 出参 schema 由 SDK 结果类型反射推导（一份事实）
+
+- **问题**：`result` 的形状曾经有**三份**事实来源——SDK 结果类型、命令面手写 `map[string]any`、`loom schema` 手写 `outputSchema` switch。三份已经漂了：schema 对 agent 声明 `file.write → {ok:boolean}`、`file.delete → {ok:boolean}`，实际返回 `{affected}` / `{deleted}`；`file.open` 把 `[]byte` 转成 `string`，二进制文件被静默替换为 U+FFFD。手写映射同时还在**丢字段**（`db.schema` 丢 `schema`/`kind`/`extra`，`file.list` 丢 `mod_time`）。
+- **决策**：
+  1. 能力 → 结果类型的映射**只留一张表**（`internal/cli/outschema.go` 的 `capabilityResultType`）；
+  2. `output` 由该类型**反射推导**：json tag 为属性名，无 `omitempty` 的进 `required`，`[]byte` → `string` + `contentEncoding:base64`，`time.Time` → `string`/`date-time`，`any` → `{}`；
+  3. 命令面**直接返回 SDK 结果类型**（指针），不再拼 map。
+- **理由**：契约（schema）、实现（命令面）、类型（SDK）物理上共用一份定义，不一致在结构上无法产生；同时删掉每个能力一段手写 map，代码更少。
+- **行为变更（记录在案）**：`file.open.data`、`mq.consume.messages[].key|value` 由"按 UTF-8 文本直出"改为 **base64**。这是修正而非退化——把任意字节当文本转出去会静默损坏数据，违反"不静默降级"（AGENTS §2.1）。
+- **否决**：① 只修那三处手写 map——下一个能力照样漂；② 让插件自述出参 schema——与 ADR-016「入参自述、出参由 SDK 类型推导」重复，且无法强制校验；③ 在宿主截断/裁剪结果去迁就 schema——那是替用户改数据。
+- **守护**：`TestSchemaDeclaredResultMatchesEnvelope`（真实 sqlite 跑 `db.*`，比对信封 `result` 的实际键集与 `loom schema` 声明的 `properties`/`required`）+ `TestOutputSchemaContract`（字段集与二进制编码的契约断言）。
+
+### ADR-032 删除 `QueryRequest.Limit`：上限属于语句，不属于宿主
+
+- **问题**：SDK 曾有 `QueryRequest.Limit`，但既没有 CLI flag，也没有任何插件读取——是纯预留字段。
+- **决策**：删除该字段。要限制行数，在 SQL 里写 `LIMIT`。
+- **理由**：留着它等于留了一个**陷阱**——将来要实现只能选两条路：宿主截断结果（违反「不静默截断」，且让"这个结果集完不完整"变成宿主说了算），或改写用户 SQL 加 `LIMIT`（违反「原样下发」，判定集再次与执行集分离）。AGENTS §6.2 的 YAGNI 条款在这里同时是架构约束。
+
 
 ## 6. 架构对需求的覆盖自查
 

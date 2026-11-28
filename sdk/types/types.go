@@ -33,8 +33,7 @@ func (r InstanceRequest) GetInstanceID() string { return r.InstanceID }
 
 type QueryRequest struct {
 	InstanceRequest
-	SQL   string `json:"sql"`
-	Limit int    `json:"limit,omitempty"` // 0=不限（结果集大小由调用方与驱动决定）
+	SQL string `json:"sql"`
 }
 
 type QueryResult struct {
@@ -54,7 +53,9 @@ type WriteRequest struct {
 
 // WriteResult 是写路径结果。
 type WriteResult struct {
-	// Affected 是驱动报告的受影响行数。多语句时为驱动自身的统计口径。
+	// Affected 是这次执行**真实变更的行数**，由目标系统自身的计数给出：
+	// SQLite 取 total_changes() 前后差值，PG 累加逐条 CommandComplete 的 tag。
+	// 多语句即各句之和——不是"最后一条语句的计数"。
 	Affected int `json:"affected"`
 }
 
@@ -83,6 +84,7 @@ type ConsumeRequest struct {
 	Wait        time.Duration `json:"wait"` // 能力语义时限（ADR-009）；宿主 --timeout 是另一回事
 }
 
+// Msg 是一条消息。Key/Value 是 []byte，信封里编码为 base64 字符串（理由同 ReadResult.Data）。
 type Msg struct {
 	Key       []byte    `json:"key,omitempty"`
 	Value     []byte    `json:"value"`
@@ -128,16 +130,21 @@ type ListResult struct {
 type OpenRequest struct {
 	InstanceRequest
 	Path     string `json:"path"`
-	MaxBytes int    `json:"max_bytes,omitempty"` // 宿主 guard 钳位上限（05 §3.6）
+	MaxBytes int    `json:"max_bytes,omitempty"` // 读取上限（05 §3.6）；插件按 LimitReader 截断并置 Trunc
 }
 
+// ReadResult 是文件内容。
+//
+// Data 是 []byte：信封里按 Go 的 JSON 惯例编码为 **base64 字符串**。
+// 这不是为了方便，而是唯一不损坏数据的选择——把任意字节当 UTF-8 文本转出去，
+// 二进制文件会被静默替换成 U+FFFD，而 agent 无从察觉。
 type ReadResult struct {
 	Data   []byte `json:"data"`
 	Trunc  bool   `json:"trunc,omitempty"`
 	Offset int64  `json:"offset,omitempty"`
 }
 
-// FileWriteRequest 是 file 写路径请求（Path 越界由宿主 guard 拦截 → PATH_VIOLATION）。
+// FileWriteRequest 是 file 写路径请求（Path 越界由宿主声明式边界拦截 → PATH_VIOLATION）。
 type FileWriteRequest struct {
 	InstanceRequest
 	Path string `json:"path"`
@@ -147,6 +154,11 @@ type FileWriteRequest struct {
 type DeleteRequest struct {
 	InstanceRequest
 	Path string `json:"path"`
+}
+
+// DeleteResult 是 file.delete 的结果。Deleted 恒为 true——失败会走 error 而不是这里。
+type DeleteResult struct {
+	Deleted bool `json:"deleted"`
 }
 
 type EmptyResult struct{}
