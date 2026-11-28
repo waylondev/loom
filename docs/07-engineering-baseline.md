@@ -7,27 +7,30 @@
 
 ## 1. 技术栈（选型即 ADR 的落点）
 
-| 层 | 选型 | 版本/理由 |
+| 层 | 选型 | 落点 |
 |---|---|---|
-| 语言 | Go | 本机 1.26.4；要求 >=1.22（泛型、slog、errors.Join 等） |
-| 插件基座 | hashicorp/go-plugin v1 | net/rpc 默认（ADR-001） |
-| CLI | spf13/cobra v1 | 命令树 + flag；零额外体积可观 |
-| 配置/策略 | gopkg.in/yaml.v3 | 读 config/plugin.yaml/策略 |
-| 语义版本 | Masterminds/semver/v3 | sdkVersion 约束解析 |
-| 日志 | 标准库 `log/slog` | 现代；零依赖（ADR-006） |
-| JSON Schema 校验 | santhosh-tekuri/jsonschema/v6（或 xeipuuv 旧版） | 校验 configSchema（draft-07）；v6 支持 2019-09，**须先实测 draft-07 兼容**（`$schema` 声明 + 子集特性），不兼容则用 xeipuuv v5 或裁剪 v6（L6，M1 前验证） |
-| 凭据 | 99designs/keyring v1（可选 tag） | 系统钥匙串（ADR-003） |
-| DB 驱动 | pgx/v5、go-sql-driver/mysql、sijms/go-ora v3、go-redis/v9 | 全纯 Go（ADR-002） |
-| MQ | segmentio/kafka-go、eclipse/paho.mqtt.golang | 纯 Go |
-| 文件 | pkg/sftp + golang.org/x/crypto/ssh | 纯 Go |
-| 构建/任务 | go-task 优先（Taskfile.yml）+ Makefile 兼容 | 跨平台统一；也可直接用 go build |
-| 发布 | goreleaser（跨平台产物 + 体积断言脚本） | 现代发布 |
-| 格式化/静态分析 | gofumpt、go vet、staticcheck、golangci-lint、govulncheck | CI 必须全绿 |
-| 测试 | 标准库 testing、go test -fuzz、testcontainers-go（可选集成）、golden file | 分见 08 |
+| 语言 | Go 1.26.4 | 宿主与全部插件；`CGO_ENABLED=0` |
+| 插件基座 | hashicorp/go-plugin v1.7.0（仅 `sdk/plugin`） | ADR-001 |
+| 插件 wire 客户端 | 自研极简 net/rpc（仅 yamux + stdlib） | ADR-011（唯一自研例外） |
+| CLI | spf13/cobra v1 | 宿主命令树 + flag |
+| 配置 | gopkg.in/yaml.v3 | 读 `config.yaml` / `plugin.yaml` |
+| 日志 | 标准库 `log/slog` | ADR-006（零依赖） |
+| 凭据 | github.com/zalando/go-keyring v0.2 | ADR-003（纯 Go，默认构建即启用，无 build tag） |
+| 文件型 SQL | modernc.org/sqlite v1.52 | `plugins/db-file`（纯 Go，CGO=0） |
+| PostgreSQL | jackc/pgx/v5 v5.7 | `plugins/db-postgres` |
+| Redis | redis/go-redis/v9 v9.24 | `plugins/db-redis` |
+| Kafka | segmentio/kafka-go v0.4 | `plugins/mq-kafka` |
+| SFTP | pkg/sftp + golang.org/x/crypto/ssh | `plugins/file-sftp` |
+| 测试服务端 | alicebob/miniredis（仅 `_test.go`） | 测试替身，不进产物 |
+| 构建/任务 | go-task（Taskfile.yml）+ Makefile 兼容 | 跨平台统一；也可 `go build` |
 
 > 选型硬门槛：任何新增依赖若引入 CGO/外部动态库 → 必须先 ADR + 评审（N7 第 4 行）。协议驱动只允许出现在插件模块（N8）。
+>
+> 表内即为**当前实际依赖**，与各 `go.mod` 一致。未列入的选型即未引入：宿主不解析语义版本（`SDKVersion` 0.x 全等比较，见 sdk/types）、不校验 JSON Schema（`config_schemas` 只合成不校验，ADR-016）。
+>
+> 后续待接驱动（MySQL / Oracle / MQTT）在落地时按 ADR-024 补入本表，不在表内预留。
 
-> **许可证事实（2026-11-28 复核，Round 3）**：全部选型均为**独立分发友好的宽松许可**——cobra(MIT)、yaml.v3(MIT+Apache-2.0)、semver/v3(MIT)、jsonschema/v6(BSD-2-Clause，支持 draft-7/6/4 + 2019-09/2020-12)、keyring(MIT)、pgx/v5(MIT)、go-sql-driver/mysql(MPL-2.0)、go-ora/v3(MPL-2.0)、go-redis/v9(BSD-2-Clause)、kafka-go(MIT)、paho.mqtt.golang(EPL-2.0 + EDL-1.0，*如对外分发需注意 EPL 的链接条款*)、pkg/sftp + x/crypto(MIT/BSD)、go-plugin(MIT)、goreleaser(MIT)。**例外**：golangci-lint 为 **GPL-3.0**，但它是**构建期 CI 工具**（不经链接、不进发布产物），对 loom 的许可无传染；如团队有 GPL 顾虑可换 staticcheck 组合替代。
+> **许可证事实**：全部依赖均为**独立分发友好的宽松许可**——cobra(MIT)、yaml.v3(MIT+Apache-2.0)、yamux(MPL-2.0)、go-keyring(MIT)、go-plugin(MIT)、modernc-sqlite(BSD-3-Clause)、pgx/v5(MIT)、go-redis/v9(BSD-2-Clause)、kafka-go(MIT)、pkg/sftp(BSD-2-Clause)、x/crypto(BSD-3-Clause)、miniredis(MIT，测试专用，不进产物)。无 GPL/AGPL 依赖。
 
 ## 2. 仓库与模块布局（ADR-007）
 

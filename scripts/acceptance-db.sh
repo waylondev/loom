@@ -134,7 +134,7 @@ else
   assert "B2 CREATE INDEX" 0 '"ok":true' -- L db write --instance app --sql "CREATE INDEX idx_notes_body ON notes (body)"
   assert "B3 ALTER TABLE ADD COLUMN" 0 '"ok":true' -- L db write --instance app --sql "ALTER TABLE notes ADD COLUMN tags TEXT"
   assert "B4 INSERT → affected:1" 0 '"affected":1' -- L db write --instance app --sql "INSERT INTO notes (body, score) VALUES ('hello', 10)"
-  assert "B5 多语句 INSERT（不切分，exit 0）" 0 '"ok":true' -- L db write --instance app --sql "INSERT INTO notes (body) VALUES ('m1'); INSERT INTO notes (body) VALUES ('m2')"
+  assert "B5 多语句 INSERT → affected:2（真实总和）" 0 '"affected":2' -- L db write --instance app --sql "INSERT INTO notes (body) VALUES ('m1'); INSERT INTO notes (body) VALUES ('m2')"
   assert "B6 两条都落库（证明未被截断）" 0 '"rows":[[2]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM notes WHERE body IN ('m1','m2')"
   assert "B7 显式事务 BEGIN/COMMIT" 0 '"ok":true' -- L db write --instance app --sql "BEGIN; INSERT INTO notes (body) VALUES ('tx1'); COMMIT"
   assert "B8 事务内写入生效" 0 '"rows":[[1]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM notes WHERE body='tx1'"

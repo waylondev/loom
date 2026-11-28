@@ -84,7 +84,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 |---|
 | 同一 db 实例上 `CREATE TABLE` / `INSERT` / `UPDATE` / `DELETE` / `CREATE TRIGGER … BEGIN …; … END` / 多语句脚本 / 显式事务均执行成功 |
 | `db query` 与 `db write` 的区别只有结果形态（`columns+rows` vs `affected`），不承载权限语义 |
-| 宿主源码不存在 SQL/Redis 分类器与写策略引擎（ADR-027 已删除 `internal/guard`、`internal/policy`） |
+| 宿主源码不存在 SQL/Redis 分类器与写策略引擎（ADR-027） |
 
 ### F8 声明式边界（不是规则引擎）
 
@@ -172,8 +172,8 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| 宿主源码不含写策略解析、写授权字段（`WriteAllowed`）、只读错误码（`READONLY_VIOLATION`） |
-| 仓库无 `write-policy.yaml` 相关代码与配置项（`LOOM_WRITE_POLICY` 已删除） |
+| 宿主源码不含写授权判定：无策略解析、无授权字段、无只读错误码 |
+| 仓库无策略文件与相关环境变量 |
 | 只读账号下写调用由目标系统拒绝：信封 `GENERIC` + 目标系统原文，非 loom 自造码 |
 | 无任何策略文件时 `db.write` 可直接执行（证明宿主未设闸门） |
 
@@ -183,7 +183,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| `types.ConnConfig` / `types.WriteRequest` 无任何授权字段（`WriteAllowed`、`Statements` 已删除） |
+| `types.ConnConfig` / `types.WriteRequest` 不含任何授权字段 |
 | 插件二进制与 SDK 不含 SQL/Redis 分类器、策略匹配逻辑 |
 | 对插件进程做行为审计：RPC 报文中无 `write_allowed`、`read_only`、策略字段 |
 
@@ -302,7 +302,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 ### N17 Library-First（不自研客户端）
 
-**MUST** 用官方或事实标准库与外部系统对话（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite …）。**MUST NOT** 自研协议实现：RESP 编解码、MySQL/PG 握手、HTTP 分帧、SQL 解析器、YAML 解析器。唯一记录的例外是宿主 go-plugin wire 兼容层（体积门禁，ADR-019）。
+**MUST** 用官方或事实标准库与外部系统对话（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite …）。**MUST NOT** 自研协议实现：RESP 编解码、MySQL/PG 握手、HTTP 分帧、SQL 解析器、YAML 解析器。唯一记录的例外是宿主 go-plugin wire 兼容层（体积门禁，ADR-011）。
 
 | 验收标准 |
 |---|
@@ -318,7 +318,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 术语 | 定义 |
 |---|---|
-| 空载二进制 | 宿主源码 + cobra + yaml.v3 + yamux + SDK 客户端（自研 go-plugin wire 兼容层，ADR-019）；不含任何协议驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
+| 空载二进制 | 宿主源码 + cobra + yaml.v3 + yamux + go-keyring + SDK 客户端（自研 go-plugin wire 兼容层，ADR-011）；不含任何协议驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
 | 空载体积 | 上述二进制 `-ldflags="-s -w"` 构建后的文件大小（压缩前） |
 | 平台固有差异白名单 | 见 [06-platform.md](06-platform.md)：路径分隔符、换行符、可执行扩展名；除此之外行为必须一致 |
 
@@ -337,7 +337,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | E5 | 宿主侧任何协议客户端直接调用（N8） |
 | E6 | 提供绕过目标系统授权的后门（强制可写开关、忽略 ACL 的连接参数等） |
 | E7 | 凭据明文落盘（N9 例外：0600 配置文件内联） |
-| E8 | 任何依赖引入 CGO/外部动态库（N7 白名单内例外需 ADR+评审；本项目唯一例外为 ADR-003 的 keyring `-tags` 构建，且不参与默认 CGO=0 断言） |
+| E8 | 任何依赖引入 CGO/外部动态库（无例外；当前全部依赖均为纯 Go） |
 
 ---
 

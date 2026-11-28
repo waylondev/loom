@@ -41,7 +41,7 @@
 - ❌ MCP Server / MCP Client、桌面端 / GUI / Web UI（需求 E1/E2）。
 - ❌ 运行时 `.so` 动态加载（E3）；协议库静态进宿主（E5）。
 - ❌ 任何一层（宿主 / 插件 / CLI flag）自行做授权判定（E4）；提供绕过目标系统授权的后门（E6）。
-- ❌ 自研协议客户端（Library-First，§2.2 AGENTS）；凭据明文成瘾式落盘（E7）；引入 CGO 外部库（E8，除 ADR-003 记录的 keyring 例外）。
+- ❌ 自研协议客户端（Library-First，§2.2 AGENTS）；凭据明文成瘾式落盘（E7）；引入 CGO 外部库（E8）。
 
 ## 6. 成功标准（产品层）
 
