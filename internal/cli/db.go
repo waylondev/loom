@@ -96,7 +96,7 @@ func runDBWrite(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.runWrite(sqlText, func(cl *runtime.Client) (any, error) {
 		return cl.RPC().Write(s.ctx, types.WriteRequest{
 			InstanceRequest: s.instReq(),
 			SQL:             sqlText,

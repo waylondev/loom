@@ -130,6 +130,24 @@ jobs:
           cd plugins/file-sftp
           CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-file-sftp .
 
+      - name: Build db-mysql plugin
+        shell: bash
+        run: |
+          cd plugins/db-mysql
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-db-mysql .
+
+      - name: Build db-oracle plugin
+        shell: bash
+        run: |
+          cd plugins/db-oracle
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-db-oracle .
+
+      - name: Build mq-mqtt plugin
+        shell: bash
+        run: |
+          cd plugins/mq-mqtt
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-mq-mqtt .
+
       - name: vet
         shell: bash
         run: |
@@ -139,7 +157,10 @@ jobs:
           (cd plugins/db-file && go vet ./...)
           (cd plugins/db-redis && go vet ./...)
           (cd plugins/db-postgres && go vet ./...)
+          (cd plugins/db-mysql && go vet ./...)
+          (cd plugins/db-oracle && go vet ./...)
           (cd plugins/mq-kafka && go vet ./...)
+          (cd plugins/mq-mqtt && go vet ./...)
           (cd plugins/file-sftp && go vet ./...)
 
       - name: unit tests (ubuntu race)
@@ -160,7 +181,10 @@ jobs:
           (cd plugins/db-file && go test ./...)
           (cd plugins/db-redis && go test ./...)
           (cd plugins/db-postgres && go test ./...)
+          (cd plugins/db-mysql && go test ./...)
+          (cd plugins/db-oracle && go test ./...)
           (cd plugins/mq-kafka && go test ./...)
+          (cd plugins/mq-mqtt && go test ./...)
           (cd plugins/file-sftp && go test ./...)
 
       - name: golden envelope shape

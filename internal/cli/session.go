@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
+	"github.com/loom-cli/loom/internal/audit"
 	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/credentials"
 	"github.com/loom-cli/loom/internal/envelope"
@@ -59,6 +61,9 @@ type session struct {
 	needConnect bool
 	ctx         context.Context
 	cancel      context.CancelFunc
+	// audit 是审计存储（05 §4）：惰性初始化，首次需要时打开 ~/.loom/audit.jsonl。
+	// 打开失败 → 保持 nil（审计失败不阻断调用，仅 Healthy 降级可观测）。
+	audit *audit.Store
 }
 
 // newSession 执行 L1（不拉起进程、不定位插件）：解析实例、装配超时上下文。
@@ -158,6 +163,22 @@ func (s *session) fail(code, msg string) *envelope.Envelope {
 	return envelope.FailOn(s.capability, s.instance, s.pluginID, code, msg, s.ms())
 }
 
+// auditLog 惰性打开审计存储并写一条记录（05 §4）。
+//
+// 审计是**可观测记录**，不是授权层：打开失败或写失败都不阻断调用，只在
+// Healthy() 里反映降级（doctor/审计自检可观测）。detail 在 audit.Store 侧统一脱敏。
+func (s *session) auditLog(ev audit.EventType, detail string) {
+	if s.audit == nil {
+		st, err := audit.New(filepath.Join(s.env.home, "audit.jsonl"))
+		if err != nil {
+			// 打开失败：本会话静默降级为无审计（不阻断调用，不反复重试）
+			return
+		}
+		s.audit = st
+	}
+	s.audit.Log(ev, s.instance, s.pluginID, s.capability, detail)
+}
+
 // connConfig 组装连接描述符。
 //
 // 值去向：
@@ -170,6 +191,15 @@ func (s *session) connConfig() (types.ConnConfig, error) {
 	credVals, err := credentials.ResolveAll(s.inst.Credentials)
 	if err != nil {
 		return types.ConnConfig{}, err
+	}
+	// 凭据装载审计（05 §4 触发点①）：只记**键名**，不记明文值。
+	if len(credVals) > 0 {
+		keys := make([]string, 0, len(credVals))
+		for k := range credVals {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // 稳定顺序，便于 diff/检索
+		s.auditLog(audit.EventCredentialLoad, "keys="+strings.Join(keys, ","))
 	}
 	params := map[string]string{}
 	for k, v := range s.inst.Config {
@@ -302,6 +332,23 @@ func (s *session) run(call func(*runtime.Client) (any, error)) *envelope.Envelop
 		return s.fail("PLUGIN_CRASHED", why)
 	}
 	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
+}
+
+// runWrite 是写命令的执行路径（05 §4 触发点②）：调用前记 write_invoke，
+// 结果后记 write_result（成功记 ok / 失败记原始错误文本）。
+//
+// 与 run 的唯一差异是审计接线——写操作是审计重点，读操作不记。命令面无需
+// 各自复制"记 invoke → 调 → 记 result"的顺序，统一收敛到这里。
+func (s *session) runWrite(detail string, call func(*runtime.Client) (any, error)) *envelope.Envelope {
+	s.auditLog(audit.EventWriteInvoke, detail)
+	env := s.run(call)
+	if env.OK {
+		s.auditLog(audit.EventWriteResult, "ok")
+	} else {
+		// 失败：记录原始错误（envelope.error.message 已由 typesMsg 保真，不包装）
+		s.auditLog(audit.EventWriteResult, "failed: "+env.Error.Message)
+	}
+	return env
 }
 
 // connectCode 把连接阶段错误规整为 CONNECT_FAILED（插件未给出具体码时）。

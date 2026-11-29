@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -140,10 +141,11 @@ func (s *Store) lockedAppend(r *Record) error {
 }
 
 // Log 写一条审计记录（失败置健康标志）。
+// detail 自动脱敏（sanitize：200 字符截断 + secret 形态替换），调用方无需预清洗。
 func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: detail}
+	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: sanitize(detail)}
 	if err := s.lockedAppend(r); err != nil {
 		s.ok = false // 审计通道降级：Healthy() 反映，供 doctor/审计自检
 	}
@@ -209,4 +211,16 @@ func mustMarshal(r *Record) []byte {
 		panic("audit marshal: " + err.Error())
 	}
 	return b
+}
+
+// sanitize 把 detail 脱敏成可落盘的摘要（05 §3.3）：
+// 200 字符截断 + 常见 secret 形态（sk-*、password=、Bearer、JWT、authorization 头）替换为 ***。
+// 只作用于审计 detail；错误消息本身（信封 message）不做脱敏（05 §2.4）。
+func sanitize(detail string) string {
+	if len(detail) > 200 {
+		detail = detail[:200]
+	}
+	// 常见 secret 形态（值侧替换；键名保留以便事后定位）
+	secretRe := regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_-]{6,}|password\s*=\s*\S+|passwd\s*=\s*\S+|Bearer\s+\S+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
+	return secretRe.ReplaceAllString(detail, "***")
 }

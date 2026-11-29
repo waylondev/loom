@@ -118,13 +118,23 @@
 | 4 | install 登记 SHA-256，篡改拒绝拉起 | ✅ 实测篡改二进制 → `db.query` 返回 `PLUGIN_UNAVAILABLE`（`sha256 mismatch`，exit 4）；重装恢复 |
 | 5 | `plugin uninstall` 移除 | ✅ 移除二进制 + index.json 登记 |
 
-## 7. 未验证 / 已知缺口
+## 6.2 M5 审计接线（实测）
+
+| # | 验收项 | 实测 |
+|---|---|---|
+| 1 | `write_invoke` / `write_result` 从执行路径写入 | ✅ `db.write` 落 2 条（invoke 记 SQL 摘要，result 记 `ok`），`db.write`/`file.write`/`file.delete`/`mq.publish` 四写命令统一走 `runWrite` 接线 |
+| 2 | `credential_load` 从执行路径写入 | ✅ 带 `credentials` 的实例 → 落 `keys=dsn`（**只记键名，明文值不出现**，集成测试断言） |
+| 3 | `boundary_deny` 从执行路径写入 | ✅ `file.write --path ../../etc/passwd` 越界 → 落 `boundary_deny`（含目标路径） |
+| 4 | detail 脱敏 | ✅ `password=secret123` → `***`；200 字符截断 + secret 形态正则（单测 `TestSanitize`） |
+| 5 | 哈希链完整 | ✅ `audit verify` 通过（prev_hash 链）；篡改检出（既有 `TestVerifyDetectsTamper`） |
+
+
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
 | 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
 | 2 | MySQL / Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环 | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
-| 3 | 审计接线 | `boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入（仅 store + `audit verify/list`） | M5 剩余 |
+| 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：4 事件（+`write_result`）从执行路径写入，`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |

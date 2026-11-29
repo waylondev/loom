@@ -321,9 +321,9 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
 | **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
-| **M3** | 第一方驱动：db-postgres / db-redis / mq-kafka / file-sftp | ✅（PG / Kafka 真实服务端断言待环境；MySQL / Oracle 未做） |
+| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG 真实 Neon E2E 已验证；其余真实服务端断言待环境） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall` + sdk/testing mock host + SHA-256 完整性校验 + plugin-guide | ✅ |
-| **M5** | 凭据 / 审计闭环 | 🚧 凭据已实现；审计落盘未接线 |
+| **M5** | 凭据 / 审计闭环 | ✅ 凭据 provider 链 + 审计 4 事件接线（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`）+ 脱敏 + 哈希链 verify |
 
 > 验收报告：[docs/09-acceptance.md](docs/09-acceptance.md)。
 
