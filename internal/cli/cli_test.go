@@ -640,5 +640,11 @@ func TestGoldenFiles(t *testing.T) {
 		if _, ok := m["metrics"]; !ok {
 			t.Errorf("%s: missing metrics (duration_ms 归一化)", e.Name())
 		}
+		// ADR-049：信封代数恒在且为当前代号
+		if v, ok := m["envelope_version"]; !ok {
+			t.Errorf("%s: missing envelope_version (ADR-049)", e.Name())
+		} else if v != float64(1) {
+			t.Errorf("%s: envelope_version=%v (want 1)", e.Name(), v)
+		}
 	}
 }

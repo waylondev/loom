@@ -1,4 +1,5 @@
 {
+  "envelope_version": 1,
   "ok": true,
   "command": "echo.echo",
   "instance": "main",

@@ -12,6 +12,12 @@ import (
 	"github.com/loom-cli/loom-sdk/types"
 )
 
+// EnvelopeSchemaVersion 是信封形状代号（ADR-050）。
+//
+// 只在**破坏性形状变更**（删字段/改名/改类型/改语义，03 §6.2）时递增；
+// 新增字段、新增 error.code、新增能力**不递增**（03 §6.1 兼容新增）。
+const EnvelopeSchemaVersion = 1
+
 // Envelope 是 stdout 唯一输出结构（03 §2.2）。
 //
 // 字段集恒定（03 §2.3「不省略字段，字段集恒定」）：成功与失败路径都必须
@@ -19,15 +25,16 @@ import (
 // `result`/`error` 用 null 表达"无"，`warnings` 为数组（无告警时 `[]`）。
 // 因此这里刻意**不使用** omitempty（H6 同源教训：omitempty 会吃掉 0 与空串）。
 type Envelope struct {
-	OK       bool     `json:"ok"`
-	Command  string   `json:"command"`
-	Instance string   `json:"instance"`
-	Plugin   string   `json:"plugin"`
-	Result   any      `json:"result"`
-	Warnings []string `json:"warnings"`
-	Error    *Err     `json:"error"`
-	Metrics  Metrics  `json:"metrics"`
-	ExitCode int      `json:"exit_code"`
+	EnvelopeVersion int      `json:"envelope_version"`
+	OK              bool     `json:"ok"`
+	Command         string   `json:"command"`
+	Instance        string   `json:"instance"`
+	Plugin          string   `json:"plugin"`
+	Result          any      `json:"result"`
+	Warnings        []string `json:"warnings"`
+	Error           *Err     `json:"error"`
+	Metrics         Metrics  `json:"metrics"`
+	ExitCode        int      `json:"exit_code"`
 }
 
 // Err 是信封 error 对象（03 §3.2）。
@@ -89,9 +96,9 @@ func Write(w io.Writer, env *Envelope) error {
 	b, err := json.Marshal(env)
 	if err != nil {
 		// 信封自身 marshaling 失败是宿主 bug——尽力输出最小信封（字段集仍恒定）
-		fallback := fmt.Sprintf(`{"ok":false,"command":%s,"instance":"","plugin":"","result":null,"warnings":[],`+
+		fallback := fmt.Sprintf(`{"envelope_version":%d,"ok":false,"command":%s,"instance":"","plugin":"","result":null,"warnings":[],`+
 			`"error":{"code":"GENERIC","message":"envelope marshal failed"},"metrics":{"duration_ms":0},"exit_code":1}`,
-			jsonEscape(env.Command))
+			EnvelopeSchemaVersion, jsonEscape(env.Command))
 		_, werr := io.WriteString(w, fallback+"\n")
 		return werr
 	}
@@ -107,6 +114,7 @@ func Write(w io.Writer, env *Envelope) error {
 //     是因为信封是所有结果的唯一汇聚点——宿主本地构造的结果（config show /
 //     status / schema）根本不经过插件解码，挂在解码点必漏。
 func normalize(env *Envelope) {
+	env.EnvelopeVersion = EnvelopeSchemaVersion // ADR-050：单点置值，覆盖全部构造器与降级路径
 	if env.Warnings == nil {
 		env.Warnings = []string{}
 	}

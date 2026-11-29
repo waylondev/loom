@@ -22,6 +22,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ```json
 {
+  "envelope_version": 1,
   "ok": true,
   "command": "db.query",
   "instance": "prod-pg",
@@ -38,6 +39,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ```json
 {
+  "envelope_version": 1,
   "ok": false,
   "command": "db.query",
   "instance": "prod-pg",
@@ -61,6 +63,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 | 字段 | 类型 | 语义 | 约束 |
 |---|---|---|---|
+| `envelope_version` | int | 信封 schema 代号（本版本恒为 `1`） | 必须出现；仅在**破坏性形状变更**时递增（ADR-050 / §6） |
 | `ok` | bool | 是否成功 | 必须出现 |
 | `command` | string | 命令路径：顶层命令为 `kind.capability`（如 `db.query`）；自省命令为 `schema`、`schema.<service>` 或 `schema.plugin.<plugin>`（§4） | 必须出现；与 `loom schema` 输出一致 |
 | `instance` | string | 实例名 | 服务类命令必须出现（ADR-008）；**豁免命令**（无 instance 语义：`version`/`status`/`plugin *`/`audit`/`doctor`/`init`/`config show`，及无参 `schema`）输出空串 `""`（不省略字段，字段集恒定） |
@@ -128,7 +131,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 `loom schema`（无参）返回**能力 → 合成 schema** 的映射：
 
 ```json
-{ "ok": true, "command": "schema", "instance": "", "plugin": "", "result": {
+{ "envelope_version": 1, "ok": true, "command": "schema", "instance": "", "plugin": "", "result": {
   "services": {
     "db.query": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -175,9 +178,9 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 ## 6. 契约演进规则（稳定性承诺）
 
-1. **向后兼容新增**：新增可选字段（如 `metrics` 增键）、新增 error.code、新增服务/能力 —— 允许，且必须同步本文件与 08。
+1. **向后兼容新增**：新增可选字段（如 `metrics` 增键）、新增 error.code、新增服务/能力 —— 允许，且必须同步本文件与 08；**不递增 `envelope_version`**。
 2. **禁止**：重命名字段、改变已有字段类型、改变退出码含义、让成功信封缺 `result`（可 null）。
-3. **破坏性变更**：必须走 ADR + N12 文档变更 + 主版本号提升（SemVer），且在 `loom schema` 的 `$comment` 或版本字段标注弃用期。
+3. **破坏性变更**：必须走 ADR + N12 文档变更 + 主版本号提升（SemVer），并**递增 `envelope_version`**（ADR-050），且在 `loom schema` 的 `$comment` 或版本字段标注弃用期。
 4. **Agent 端建议**：只解析你需要的字段；对未知字段保持容忍（`additionalProperties` 允许）。
 
 ## 7. 与 05/08 的一致性锚点

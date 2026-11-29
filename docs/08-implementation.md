@@ -38,15 +38,16 @@ loom/
 ```go
 // internal/envelope
 type Envelope struct {
+    EnvelopeVersion int    `json:"envelope_version"` // 信封代数（ADR-050；当前恒为 1）
     OK       bool         `json:"ok"`
     Command  string       `json:"command"`
     Instance string       `json:"instance"`
     Plugin   string       `json:"plugin"`
     Result   any          `json:"result"`
-    Warnings []string     `json:"warnings,omitempty"`
+    Warnings []string     `json:"warnings"`          // 永不 omitempty；无告警时 []
     Error    *EnvError    `json:"error"`
     Metrics  Metrics      `json:"metrics"`
-    ExitCode int          `json:"exit_code"` // 恒等于进程退出码（永不 omitempty）
+    ExitCode int          `json:"exit_code"`         // 恒等于进程退出码（永不 omitempty）
 }
 type EnvError struct { Code, Message string }   // Message = 目标系统/驱动原文（N16）
 type Metrics struct { DurationMs int64 `json:"duration_ms"` }
