@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-sdk
 
-go 1.26.4
+go 1.26.11
 
 // 本模块只被插件进程链接（sdk/plugin + sdk/client + sdk/types）。
 // sdk/client 与 sdk/types 零第三方依赖；go-plugin 仅 sdk/plugin 服务端使用。

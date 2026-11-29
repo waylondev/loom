@@ -221,7 +221,7 @@ discovered → manifest 校验通过 → spawned（进程拉起）→ handshake�
 
 | 命令 | 行为 | 校验 |
 |---|---|---|
-| `loom plugin init --kind db --driver mydb [--dir ./mydb]` | 生成 plugin.yaml + `go.mod` + `main.go` 骨架（含 mock 连接与测试） | 生成后立即 `go vet` 通过 |
+| `loom plugin init --kind db --driver mydb [--dir ./mydb]` | 生成 plugin.yaml + `go.mod` + `main.go` 骨架（含 mock 连接与测试）。**骨架即契约**：`output_schemas`/`write_capabilities`/`boundaries` 按 kind 预置完整，入参示范 `array`/`object`/`enum`/`default`，`.go` 写出前过 `go/format`，`go.mod` 的 `go` 指令取宿主自身版本 | 生成即 gofmt 合规；自带 `TestHostInvoke`（遍历全部能力 Invoke）与 `TestOutputSchemasMatchInvoke`（ADR-044 插件侧 golden 对账） |
 | `loom plugin build [--dir ./mydb]` | 构建出 `loom-plugin-db-mydb[.exe]`（CGO_ENABLED=0，-ldflags -s -w） | 产物命名合法、体积有上限告警 |
 | `loom plugin install [--dir ./mydb]` | 校验 manifest → 复制二进制到插件目录 → 写 `~/.loom/plugins/index.json` | sdkVersion 匹配、二进制可执行、capabilities 合法 |
 | `loom plugin uninstall <plugin>` | 从目录与 index 移除 | — |

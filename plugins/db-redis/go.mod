@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-plugin-db-redis
 
-go 1.26.4
+go 1.26.11
 
 require (
 	github.com/alicebob/miniredis/v2 v2.35.0

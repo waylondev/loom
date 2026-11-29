@@ -3,7 +3,7 @@
 // 本包是**宿主自研的 go-plugin v1.7.0 net/rpc 客户端**（agents.md §2.2）：
 // 不依赖 hashicorp/go-plugin 客户端库（它会连带 grpc/protobuf 依赖树，
 // 把宿主空载二进制推到 >10MB，破坏 N3）。通过复刻 go-plugin 的 wire 协议
-// （协议行 → TCP → yamux 复用 → Dispenser.Dispense → broker.Dial → net/rpc），
+// （协议行 → 按 network 段建连（tcp / unix socket）→ yamux 复用 → Dispenser.Dispense → broker.Dial → net/rpc），
 // 与 sdk/plugin（插件端，仍用 go-plugin 官方 Serve）完全兼容、插件零改动。
 //
 // 安全要点（T9/05 §3.2）：
@@ -48,7 +48,7 @@ type Client struct {
 	plugin string            // 日志/审计名（kind-driver）
 	bin    string            // 插件二进制路径
 	cmd    *exec.Cmd         // 子进程（Kill 用）
-	conn   net.Conn          // TCP（yamux 底层）
+	conn   net.Conn          // tcp / unix socket（yamux 底层）
 	mux    *yamux.Session    // 复用会话
 	ctrl   *rpc.Client       // control 流 rpc（Control.Ping/Quit）
 	rpc    *sdkclient.Client // 业务 rpc 客户端（dispense 后）
@@ -202,8 +202,8 @@ func (m *pluginStdout) RejectReason() string {
 // 握手序列（与 go-plugin client.go newRPCClient / NewRPCClient 一致）：
 //
 //  1. 注入 cookie 环境变量，spawn 子进程，StdoutPipe 读第一行（协议行）；
-//  2. 校验 core/api 协议版本 + 传输类型（仅 tcp / netrpc）；
-//  3. net.Dial TCP → yamux.Client（复用会话）；
+//  2. 校验 core/api 协议版本 + 协议类型（仅 tcp|unix / netrpc）；
+//  3. 按 network 段建连（tcp / unix socket）→ yamux.Client（复用会话）；
 //  4. 依次 Open control / stdout / stderr 三条流（服务端按此顺序 Accept）；
 //  5. rpc.NewClient(control)，调 "Control.Ping" 验证存活；
 //  6. 调 "Dispenser.Dispense"("loom") 拿 broker id；
@@ -261,21 +261,37 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 		return cleanup("handshake",
 			fmt.Errorf("incompatible api protocol: plugin=%d host=%d", proto.apiProto, apiProtocolVersion))
 	}
-	if proto.network != "tcp" || proto.protoType != "netrpc" {
+	if proto.protoType != "netrpc" {
 		return cleanup("handshake",
-			fmt.Errorf("unsupported transport %s/%s (want tcp/netrpc)", proto.network, proto.protoType))
+			fmt.Errorf("unsupported protocol %s/%s (want tcp|unix/netrpc)", proto.network, proto.protoType))
 	}
 
-	// 3. TCP + yamux
-	tcpAddr, err := net.ResolveTCPAddr("tcp", proto.addr)
-	if err != nil {
-		return cleanup("resolve", err)
+	// 3. 传输层 + yamux。
+	//    go-plugin 服务端按平台选监听器（v1.7.0 server.go:528）：Windows 用 tcp，
+	//    其余平台用 unix socket。宿主两种都必须能拨通——只认 tcp 会让 Linux/macOS
+	//    上的每个插件都停在握手（PLUGIN_UNAVAILABLE "unsupported transport unix/netrpc"）。
+	var conn net.Conn
+	switch proto.network {
+	case "tcp":
+		tcpAddr, err := net.ResolveTCPAddr("tcp", proto.addr)
+		if err != nil {
+			return cleanup("resolve", err)
+		}
+		conn, err = net.DialTCP("tcp", nil, tcpAddr)
+		if err != nil {
+			return cleanup("dial", err)
+		}
+		_ = conn.(*net.TCPConn).SetKeepAlive(true)
+	case "unix":
+		var err error
+		conn, err = net.Dial("unix", proto.addr)
+		if err != nil {
+			return cleanup("dial", err)
+		}
+	default:
+		return cleanup("handshake",
+			fmt.Errorf("unsupported transport %s/%s", proto.network, proto.protoType))
 	}
-	conn, err := net.DialTCP("tcp", nil, tcpAddr)
-	if err != nil {
-		return cleanup("dial", err)
-	}
-	_ = conn.SetKeepAlive(true)
 	cl.conn = conn
 	mux, err := yamux.Client(conn, nil)
 	if err != nil {

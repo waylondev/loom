@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
@@ -104,6 +106,16 @@ func scaffoldPlugin(dir, kind, driver string) ([]string, error) {
 
 	written := []string{}
 	for name, content := range files {
+		// 生成的 Go 代码必须**开箱 gofmt 合规**（门禁第一条就是 gofmt -l 为空），
+		// 而模板里的缩进靠人肉对齐迟早会偏——交给 go/format 定形，这样"生成即合规"
+		// 是机制而不是纪律。
+		if strings.HasSuffix(name, ".go") {
+			src, err := format.Source([]byte(content))
+			if err != nil {
+				return written, fmt.Errorf("%s: %w", name, err)
+			}
+			content = string(src)
+		}
 		full := filepath.Join(dir, name)
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			return written, err

@@ -341,7 +341,19 @@ func defaultHint(prop map[string]any) string {
 	if !ok || d == nil {
 		return ""
 	}
-	return "default: " + fmt.Sprint(d)
+	return "default: " + scalarText(d)
+}
+
+// scalarText 把 JSON 数字渲染成人读形式：float64 的整数值不能印成 1.048576e+06
+// （help 里要能直接抄成参数）。其他类型照 fmt.Sprint。
+func scalarText(v any) string {
+	if f, ok := v.(float64); ok {
+		if f == float64(int64(f)) {
+			return strconv.FormatInt(int64(f), 10)
+		}
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // withHint 把提示拼进 help 描述（描述为空时不留前导空格）。

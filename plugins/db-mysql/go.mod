@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-plugin-db-mysql
 
-go 1.26.4
+go 1.26.11
 
 require (
 	github.com/go-sql-driver/mysql v1.9.3

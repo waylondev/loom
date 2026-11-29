@@ -55,7 +55,7 @@ lint: vet
 	gofmt -l .
 
 fuzz:
-	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test ./internal/guard/ -fuzz=FuzzCheckDBSQL -fuzztime=30s
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test ./internal/pathroot/ -fuzz=FuzzWithin -fuzztime=30s
 
 golden:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin'

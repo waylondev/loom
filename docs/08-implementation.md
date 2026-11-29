@@ -149,7 +149,7 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,279,168 B ≈ 6.0MB**，ADR-011）
+  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（M1 实测 6,279,168 B；当前 7,179,264 B ≈ 6.85 MiB（Go 1.26.11，含 `plugin init` 的 `go/format`），见 09 §1，ADR-011）
   - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07（$schema/properties/required/output/instances，ADR-016）
   - [x] `loom status` 显示插件 discovered/ready（生命周期状态机）
   - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
@@ -213,7 +213,7 @@ const (
   - [x] **审计接线**：`boundary_deny`（`resolvePath` 越界）/ `write_invoke` + `write_result`（四写命令统一走 `runWrite`）/ `credential_load`（`connConfig` 凭据解析成功，只记键名）从执行路径写入；detail 统一脱敏（200 字符 + secret 形态，`audit.sanitize`）；审计写失败只降级 `Healthy`，不阻断调用（05 §4）
   - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`db.query` 的 `limit` 入参已按 ADR-032 语义删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
   - [x] 出参契约：`output` 由 SDK 结果类型反射推导，命令面直接返回 SDK 类型（一份事实，ADR-031）
-  - [x] 三平台 CI：matrix 三平台（ubuntu/macos/windows）+ golden + 体积 + CGO=0，build/vet/module-test 覆盖全部 9 插件（含 M3 的 db-mysql/db-oracle/mq-mqtt）；本地等价门禁全绿（真实 GitHub Actions 需远端环境，见 09 §7）
+  - [x] 三平台 CI：matrix 三平台（ubuntu/macos/windows）+ golden + 体积 + CGO=0，build/vet/module-test 覆盖 9 个能力插件与 echo 共 10 个 module（含 M3 的 db-mysql/db-oracle/mq-mqtt）；本地等价门禁全绿（真实 GitHub Actions 需远端环境，见 09 §8.6）
 
 ## 6. 实现顺序与依赖
 

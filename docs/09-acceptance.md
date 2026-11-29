@@ -1,6 +1,6 @@
 # 09. 验收报告（真实回归，无 mock）
 
-- 日期：2026-11-28 · 平台：Windows amd64（Git Bash）· Go 1.26.4 · `CGO_ENABLED=0`
+- 日期：2026-11-28（§8.10 修订 2026-11-29）· 平台：Windows amd64（Git Bash）· Go 1.26.11 · `CGO_ENABLED=0`
 - 口径：**ADR-027 / ADR-028 / ADR-029**（授权归目标系统 · 错误原文保真 · 规格驱动）
 - 复现：
   ```bash
@@ -14,24 +14,24 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **6,279,168 B ≈ 6.0 MB** < 10 MB（N3）✅ |
+| 宿主空载体积 | **7,179,264 B ≈ 6.85 MiB** < 10 MB（N3）✅（2026-11-29 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`） |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 9 插件全落地（db-file/postgres/mysql/oracle/redis、mq-kafka/mqtt、file-sftp）；真实 PG 经 Neon E2E 已验证；MySQL/Oracle/MQTT 代码+单测绿，真实服务端 E2E 待环境 |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；真实 PG 经 Neon E2E 已验证；MySQL / Oracle / MQTT 代码+单测绿，真实服务端 E2E 待环境 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端 E2E 部分待环境）· M4 ✅ · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
-| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力/加 kind ⚠️ 需动 7 处（ADR-037 §8.2）；能力天花板由 4 处降至 **2 处**（§8.3）；首个非 db/mq/file 生态 kind `cache` 已端到端实证（ADR-037） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端 E2E 部分待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 4 事件接线 + 哈希链 verify；三平台 CI 由 `ci.yml` 覆盖，云端结果待实跑） |
+| 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
 
 | 项 | 值 |
 |---|---|
-| 宿主二进制 | `dist/acceptance/loom.exe` = **6,279,168 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
-| 体积门禁 | <10 MB ✅（余量约 4.0 MB） |
-| 插件 | `echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind，ADR-037）、`db-file`、`db-postgres`、`db-redis`、`mq-kafka`、`file-sftp`（各独立 module） |
+| 宿主二进制 | `dist/consistency/loom.exe` = **7,179,264 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`，Go 1.26.11，2026-11-29 重建） |
+| 体积门禁 | <10 MB ✅（余量约 3.15 MiB） |
+| 插件 | 全部 10 个 module：`echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind）、`db-file`、`db-postgres`、`db-mysql`、`db-oracle`、`db-redis`、`mq-kafka`、`mq-mqtt`、`file-sftp` |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
 | 本机可用服务 | SQLite（文件型，零依赖）；**无 PG / Redis / Kafka 服务端** |
 
@@ -39,7 +39,7 @@
 
 | # | 验收项 | 结果 |
 |---|---|---|
-| 1 | `loom version` 输出信封，空载 <10 MB | ✅ 6.0 MB |
+| 1 | `loom version` 输出信封，空载 <10 MB | ✅ 当前 6.85 MiB（7,179,264 B；M1 时为 6.0 MB，见 §1 体积行） |
 | 2 | `loom schema` 列出能力并合成 draft-07（`$schema`/`properties`/`required`/`output`/`instances`，**无授权字段**） | ✅ |
 | 3 | `loom status` 生命周期 discovered→ready | ✅ |
 | 4 | 信封字段集恒定、`exit_code` 恒等 | ✅（含 cobra 兜底路径） |
@@ -77,8 +77,8 @@
 | 插件 | 驱动 | 单测 | 真实服务 E2E |
 |---|---|---|---|
 | `db-file` | modernc.org/sqlite（纯 Go） | ✅ 全绿 | ✅ 本地文件库，见 §4 |
-| `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ⚠️ 本机无 PG：`CONNECT_FAILED`(5)、`BAD_ARGUMENT`(2) 已验，rows 断言待补 |
-| `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ⚠️ 本机 6379 无监听：`CONNECT_FAILED`(5) 已验 |
+| `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ✅ **真实 Neon PG 17.12**：`acceptance-pg.ps1` 48 PASS / 0 FAIL / 2 WARN（CRUD / DDL / 事务回滚 / 列自省 / 多语句 affected / 错误保真；WARN 为 COPY 输入流与 pooler 会话断言） |
+| `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ⚠️ 本机 6379 无监听：`CONNECT_FAILED`(5) 已验；真实实例往返未验（需 `REDIS_DSN` / `LOOM_TEST_REDIS_DSN`） |
 | `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ⚠️ 本机无 broker：`CONNECT_FAILED`(5) 已验 |
 | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 单测即真实协议 |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ⚠️ 真实 MySQL E2E 待服务环境（DSN `multiStatements` + `AllRowsAffected` 逐句累加已单测） |
@@ -132,7 +132,7 @@
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
-| 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
+| 1 | 真实 Redis / Kafka E2E | 服务端断言未闭环（**PG 已闭环**，见 §5） | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
 | 2 | MySQL / Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环 | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：4 事件（+`write_result`）从执行路径写入，`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
@@ -215,7 +215,7 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,507,008 B = 6.21 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150–360s，取决于是否重建插件）；12 个 module（sdk + 10 插件）全绿；宿主 **7,179,264 B = 6.85 MiB**（2026-11-29 重建，Go 1.26.11；`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
 
 ### 8.7 出参对账（ADR-044，已实现）
 
@@ -263,3 +263,51 @@
 - `loom schema file.write` → `"audit_class":"write"`、`"boundaries":[{"param":"path","source":"root"}]`、`"instances":[]`（插件/实例缺失但命令存在）
 - `loom schema db.query` → `"audit_class":"read"`、`"plugin":"db:file"`、`instances` 含 `local` 与 `neon`
 - `loom schema plugin file:sftp` → `write_capabilities:["file.write","file.delete"]` + `boundaries:[{param:"path",source:"root"}]`
+
+### 8.10 文档-实现一致性修订（2026-11-29）
+
+本轮只做"消除矛盾"，不改任何对外行为（信封字段、退出码、能力面均未变）：
+
+| # | 矛盾 | 处理 |
+|---|---|---|
+| 1 | CI / Makefile / Taskfile 的 fuzz 目标指向已随 ADR-027 删除的 `internal/guard`（`FuzzCheckDBSQL`）——该 job 必红 | 三处统一改为 `internal/pathroot -fuzz=FuzzWithin`，并**新增该 fuzz 目标**（断言：不 panic、成功结论必在 root 内、失败只返回 `PluginError`） |
+| 2 | `07 §2` 目录树仍列 `guard` / `policy`，与 `08 §2.1`「没有 guard/policy」矛盾 | 目录树改为实际包集（audit/cli/config/credentials/envelope/pathroot/registry/runtime/schemacheck），并写明不存在 guard/policy |
+| 3 | `07 §1` 依赖表缺 MySQL / Oracle / MQTT，且写"待接驱动落地时补入"——三者早已落地 | 补入三行（go-sql-driver/mysql、go-ora/v3、paho.mqtt），删除过时说明 |
+| 4 | `07 §3` CI 表描述 golangci-lint / testcontainers e2e / goreleaser，实际工作流没有 | 表改为实际 4 个 job；未接入项单列 §3.1「计划中（不当门禁）」 |
+| 5 | echo 插件 manifest 携带 `guard{SQL_param}`，与 04 §3.2「manifest 没有 guard 字段」矛盾 | 删除该字段与类型；宿主 `registry.Manifest` 本就不含此字段，删除后行为不变（golden/混沌测试复验） |
+| 6 | M5 状态三处不一致（README ✅ / 09 §1 ⚠️ / docs/README 未实现） | 统一为「M5 ✅ 凭据+审计闭环；三平台 CI 由 ci.yml 覆盖，云端结果待实跑」 |
+| 7 | `09 §5` 说 db-postgres 真实 E2E 待补，`09 §8.6` 与 README 说 Neon 48 PASS | §5 改为 ✅ 并指向 §8.6；§7 缺口表同步收窄为 Redis/Kafka（PG 已闭环） |
+| 8 | 宿主体积多处不同数（6,279,168 / 6,507,008 / 6.0 MB） | 以 2026-11-29 本机重建的 **7,179,264 B（6.85 MiB，Go 1.26.11，含 `plugin init` 的 `go/format`）** 为准，README / 02 / 08 / 09 同步；02 ADR-011 保留 ADR 当时数值并注明"当前实测见 09" |
+| 9 | README 声称 db-redis「真连 DSN、命令往返」，`09 §5` 说明本机无监听、仅 miniredis 作测试服务端 | README 改为与 09 §5 一致的表述（真实实例往返待 `REDIS_DSN`） |
+| 10 | `10-capability §1` 仍以「入参只有标量 / schema 无自动校验」为待撞墙项，而 ADR-043/044 已修 | 表与结论改为只剩「出参公共骨架」（3.2），并注明 3.1/3.3 已实现 |
+| 11 | `sdk/types` 注释把 gob 注册归到已被取代的 ADR-037 | 改为 ADR-039（gob 注册与 JSON 归一化的出处） |
+| 12 | 上述矛盾都是"改代码忘改文档"，没有任何机制拦截 | 新增 `internal/cli/docs_test.go::TestDocsConsistentWithTree`：断言 07 §2 目录树 ↔ 磁盘 `internal/*`、`plugins/*` ↔ 07 §2 与 README 清单、已删除包名（guard/policy）只允许以否定句出现、`docs/*.md` 内部链接不 404；随 `go test ./...` 进入 CI（07 §3 build-vet-test） |
+
+| 13 | `06 §1` 与 ADR-011 写"localhost TCP、非 Unix socket"，而 `runtime.Spawn` 实际按平台支持 unix socket（只认 tcp 会让 Linux/macOS 上每个插件停在握手） | 06 §1、ADR-011 与 `internal/runtime` 注释一并改为"Windows 用 tcp，Linux/macOS 用 unix socket，宿主两种都拨通" |
+| 14 | Go 指令已升到 1.26.11（go.mod / go.work / 11 个模块），09 抬头仍写 Go 1.26.4、CI 各 job 仍钉 1.26.4 | 09 抬头改 1.26.11；CI 统一 `go-version-file: go.mod`，与 07 §1"go.mod 是版本唯一来源"一致 |
+
+8.10 当时的复验命令：`gofmt -l .`（空）、`go vet ./...`（通过）、`go test ./...`（宿主 7 包全绿，含新增文档一致性测试）、`go test ./internal/pathroot -fuzz=FuzzWithin -fuzztime=15s`（PASS，44k execs / 0 fail）、`sdk` 与 10 个插件 module `go test ./...`（全绿）、`go build -ldflags="-s -w"`（7,179,264 B）。
+
+### 8.11 `plugin init` 骨架即契约（ADR-047）
+
+**已验证**（本机 go1.26.11，五种 kind 各在干净目录 `loom.exe plugin init --driver sk` 生成后 `go mod edit -replace` + `go mod tidy`）：
+
+| kind | `gofmt -l .` | `go vet ./...` | `go test ./...` |
+|---|---|---|---|
+| db | 空 | 0 | ok（2.79s） |
+| mq | 空 | 0 | ok（2.91s） |
+| file | 空 | 0 | ok（3.81s） |
+| demo | 空 | 0 | ok（3.07s） |
+| vector | 空 | 0 | ok（3.35s） |
+
+**对账机制双向有效**：把 file 骨架 `file.open` 的 `"trunc": false` 改成 `"truncated"` → `go test` 报 `file.open: result 缺少 required 键 "trunc"` + `出现未声明键 "truncated"`；复原后 ok。
+
+**端到端**（`file:sk` 骨架 `plugin build` + `plugin install`；instance `fsk` 只配 `root`，无 `dsn`）：
+
+- `file open --help` → `--max-bytes int (default: 1048576)`、`--offset int (default: 0)`（`scalarText` 消除了 `1.048576e+06`）
+- `file open --instance fsk --path ok.txt` → `{"ok":true,...,"result":{"data":"","offset":0,"trunc":false},"exit_code":0}`（"dsn 或 params 至少一个"新判据生效，不再 `CREDENTIAL_NOT_FOUND`）
+- `file open --instance fsk --path ../../etc/passwd` → `{"code":"PATH_VIOLATION",...}` exit 3
+- `loom schema file.write` → `audit_class:"write"`、`boundaries:[{"param":"path","source":"root"}]`、`plugin:"file:sk"`、`instances:[]`
+
+**门禁**：宿主 8 包全绿（`internal/cli` 181s）、10 个插件 module 全绿（echo 无测试文件）、`gofmt -l .` 空、`go vet ./...` 通过、体积 **7,180,288 B（6.85 MiB）**、`acceptance-db.sh sqlite` **31 PASS / 0 FAIL**。
+

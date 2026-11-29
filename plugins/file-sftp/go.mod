@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-plugin-file-sftp
 
-go 1.26.4
+go 1.26.11
 
 require (
 	github.com/loom-cli/loom-sdk v0.0.0

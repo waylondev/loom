@@ -120,9 +120,9 @@ tasks:
       GOPROXY: "{{.GOPROXY}}"
 
   fuzz:
-    desc: fuzz 冒烟（guard 语料；30–60s 短跑，CI 用）
+    desc: fuzz 冒烟（pathroot 路径边界不变量；30–60s 短跑，CI 用）
     cmds:
-      - go test ./internal/guard/ -fuzz=FuzzCheckDBSQL -fuzztime=30s
+      - go test ./internal/pathroot/ -fuzz=FuzzWithin -fuzztime=30s
     env:
       CGO_ENABLED: "{{.CGO_ENABLED}}"
       GOPROXY: "{{.GOPROXY}}"

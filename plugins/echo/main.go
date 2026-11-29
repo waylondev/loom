@@ -35,7 +35,6 @@ type manifest struct {
 	// ADR-043：写路径与声明式边界由插件自述（宿主只做机制）。echo 两者皆无。
 	WriteCapabilities []string        `json:"write_capabilities,omitempty"`
 	Boundaries        []manifestBound `json:"boundaries,omitempty"`
-	Guard             guard           `json:"guard"`
 }
 
 // manifestBound 是 manifest 里的一条边界声明（ADR-043）；结构与宿主 registry.Boundary 对齐。
@@ -43,10 +42,6 @@ type manifestBound struct {
 	Capability string `json:"capability,omitempty"`
 	Param      string `json:"param"`
 	Source     string `json:"source"`
-}
-
-type guard struct {
-	SQLParam string `json:"sql_param"`
 }
 
 // echoImpl 是 echo 能力实现（Handler 接口，ADR-041）。
@@ -109,7 +104,8 @@ func main() {
 					"required": ["message"]
 				}`),
 			},
-			Guard: guard{SQLParam: ""}, // echo 无 SQL 能力；留空合法
+			// manifest 不含授权字段：能否写由目标系统决定（ADR-027 / 04 §3.2）。
+			// echo 无 SQL 能力，故也无 write_capabilities / boundaries。
 		}
 		b, _ := json.Marshal(m)
 		fmt.Println(string(b))

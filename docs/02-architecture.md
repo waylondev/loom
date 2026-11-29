@@ -123,7 +123,7 @@ instances:
 ### ADR-001 插件基座与传输模式：hashicorp/go-plugin + net/rpc
 
 - **决策**：插件基座用 hashicorp/go-plugin；传输层用其**默认 net/rpc 模式**（非 gRPC）。
-- **理由**：net/rpc 模式不引入 `google.golang.org/grpc` + protobuf 依赖树——该依赖树会把空载二进制推到 12–16MB，破坏 N3。go-plugin 子进程 RPC 在 Linux/macOS/Windows 行为一致（localhost TCP，非 Unix socket 专属）。
+- **理由**：net/rpc 模式不引入 `google.golang.org/grpc` + protobuf 依赖树——该依赖树会把空载二进制推到 12–16MB，破坏 N3。go-plugin 子进程 RPC 在 Linux/macOS/Windows 行为一致，但**传输不同**：Windows 为 localhost TCP，Linux/macOS 为 unix socket（宿主按握手 network 段建连，两种都支持）。
 - **前提**：插件语言锁定 Go（ADR-038）。gob 序列化因此不是「跨语言受限」而是**特性**——它让请求/响应类型由编译器保证、参数形状不会在运行时漂（ADR-031 的类型安全根基）。跨语言互操作不是目标，不存在「非 Go 插件」这条演进线。
 
 ### ADR-003 凭据引用：env / file / keyring，fail-closed
@@ -177,13 +177,13 @@ instances:
 
 - **问题**：N3 要求空载宿主 <10MB；而直接 import go-plugin 客户端库的空程序实测 **10.66MB**——单这一条依赖就撞破门禁。
 - **决策**：**宿主（cmd/loom + internal/ + sdk/client + sdk/types）禁止 import go-plugin / gRPC / protobuf**；在 `internal/runtime` + `sdk/client` 实现极简 net/rpc 客户端，wire 协议与 go-plugin v1.7.0 服务端**完全兼容**（插件侧零改动）：
-  - 握手：magic-cookie env → 协议行 `core|api|tcp|addr|netrpc|`（无 TLS 时第 6 段空）→ `net.DialTCP` + KeepAlive → yamux 会话；
+  - 握手：magic-cookie env → 协议行 `core|api|tcp|addr|netrpc|`（第 3 段是**服务端监听的 network**：Windows 为 `tcp`，Linux/macOS 为 `unix`；无 TLS 时第 6 段空）→ 按该段建连（`net.DialTCP` + KeepAlive / `net.Dial("unix")`）→ yamux 会话；
   - 流序：依次 Open control / stdout / stderr；`Control.Ping` → `Dispenser.Dispense("loom")` 取 broker id → broker 新流写 id(LE32) 读 ack(==id)；
   - 业务 RPC 服务名 `"Plugin"`（`Plugin.Query` 等，不是 `loom.*`）；首个业务 RPC 为 `SdkVersion` 握手（0.x 全等）；
   - stdout 双信道监视（yamux 流 0 + fd1 管道尾部）→ 单 JSON 信封校验（ADR-006）。
-- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**。
+- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**（本 ADR 落地时）；**当前实测 7,179,264 B ≈ 6.85 MiB**（2026-11-29，Go 1.26.11；`plugin init` 引入标准库 `go/format` 定形生成代码后较上一版 +0.65 MiB），见 [09 §1](09-acceptance.md)。
 - **退出条件**：上游出现不依赖 gRPC 的轻量客户端时，整个 `internal/runtime` 客户端删除，改用上游。
-- **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，裸 TCP 回环）。
+- **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，回环传输：tcp 或 unix socket）。
 
 ### ADR-012 文件型 SQL 插件：plugins/db-file
 
@@ -452,7 +452,7 @@ instances:
   1. 失去编译期类型安全（ADR-037 曾视此为否决元驱动的理由）——入参/出参形状由 manifest schema 自述 + 运行时 `map[string]any` 承载，拼错键名是运行期错误而非编译期。这是「自述数据」换「零宿主改动」的显式取舍。
   2. 插件需在 `Invoke` 里自校验入参（required/范围/语义），宿主不代劳（宿主不解释业务语义）——校验职责从宿主下放到插件。
 - **否决**：① 保留旧强类型迁移兼容代码——用户明确要求「不用保留迁移代码」，协议跃迁一次到位；② 为「能力签名」引入编译期代码生成——把自述数据又拽回代码，违背元驱动初衷。
-- **迁移面**：SDK（types/plugin/client/testing）+ 宿主（session/dynamic/schema/registry）+ 全部 9 个插件（db-file/db-postgres/db-mysql/db-oracle/db-redis/file-sftp/mq-kafka/mq-mqtt/echo/cache-memory）。插件迁移 = `sdkVersion 0.2.0` + 实现 `Handler` + 私有能力函数返回 `map[string]any` + manifest 加 `output_schemas` + 本地替换已删除的 `types.Table/Column/Entry/Msg` 等能力级类型。
+- **迁移面**：SDK（types/plugin/client/testing）+ 宿主（session/dynamic/schema/registry）+ 全部 10 个插件 module（db-file/db-postgres/db-mysql/db-oracle/db-redis/file-sftp/mq-kafka/mq-mqtt/echo/cache-memory）。插件迁移 = `sdkVersion 0.2.0` + 实现 `Handler` + 私有能力函数返回 `map[string]any` + manifest 加 `output_schemas` + 本地替换已删除的 `types.Table/Column/Entry/Msg` 等能力级类型。
 
 ### ADR-042 元驱动迁移后的四处契约缺口：命令树由 instance 驱动带来的盲区
 
@@ -547,7 +547,26 @@ instances:
 - **代价**：`schema` 现在会列出"插件未安装的兜底能力"（`instances: []`）。这比以前报 `unknown capability` 更准确：命令确实存在，缺失的只是插件/实例，调用会得到 `PLUGIN_UNAVAILABLE`。
 - **实测**：`loom schema file.write` → `audit_class:"write"`、`boundaries:[{"param":"path","source":"root"}]`、`instances:[]`；`loom schema db.query` → `audit_class:"read"`、`plugin:"db:file"`、`instances` 含 `local` 与 `neon`；`loom schema plugin file:sftp` 返回 `write_capabilities:["file.write","file.delete"]` + `boundaries:[{param:"path",source:"root"}]`。
 
-## 6. 架构对需求的覆盖自查
+### ADR-047 `plugin init` 骨架本身是契约：新插件从第一行起就是正确形状
+
+- **背景**：ADR-041/043/044/045/046 把声明面做厚之后，"新增一个驱动零宿主改动"成立的前提变成：作者必须在 manifest 里写对 `config_schemas` / `output_schemas` / `write_capabilities` / `boundaries`，否则宿主不会报错（声明缺失 = 该能力没有声明面），但 agent 会拿到一个"能跑却不可自省、不可对账"的插件。靠文档约定"你要写这些字段"是纪律，不是机制；而 `plugin init` 生成的骨架此前恰好把这几处留空（`output_schemas` 从未赋值、`write_capabilities`/`boundaries` 缺失、入参只示范了 `string`），即**脚手架在示范错误形状**。
+- **决策**：
+  1. **骨架生成即合规**：`.go` 文件写出前统一过 `go/format.Source`，`go.mod` 的 `go` 指令取宿主自身版本（`runtime.Version()` 去 `go` 前缀）。"生成的东西 gofmt 干净、能在作者这台机器上直接 `go test`"是机制不是纪律；写死版本号在工具链升级后会变成过期声明，高于本机时还会触发 `GOTOOLCHAIN` 下载（离线环境直接失败）。
+  2. **`buildManifest()` 是脚手架的唯一事实源**：`plugin validate` 打印的 manifest、`main_test.go` 的对账基准，都读同一个函数返回值；manifest struct 注释写明"这些字段是机制不是文档：写了才生效"。
+  3. **骨架按 kind 示范完整入参类型面**：`array<string>`（db.query 的 `args`、file 的批量 path）、`object`（mq.publish 的 `headers`、自定义 kind 的 `meta`）、`enum`（`format`/`if_exists`/`ack_mode`）、`default`（`offset`/`max_bytes`/`max_messages`）。作者照抄骨架即得到 ADR-045 的全部表达力。
+  4. **骨架自带插件侧 golden 对账**：`main_test.go` 的 `TestOutputSchemasMatchInvoke` 遍历每个能力 Invoke，断言 `output_schemas` 的 `required` 键齐全、无未声明键；`TestHostInvoke` 覆盖全部能力可调用。这就是 ADR-044 的插件侧门禁，从骨架第一天生效，而不是等宿主运行期在 `warnings` 里发现漂移。
+  5. **`write_capabilities` / `boundaries` 按 kind 预置**：db=`db.write`、mq=`mq.publish`、file=`file.write`/`file.delete` 各带 `path`/`root` 边界；自定义 kind 留空（边界取决于该 kind 的路径语义，作者必须自己想清楚，脚手架不替他猜）。
+  6. **`Connect` 判据放宽为"连接所需至少给了一样"**：`dsn` 或 `params` 非空即可。原骨架要求 `dsn` 必填，对 file/对象存储类 kind 是错误示范；且 instance 的 `root` 是**宿主的声明式边界**（进 `params`，pathroot 判定在宿主），插件既看不到也不需要它。
+  7. `plugin.example.yaml` 重写为完整声明面示例（`sdkVersion` 用常量、`write_capabilities`/`boundaries`/`enum`/`default` 带注释）。
+- **否决**：① 继续用 `fmt.Sprintf` 拼模板——生成的 Go 代码本身含 `%v`/`%q`，要一路 `%%` 转义，可读性和正确性双输，改用占位符替换（`phKind`/`phDriver`/… 常量）；② 让 `plugin init` 跑一遍 `go vet` 再交付——脚手架只需保证"格式合规 + 声明面完整"，编译验证属于作者的第一步 `go test`，宿主不该在 init 里调外部工具链；③ 用 `output_schemas` 只填占位 `{type:object}`——空壳声明会让对账形同虚设，宁可让骨架示范真实字段。
+- **实测**（`loom.exe plugin init --kind <k> --driver sk`，五种 kind 各在干净目录生成后 `go mod edit -replace` + `go mod tidy`）：
+  - `db / mq / file / demo / vector`：`gofmt -l .` 全部为空、`go vet ./...` 退出码 0、`go test ./...` 全部 `ok`；
+  - 漂移验证：把 file 骨架 `file.open` 返回的 `"trunc": false` 改成 `"truncated"` → `go test` 报 `file.open: result 缺少 required 键 "trunc"` 与 `出现未声明键 "truncated"`，FAIL；复原后 ok；
+  - 端到端（`file:sk` 骨架 build + install，instance `fsk` 仅配 `root`、无 `dsn`）：`file open --help` 显示 `--max-bytes (default: 1048576)`、`--offset (default: 0)`（`scalarText` 修掉了 `1.048576e+06` 的科学计数法）；`file open --instance fsk --path ok.txt` → `ok:true`（不再因 `dsn` 缺失/被当凭据引用报 `CREDENTIAL_NOT_FOUND`）；`--path ../../etc/passwd` → `PATH_VIOLATION` exit 3；`loom schema file.write` → `audit_class:"write"` + `boundaries:[{"param":"path","source":"root"}]` + `plugin:"file:sk"`、`instances:[]`。
+- **代价**：宿主引入 `go/format`，体积 6.21 MiB → 6.85 MiB（门禁 10MB 内）。这是"生成即合规"换来的唯一确定成本；若将来体积吃紧，替代方案是模板手写缩进并保持与 gofmt 一致（需一条 golden 测试盯住），而不是把格式化留给作者。
+- **边界**：骨架只示范**形状**，不示范业务语义。`impl.Invoke` 各分支返回 mock 空值——作者必须自己替换；`output_schemas` 与 mock 返回值的一致性由骨架自带测试保证，一旦作者改实现而忘改声明，插件自己的 `go test` 就会红。
+
+
 
 | 需求 | 落点 |
 |---|---|

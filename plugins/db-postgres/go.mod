@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-plugin-db-postgres
 
-go 1.26.4
+go 1.26.11
 
 require (
 	github.com/jackc/pgx/v5 v5.7.6
