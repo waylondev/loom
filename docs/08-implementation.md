@@ -190,7 +190,7 @@ const (
 
 ### M3 第一方插件（纯 Go）
 
-- 交付：db-postgres、db-redis、mq-kafka、file-sftp；mysql / oracle / mqtt 未交付。
+- 交付：db-postgres、db-redis、mq-kafka、file-sftp、db-mysql、db-oracle、mq-mqtt。
 - 验收：
   - [x] **db-postgres**：pgx v5；`pgx.QueryExecModeSimpleProtocol`（整串 SQL 原样给 PG，与 psql 一致）；无任何只读参数注入（`TestBuildConnConfigSimpleProtocol` 断言）；连接失败 → `CONNECT_FAILED`(5)，语句失败 → `GENERIC`(1) 且 message 为 PG 原文
   - [x] **db-redis**：`redis/go-redis/v9` 真连 `ConnConfig.DSN`（无本地替代后端，ADR-024）；命令按行（redis-cli 批模式）；`affected` = 成功命令条数；权限归 Redis ACL；错误原文透传
@@ -201,7 +201,9 @@ const (
   - [x] 新增驱动零宿主改动：db-postgres / mq-kafka / file-sftp 三个 module 从零接入，宿主仅复用既有 L1–L5，无 driver 分支
   - [x] **`db query` / `db write` 只是结果形态**：CLI E2E 用 `db.query` 执行写命令（Redis `SET`）成功 → 证明通道不承载权限
   - [ ] **真实 PG / Kafka 服务端 E2E**：rows/messages 断言待有服务环境（本机无 PG/broker；Redis 需 `LOOM_TEST_REDIS_DSN`）
-  - [ ] **db-mysql / db-oracle / mq-mqtt**：未实现（F1/F2 的能力面缺口，M3 剩余）
+  - [x] **db-mysql**：`go-sql-driver/mysql`（官方）；DSN 自动追加 `multiStatements=true`（完整客户端需多语句，驱动默认禁）；多语句 affected 用 `sql.Conn.Raw` 下探 `mysql.Result.AllRowsAffected` 逐句累加（`TestNormalizeDSNMultiStatements`）；列自省 `information_schema.tables JOIN columns`；错误分类 `CONNECT_FAILED`/`GENERIC`（`TestQueryErrClassify`）
+  - [x] **db-oracle**：`sijms/go-ora`（纯 Go、免 CGO、免 Instant Client，保持 `CGO_ENABLED=0` 约束）；DSN `oracle://…`；多语句/PL/SQL 用 `BEGIN … END;` 由服务端执行；列自省 `user_tables JOIN user_tab_columns`；TNS 网络类错误（`ORA-12xxx`/`no listener`）→ `CONNECT_FAILED`（`TestQueryErrClassify`）
+  - [x] **mq-mqtt**：`eclipse/paho.mqtt.golang`（Eclipse 官方）；MQTT 无 offset/partition/group 语义，`ConsumeResult.NextOffset` 如实退化为"本批收到条数"的观测游标（不伪造持久游标）；QoS 0/1/2 由 config 透传；一次性有界消费（wait 窗口内收 `MaxMessages` 条）
 
 ### M4 生态工具
 

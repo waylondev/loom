@@ -1,0 +1,352 @@
+// Command loom-plugin-db-mysql 是 MySQL 数据库插件（M3 第一方驱动）。
+//
+// 能力：db.query / db.write / db.schema。
+//
+// 完整客户端：SQL 原样交给 MySQL（不切分、不改写、不预设只读），与 mysql CLI 一致。
+// 多语句由 DSN 的 multiStatements=true 放行（go-sql-driver 默认禁多语句，是驱动层
+// 的注入防护默认值；loom 的"完整客户端"语义需要它显式打开，语义等同 mysql CLI 的
+// `--delimiter` 交互里逐条 `;` 提交）。
+//
+// 权限由 MySQL 账号（GRANT）决定，插件与宿主都不做二次授权判定。
+//
+// 子命令：
+//   - validate：输出 manifest JSON（宿主 registry.ReadManifest 调用；04 §3）
+//   - 无子命令：以 go-plugin 服务端身份启动（需 LOOM_AGENT_PLUGIN cookie）
+package main
+
+import (
+	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+	"github.com/loom-cli/loom-sdk/plugin"
+	"github.com/loom-cli/loom-sdk/types"
+)
+
+const (
+	kind       = "db"
+	driver     = "mysql"
+	version    = "0.1.0"
+	sdkVersion = "0.1.0"
+)
+
+// manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
+type manifest struct {
+	Kind          string                     `json:"kind"`
+	Driver        string                     `json:"driver"`
+	Version       string                     `json:"version"`
+	SDKVersion    string                     `json:"sdk_version"`
+	Capabilities  []string                   `json:"capabilities"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+}
+
+// engine 是每 instance 的连接。
+type engine struct {
+	db *sql.DB
+}
+
+// impl 是 db 能力实现（通配实例 "*"，ADR-012；per-instance 连接表自管，ADR-010）。
+type impl struct {
+	mu   sync.Mutex
+	conn map[string]*engine
+}
+
+// connFor 取 instance 连接（不存在 → UNKNOWN_INSTANCE）。
+func (i *impl) connFor(instanceID string) (*engine, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	e, ok := i.conn[instanceID]
+	if !ok {
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
+	}
+	return e, nil
+}
+
+// normalizeDSN 保证多语句放行。go-sql-driver 默认 multiStatements=false（注入防护），
+// 完整客户端需要整串多语句下发，故显式打开（与 mysql CLI 交互语义一致）。
+// 用户 DSN 已带该参数时不重复追加。
+func normalizeDSN(dsn string) string {
+	if strings.Contains(strings.ToLower(dsn), "multistatements") {
+		return dsn
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + "multiStatements=true"
+}
+
+// Connect 打开 per-instance 连接（幂等可重入：重复 Connect 先关旧连接）。
+func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
+	if cfg.DSN == "" {
+		return types.E(types.ErrBadArgument, "dsn 必须提供（instance config dsn 或 credentials.dsn）")
+	}
+	db, err := sql.Open("mysql", normalizeDSN(cfg.DSN))
+	if err != nil {
+		return types.E(types.ErrConnectFailed, err.Error())
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return types.E(types.ErrConnectFailed, err.Error())
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if old, ok := i.conn[instanceID]; ok {
+		_ = old.db.Close()
+	}
+	i.conn[instanceID] = &engine{db: db}
+	return nil
+}
+
+// norm 把 database/sql 扫描值归一化为 JSON 友好类型。
+func norm(v any) any {
+	switch t := v.(type) {
+	case []byte:
+		return string(t)
+	case nil:
+		return nil
+	case time.Time:
+		return t.UTC().Format(time.RFC3339Nano)
+	default:
+		return t
+	}
+}
+
+// Query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
+func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
+	e, err := i.connFor(req.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := e.db.QueryContext(ctx, req.SQL)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	defer rows.Close()
+	return rowsToResult(rows)
+}
+
+func rowsToResult(rows *sql.Rows) (*types.QueryResult, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	out := &types.QueryResult{Columns: cols, Rows: [][]any{}}
+	for rows.Next() {
+		raw := make([]any, len(cols))
+		dest := make([]any, len(cols))
+		for j := range raw {
+			dest[j] = &raw[j]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		row := make([]any, len(cols))
+		for j, v := range raw {
+			row[j] = norm(v)
+		}
+		out.Rows = append(out.Rows, row)
+	}
+	out.RowCount = len(out.Rows)
+	return out, rows.Err()
+}
+
+// Schema 返回表/视图清单 + 列定义（information_schema.tables JOIN columns）。
+func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
+	e, err := i.connFor(req.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	// 只列当前 schema 下的表/视图（information_schema 按连接默认库过滤）。
+	const q = `SELECT t.table_name, t.table_type, COALESCE(c.column_name,''), COALESCE(c.column_type,'')
+FROM information_schema.tables t
+LEFT JOIN information_schema.columns c
+       ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+WHERE t.table_schema = DATABASE()
+ORDER BY t.table_name, c.ordinal_position`
+	rows, err := e.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	defer rows.Close()
+	res := &types.SchemaResult{Tables: []types.Table{}}
+	idx := map[string]int{}
+	for rows.Next() {
+		var name, typ, colName, colType string
+		if err := rows.Scan(&name, &typ, &colName, &colType); err != nil {
+			return nil, err
+		}
+		ti, ok := idx[name]
+		if !ok {
+			ti = len(res.Tables)
+			idx[name] = ti
+			res.Tables = append(res.Tables, types.Table{Name: name, Kind: strings.ToLower(typ)})
+		}
+		if colName != "" {
+			res.Tables[ti].Columns = append(res.Tables[ti].Columns, types.Column{Name: colName, Type: colType})
+		}
+	}
+	return res, rows.Err()
+}
+
+// Write 执行写语句：SQL 原样交给 MySQL，一次 Exec（multiStatements=true）。
+//
+// affected 不能取 ExecContext 返回的 sql.Result.RowsAffected()：多语句时
+// go-sql-driver 只保留**最后一条**语句的结果（`INSERT a; INSERT b` → 只回末条的
+// 1，而非 2）。驱动其实为每条语句都记了 affected（mysql.Result.AllRowsAffected），
+// 但要用 sql.Conn.Raw 下探到 sqldriver.Execer 才能拿到——这与 SQLite 的
+// total_changes 差值、PG 的 ReadAll 累加是同构的第三种取法，都不切分 SQL。
+func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
+	e, err := i.connFor(req.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 优先走 Raw：拿 mysql.Result.AllRowsAffected()（逐条语句的真实变更行数之和）。
+	if affected, ok := i.rawAffected(ctx, e, req.SQL); ok {
+		return &types.WriteResult{Affected: int(affected)}, nil
+	}
+
+	// 退化路径：Raw 不可用时按驱动口径（末条语句）。
+	result, err := e.db.ExecContext(ctx, req.SQL)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	affected := int64(0)
+	if result != nil {
+		if n, aerr := result.RowsAffected(); aerr == nil {
+			affected = n
+		}
+	}
+	return &types.WriteResult{Affected: int(affected)}, nil
+}
+
+// rawAffected 用 sql.Conn.Raw 下探 sqldriver.Execer，取 mysql.Result.AllRowsAffected
+// 之和。驱动或后端不支持时返回 ok=false，调用方退化到 ExecContext 口径。
+func (i *impl) rawAffected(ctx context.Context, e *engine, sqlText string) (int64, bool) {
+	c, err := e.db.Conn(ctx)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = c.Close() }()
+
+	var sum int64
+	ok := false
+	rawErr := c.Raw(func(dc any) error {
+		ex, isExecer := dc.(sqldriver.Execer)
+		if !isExecer {
+			return nil
+		}
+		res, err := ex.Exec(sqlText, nil)
+		if err != nil {
+			return err
+		}
+		// mysql.Result 暴露 AllRowsAffected：逐条语句的真实 affected。
+		if mr, is := res.(interface{ AllRowsAffected() []int64 }); is {
+			for _, n := range mr.AllRowsAffected() {
+				sum += n
+			}
+			ok = true
+			return nil
+		}
+		// 退化：单结果 RowsAffected。
+		if res != nil {
+			if n, aerr := res.RowsAffected(); aerr == nil {
+				sum = n
+				ok = true
+			}
+		}
+		return nil
+	})
+	if rawErr != nil || !ok {
+		return 0, false
+	}
+	return sum, true
+}
+
+// Close 关闭 per-instance 连接。
+func (i *impl) Close(ctx context.Context, instanceID string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if e, ok := i.conn[instanceID]; ok {
+		_ = e.db.Close()
+		delete(i.conn, instanceID)
+	}
+	return nil
+}
+
+// queryErr 只决定 error.code（连接已坏 → CONNECT_FAILED，其余 → GENERIC），
+// message 保留 MySQL 的原始报错文本。
+func queryErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "connection") ||
+		strings.Contains(lower, "dial tcp") ||
+		strings.Contains(lower, "refused") {
+		return types.E(types.ErrConnectFailed, msg)
+	}
+	return types.E(types.ErrGeneric, msg)
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "validate" {
+		fmt.Println(string(mustJSON(manifestJSON())))
+		return
+	}
+	plugin.Serve(plugin.Meta{Kind: kind, Driver: driver, Version: version, SDKVersion: sdkVersion},
+		map[string]any{"*": &impl{conn: map[string]*engine{}}})
+}
+
+func manifestJSON() manifest {
+	return manifest{
+		Kind:       kind,
+		Driver:     driver,
+		Version:    version,
+		SDKVersion: sdkVersion,
+		Capabilities: []string{
+			"db.query", "db.write", "db.schema",
+		},
+		ConfigSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"required": ["sql"],
+				"properties": {
+					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）" }
+				},
+				"additionalProperties": false
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"required": ["sql"],
+				"properties": {
+					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" }
+				},
+				"additionalProperties": false
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
+				"additionalProperties": false
+			}`),
+		},
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "manifest marshal:", err)
+		os.Exit(1)
+	}
+	return b
+}
