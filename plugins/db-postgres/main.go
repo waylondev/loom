@@ -48,6 +48,16 @@ type manifest struct {
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
 	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
+	// ADR-043：写路径与声明式边界由插件自述（宿主只做机制）。
+	WriteCapabilities []string        `json:"write_capabilities,omitempty"`
+	Boundaries        []manifestBound `json:"boundaries,omitempty"`
+}
+
+// manifestBound 是 manifest 里的一条边界声明（ADR-043）；结构与宿主 registry.Boundary 对齐。
+type manifestBound struct {
+	Capability string `json:"capability,omitempty"`
+	Param      string `json:"param"`
+	Source     string `json:"source"`
 }
 
 // conn 是单 instance 的连接句柄。
@@ -413,6 +423,8 @@ func manifestJSON() manifest {
 		Capabilities: []string{
 			"db.query", "db.write", "db.schema",
 		},
+		// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
+		WriteCapabilities: []string{"db.write"},
 		// ADR-016：能力入参自述（宿主 loom schema 合成 draft-07 properties）。
 		ConfigSchemas: map[string]json.RawMessage{
 			"db.query": json.RawMessage(`{

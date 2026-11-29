@@ -469,6 +469,29 @@ instances:
   - `cache-memory` 插件的 `set` 与 `get` 不跨调用——loom 每请求独立进程（ADR-010），进程内 map 无法跨进程存活，`get` 恒 `found:false`。它是 ADR-013「扩展只改插件」的实证件，不是可用的缓存客户端；若作为能力对外暴露，必须标注 demo 属性，否则撞上 §4.4「不得用本地替代后端冒充真实客户端」。
 
 
+### ADR-043 「一切皆插件」：写路径与边界由插件声明，kind 不再是宿主知识
+
+- **背景**：ADR-041 把「能力」变成 manifest 自述的数据后，宿主仍残留五处**按 kind 写死**的知识，它们构成第二批天花板——每加一种协议都要回来改宿主，与「新增插件即新增能力」相矛盾：
+  1. `internal/cli/dynamic.go` 的 `addFlag` 只映射 string/integer/number/boolean，`array`/`object` 被降级成字符串。DB/Redis 靠「一句命令文本」绕过了它，但第一个结构化协议（S3 Metadata/Tags、Mongo filter、Kafka headers、批量 paths）就会撞上：agent 只能自己拼 JSON 字符串，schema 自省随之失效。
+  2. `if spec.kind == "file"` 才做 pathroot 校验——路径边界被写成「file 的特权」，而不是「任何声明了路径参数的插件的机制」。
+  3. `session.connConfig` 里 `if s.kind == "file"` 才注入 `params["root"]`/默认 dsn。
+  4. 写审计分类靠 `isWriteCapability` 的**能力名后缀启发式**（`.write`/`.set`/`.publish`…）——命名是插件的自由，`mq.send` 这类命名会漏记审计。
+  5. `plugin init` / `plugin build` / 二进制名解析三处各自维护 `case "echo","db","mq","file"` 白名单；`cache-memory`（kind=cache）能跑通纯属另一条路径放了水，新 kind 的插件会被判非法。
+- **决策**（五条，全部把「知识」从宿主搬到 manifest 或唯一化）：
+  1. **`array`/`object` 升为一等入参**：`addFlag` 映射 `array → StringSlice`（`--k a --k b` 或 `--k a,b`）、`object → String`（JSON 文本）；`run` 里按 schema 的 `items.type` 用 `arrayValues` 还原元素（integer/number/boolean/string），`object` 由 `json.Unmarshal` 还原。**类型不符报 `BAD_ARGUMENT`，不静默降级**（§2.1）。
+  2. **`write_capabilities` 声明**：manifest 显式列出走写路径的能力；宿主据此记 `write_invoke`/`write_result`。未声明的旧插件才回退后缀启发式（兼容期）。这是**审计可观测性分类**，不是授权层（§1.1）。
+  3. **`boundaries` 声明**：每条 `{capability?, param, source}`，`capability` 留空表示该 kind 全部能力；`source` 目前只支持 `root`（取 instance 的 root）。宿主只实现**机制**（`pathroot.Within` 归一化 + 越界 `PATH_VIOLATION` + `boundary_deny` 审计），参数名与范围归插件。`Validate` 对三组条件 fail-closed：`write_capabilities ⊆ capabilities`、`boundaries.param` 非空且 `capability ⊆ capabilities`、`source ∈ {root}`（其他值报 `not implemented`，新增 source 必须先写 ADR）。
+  4. **kind 段名规则唯一化**：`config.ValidKind`（首字符小写字母，其余 `[a-z0-9_-]`，不含 `.`）成为全仓唯一一份规则，命令面引用解析、二进制名解析（`parseBinaryName`）、`plugin init`/`plugin build` 校验全部调它，三处白名单删除。`file` 兜底改为 `builtinFallbacks` **数据表**（`kind → capabilitySpec`），`buildCatalog` 末尾按表补齐；`session` 的 root 注入改判 `inst.Root != ""`（声明式事实，与 kind 无关）。
+  5. **`plugin init` 对任意 kind 生成可直接 build+test 的骨架**：未知 kind 也生成通用 `Invoke` 骨架（能力名 `<kind>.<kind>`、开放入参 schema、通用 `Invoke` 测试）；同时修掉三处**存量模板缺陷**——`go.mod` 写成 `require … 0.2.0`（Go 版本必须 `vX.Y.Z`，生成即非法）、`main_test.go` 断言引用早已随 ADR-041 删除的 `HasDBQuery`/`HasMQConsume`/`HasFileRead`、db/mq/file 三种实现只写了语义方法却**没实现 SDK 唯一要求的 `Invoke`**（生成即编译失败）。
+- **否决**：① 在宿主保留「file 特判 + 其他 kind 逐个加分支」——那正是要消灭的模式；② 用 `kind` 反推边界（`if kind=="file"` → path）——边界是插件的语义，宿主反推等于替插件做判断（§6.1.1）；③ 让 `array` 元素一律按 string 透传——违反「不静默降级」，且让 `items.type` 成为装饰；④ 保留三处 kind 白名单「兼容期」——白名单本身就是天花板，`cache` 已被放水说明它不可维护。
+- **代价**：① `Validate` 新增两组声明校验，旧 manifest 若声明了不属于 capabilities 的写能力会被拒——本仓 10 个插件均已同步声明，无存量破坏；② `boundaries` 只支持 `root`，新增边界来源要写 ADR（刻意收紧，避免声明语义无边界扩张）；③ `plugin init` 模板重写后，旧生成项目与新模板不同构（模板非契约，不影响已安装插件）。
+- **迁移面**：9 个能力插件（db-file/db-postgres/db-mysql/db-oracle/db-redis → `db.write`；mq-kafka/mq-mqtt → `mq.publish`；file-sftp → `file.write,file.delete` + `boundaries{path,root}`；cache-memory → `cache.set,cache.del`；echo 两者皆无）已全部声明；部署后 `plugin show` 可如实读出。
+- **实测（真机）**：
+  - `loom plugin init --kind {db,mq,file,demo,vector}` 五个骨架全部 `go test ./...` ok、`go build` exit 0（含两个全新 kind）。
+  - 自定义 `demo:mem` 插件（kind 全新）：`loom demo transform --tags alpha --tags beta --meta '{"k":1,"n":[2,3]}' --path ok.txt` 返回 `{"tags":["alpha","beta"],"meta":{"k":1,"n":[2,3]},"path":"<root>/ok.txt"}`——array 还原成数组、object 还原成对象、path 被归一化进 root。
+  - 同一能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(exit 3)，判定来自 manifest 的 `boundaries` 声明，宿主代码里没有 `kind == "file"`。
+
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
@@ -501,7 +524,7 @@ instances:
 
 ### 7.2 新增 kind/能力：零宿主改动（ADR-041 元驱动）
 
-**新增一个全新 kind**（`nosql` / `vector` / `graph` …）或**给已有 kind 加一个新能力**，现在只需**新增插件 + manifest 声明**，宿主与 SDK 零改动。这是 ADR-041 元驱动模型对 ADR-037「7 处接线」的取代：能力从「编译期代码」变成「manifest 自述数据」，命令树动态生成、入参/出参 schema 插件自述、通用 `Invoke` 分派。唯一例外是 `file` kind 的 pathroot 边界（宿主协议级安全边界，L2 先于 L3）——新增 file 能力若涉及路径操作，需沿用 `path` 参数名以命中边界校验。
+**新增一个全新 kind**（`nosql` / `vector` / `graph` …）或**给已有 kind 加一个新能力**，现在只需**新增插件 + manifest 声明**，宿主与 SDK 零改动。这是 ADR-041 元驱动模型对 ADR-037「7 处接线」的取代：能力从「编译期代码」变成「manifest 自述数据」，命令树动态生成、入参/出参 schema 插件自述、通用 `Invoke` 分派。ADR-043 之后连**路径边界**与**写审计分类**也成为声明（`boundaries` / `write_capabilities`），`file` 不再是宿主的特例；`array`/`object` 入参同样是一等公民，结构化协议无需宿主改造。
 
 ### 7.3 已标注的未来扩展（需写 ADR，未实现）
 

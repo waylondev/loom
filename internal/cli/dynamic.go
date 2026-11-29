@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/loom-cli/loom/internal/audit"
@@ -38,6 +39,16 @@ type capabilitySpec struct {
 	props      map[string]any  // 入参 draft-07 properties（来自 config_schemas）
 	required   []string        // 入参 required 键
 	output     json.RawMessage // 出参 schema（来自 output_schemas，可空）
+
+	// write 是插件显式声明的写路径标记（ADR-043）；writeKnown=false 表示插件
+	// 未声明 write_capabilities（旧插件），此时回退能力名后缀启发式。
+	write      bool
+	writeKnown bool
+
+	// boundary 是插件声明的声明式边界（ADR-043，可空）。宿主只实现机制
+	// （pathroot 归一化 + 越界判定），边界参数名归插件——宿主不再出现
+	// `if kind == "file"`。
+	boundary *registry.Boundary
 }
 
 // catalog 是「配置实例 + manifest」扫描出的能力目录。
@@ -108,6 +119,18 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			if raw, ok := m.OutputSchemas[capName]; ok {
 				spec.output = raw
 			}
+			// ADR-043：写标记与边界由插件声明（数据），宿主只做机制。
+			if len(m.WriteCapabilities) > 0 {
+				spec.writeKnown = true
+				spec.write = hasCapStr(m.WriteCapabilities, capName)
+			}
+			for i := range m.Boundaries {
+				b := &m.Boundaries[i]
+				if b.Capability == "" || b.Capability == capName {
+					spec.boundary = b
+					break
+				}
+			}
 			c.specs[kind][capName] = spec
 		}
 		if !seenKind[kind] {
@@ -115,54 +138,75 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			c.kinds = append(c.kinds, kind)
 		}
 	}
-	// 遍历结束后无条件补齐 file 兜底：catalog 是按 config 的 instance 驱动的，
-	// 若配置里没有任何 file 实例，循环体根本不会触及 kind=file，兜底分支失效。
-	// 但 ADR-041 的承诺与 kind 是否有实例无关——file 是宿主持有协议边界（pathroot）
-	// 的 kind，命令必须存在，否则 `loom file write --path ../..` 会退化成
-	// `unknown command "file"`，L2 边界校验（PATH_VIOLATION）就永远产生不了。
-	if _, ok := c.specs["file"]; !ok {
-		c.specs["file"] = map[string]*capabilitySpec{}
+	// 遍历结束后补齐内建兜底：catalog 是按 config 的 instance 驱动的，若配置里没有
+	// 某 kind 的实例，循环体根本不触及它。但「插件未安装也要有命令、让 L2 边界校验
+	// 先于 L3 插件定位」（ADR-020）与"有没有实例"无关——兜底表是**数据**，见
+	// builtinFallbacks，新增需要兜底的 kind 只是加一条表项，宿主逻辑零改动。
+	for kind := range builtinFallbacks {
+		if _, ok := c.specs[kind]; !ok {
+			c.specs[kind] = map[string]*capabilitySpec{}
+		}
+		mergeFallbackSpecs(c, kind, seenKind)
 	}
-	mergeFallbackSpecs(c, "file", seenKind)
 
 	sort.Strings(c.kinds)
 	return c
 }
 
-// mergeFallbackSpecs 为「宿主持有协议边界」的 kind 兜底生成能力命令。
+// builtinFallbacks 是「插件未安装也要生成命令」的内建声明表（ADR-020 L2 先于 L3）。
 //
-// 只有 file（pathroot 边界）需要兜底：即便插件未安装，也要让 `loom file write`
-// 等命令存在，使 L2 越界校验（PATH_VIOLATION）先于 L3 插件定位产生。兜底 spec
-// 的入参 schema 只含边界校验所需的键（path 等），出参 schema 为空——真正执行时
+// 为什么需要兜底：边界校验（PATH_VIOLATION）发生在 bind（定位插件）之前。若命令
+// 本身不存在，越界请求会退化成 `unknown command`，L2 就永远产生不了结论。
+//
+// 为什么是数据：把"哪些 kind 需要兜底、兜底哪些能力、边界参数叫什么"写成表，
+// 而不是宿主里的 kind 判断——这样新增 kind（对象存储、数据库导出目录…）要兜底
+// 时只加一条数据。
+//
+// 兜底 spec 的入参只含边界校验所需的键（path 等），出参为空——真正执行时
 // session.bind 会因插件缺失返回 PLUGIN_UNAVAILABLE，不会走到 Invoke。
-func mergeFallbackSpecs(c *catalog, kind string, seenKind map[string]bool) {
-	if kind != "file" {
-		return
-	}
-	fallbacks := map[string]*capabilitySpec{
+var builtinFallbacks = map[string]map[string]*capabilitySpec{
+	"file": {
 		"file.list": {
 			capability: "file.list", name: "list", kind: "file",
-			props: map[string]any{"path": map[string]any{"type": "string"}},
+			props:    map[string]any{"path": map[string]any{"type": "string"}},
+			boundary: &registry.Boundary{Param: "path", Source: "root"},
 		},
 		"file.open": {
 			capability: "file.open", name: "open", kind: "file",
+			required: []string{"path"},
 			props: map[string]any{
 				"path":      map[string]any{"type": "string"},
 				"offset":    map[string]any{"type": "integer"},
 				"max_bytes": map[string]any{"type": "integer"},
 			},
+			boundary: &registry.Boundary{Param: "path", Source: "root"},
 		},
 		"file.write": {
 			capability: "file.write", name: "write", kind: "file",
+			required: []string{"path"},
 			props: map[string]any{
 				"path": map[string]any{"type": "string"},
 				"data": map[string]any{"type": "string"},
 			},
+			boundary:   &registry.Boundary{Param: "path", Source: "root"},
+			write:      true,
+			writeKnown: true,
 		},
 		"file.delete": {
 			capability: "file.delete", name: "delete", kind: "file",
-			props: map[string]any{"path": map[string]any{"type": "string"}},
+			required: []string{"path"},
+			props:    map[string]any{"path": map[string]any{"type": "string"}},
+			boundary: &registry.Boundary{Param: "path", Source: "root"},
+			write:    true, writeKnown: true,
 		},
+	},
+}
+
+// mergeFallbackSpecs 按内建表补齐兜底能力（仅补齐未声明者，插件声明优先）。
+func mergeFallbackSpecs(c *catalog, kind string, seenKind map[string]bool) {
+	fallbacks, ok := builtinFallbacks[kind]
+	if !ok {
+		return
 	}
 	for capName, spec := range fallbacks {
 		if _, exists := c.specs[kind][capName]; !exists {
@@ -232,7 +276,16 @@ func flagName(schemaKey string) string {
 	return strings.ReplaceAll(schemaKey, "_", "-")
 }
 
-// addFlag 按 schema 类型注册 flag（string/integer/number/boolean；其余按 string）。
+// addFlag 按 schema 类型注册 flag。
+//
+// 标量四种（string/integer/number/boolean）之外，array 与 object 也必须是
+// **一等入参类型**——否则结构化协议（S3 metadata、Mongo filter、Kafka headers、
+// 批量 paths）只能靠 agent 自己拼字符串，schema 自省的意义就没了。
+//
+//	array  → StringSlice：`--k a --k b`，或 `--k a,b`（与 instance.config 的序列
+//	         约定一致）；元素类型由 items.type 还原（见 arrayValues）。
+//	object → String 承载 JSON 文本，由宿主 json.Unmarshal 还原（不猜、不改写，
+//	         非法 JSON 直接 BAD_ARGUMENT）。
 func addFlag(cmd *cobra.Command, name, flagType, desc string) {
 	switch flagType {
 	case "integer":
@@ -241,9 +294,48 @@ func addFlag(cmd *cobra.Command, name, flagType, desc string) {
 		cmd.Flags().Float64(name, 0, desc)
 	case "boolean":
 		cmd.Flags().Bool(name, false, desc)
-	default: // string / 未声明类型 / array / object 等 → 字符串透传
+	case "array":
+		cmd.Flags().StringSlice(name, nil, desc)
+	case "object":
+		cmd.Flags().String(name, "", desc)
+	default: // string / 未声明类型 → 字符串透传
 		cmd.Flags().String(name, "", desc)
 	}
+}
+
+// arrayValues 按 schema 的 items.type 把命令行字符串还原为结构化数组元素。
+//
+// 元素类型不匹配时**报错而不是静默保留字符串**（§2.1 不静默降级）：声明
+// `items: {type: integer}` 却传 "abc"，是调用方契约错误，必须让 agent 看见。
+func arrayValues(raw []string, prop map[string]any) ([]any, error) {
+	items, _ := prop["items"].(map[string]any)
+	itemType, _ := items["type"].(string)
+	out := make([]any, 0, len(raw))
+	for _, s := range raw {
+		switch itemType {
+		case "integer":
+			n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("数组元素 %q 不是 integer", s)
+			}
+			out = append(out, n)
+		case "number":
+			f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+			if err != nil {
+				return nil, fmt.Errorf("数组元素 %q 不是 number", s)
+			}
+			out = append(out, f)
+		case "boolean":
+			b, err := strconv.ParseBool(strings.TrimSpace(s))
+			if err != nil {
+				return nil, fmt.Errorf("数组元素 %q 不是 boolean", s)
+			}
+			out = append(out, b)
+		default: // string / 未声明 items.type
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // run 执行能力：收集 flag → params → session.runInvoke。
@@ -279,6 +371,25 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		case "boolean":
 			v, _ := cmd.Flags().GetBool(fl)
 			params[name] = v
+		case "array":
+			if cmd.Flags().Changed(fl) {
+				raw, _ := cmd.Flags().GetStringSlice(fl)
+				vs, err := arrayValues(raw, prop)
+				if err != nil {
+					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))
+					return nil
+				}
+				params[name] = vs
+			}
+		case "object":
+			if raw, _ := cmd.Flags().GetString(fl); raw != "" {
+				var v any
+				if err := json.Unmarshal([]byte(raw), &v); err != nil {
+					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+" 不是合法 JSON: "+err.Error()))
+					return nil
+				}
+				params[name] = v
+			}
 		default:
 			if cmd.Flags().Changed(fl) {
 				v, _ := cmd.Flags().GetString(fl)
@@ -292,9 +403,11 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		}
 	}
 
-	// file 能力的协议级安全边界：path 参数过 pathroot.Within（宿主声明式判定）。
-	if spec.kind == "file" {
-		if fail := spec.enforcePathRoot(s, params); fail != nil {
+	// 声明式边界（ADR-043）：插件在 manifest.boundaries 声明"哪个能力、哪个参数、
+	// 来源哪个 root"。宿主只做机制——pathroot 归一化 + 越界判定，不再有
+	// `if spec.kind == "file"`。file 只是当前唯一这么声明的插件。
+	if spec.boundary != nil {
+		if fail := spec.enforceBoundary(s, params); fail != nil {
 			envelope.Emit(fail)
 			return nil
 		}
@@ -305,24 +418,43 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		return nil
 	}
 
-	write := isWriteCapability(spec.capability)
+	write := spec.isWrite()
 	envelope.Emit(s.runInvoke(params, write, capabilityDetail(spec.capability, params)))
 	return nil
 }
 
-// enforcePathRoot 对 file 能力的 path 参数做 root 边界归一化（PATH_VIOLATION）。
-func (spec *capabilitySpec) enforcePathRoot(s *session, params map[string]any) *envelope.Envelope {
-	p, ok := params["path"].(string)
-	if !ok {
-		return nil // 无 path 参数（非路径型 file 能力）
+// enforceBoundary 按插件声明的边界参数做 root 归一化（越界 → PATH_VIOLATION）。
+//
+// 参数缺失即不判定（该次调用没触碰路径，例如 file.list 的 path 可空）。
+func (spec *capabilitySpec) enforceBoundary(s *session, params map[string]any) *envelope.Envelope {
+	p, _ := params[spec.boundary.Param].(string)
+	if p == "" {
+		// 边界参数是该能力的**必填入参**却缺失 → 调用方契约错误，fail-closed。
+		// 非必填（如 file.list 的 path 可空）才允许跳过判定。
+		if hasCapStr(spec.required, spec.boundary.Param) {
+			return s.fail("BAD_ARGUMENT", spec.boundary.Param+" 不能为空")
+		}
+		return nil
 	}
 	norm, err := pathroot.Within(s.inst.Root, p)
 	if err != nil {
-		s.auditLog(audit.EventBoundaryDeny, "path="+p+" "+typesMsg(err))
+		s.auditLog(audit.EventBoundaryDeny, spec.boundary.Param+"="+p+" "+typesMsg(err))
 		return s.fail(typesCode(err), typesMsg(err))
 	}
-	params["path"] = norm
+	params[spec.boundary.Param] = norm
 	return nil
+}
+
+// isWrite 判定该能力是否记写审计（ADR-043）。
+//
+// 优先用插件显式声明（write_capabilities）；插件未声明时回退后缀启发式，
+// 只为兼容尚未声明该字段的旧插件——新插件一律显式声明，避免命名自由导致
+// 审计漏记（如 mq.send 不含 .publish 后缀）。
+func (spec *capabilitySpec) isWrite() bool {
+	if spec.writeKnown {
+		return spec.write
+	}
+	return isWriteCapability(spec.capability)
 }
 
 // isWriteCapability 判定能力是否属写路径（审计触发点②）。
@@ -341,6 +473,16 @@ func isWriteCapability(capability string) bool {
 
 func hasSuffix(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
+}
+
+// hasCapStr 成员判断（manifest 能力列表扫描足够；列表通常 < 10 项）。
+func hasCapStr(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // capabilityDetail 生成审计 detail 摘要（写能力记录参数键值，脱敏由 audit 层做）。

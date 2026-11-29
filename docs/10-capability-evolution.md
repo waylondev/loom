@@ -15,6 +15,10 @@
 | 加 kind（新协议族）= 零宿主改动 | 命令树由 config+manifest 动态生成（`internal/cli/dynamic.go`） |
 | **真正会撞墙的不是"加"，是"表达"** | 入参只有标量、出参只有二维表、schema 无自动校验 |
 
+> **更新（ADR-043）**：入参表达力（3.1：`array`/`object` 一等公民）**已实现**；同时写审计分类与路径边界
+> 也已从宿主的 kind 判断改为 manifest 声明（`write_capabilities` / `boundaries`，见 02 ADR-043）。
+> 仍未修的只有 3.2（出参公共骨架，需动信封契约）与 3.3（出参 schema 自动对账）。
+
 一句话：**扩展的"接线成本"已经解决，剩下的是"表达能力天花板"。**
 
 ---
@@ -58,7 +62,7 @@
 
 按「第几个协议族会撞到」排序，不是按严重度。
 
-### 3.1 入参只有标量 —— 第 2 个结构化协议就撞
+### 3.1 入参只有标量 —— 第 2 个结构化协议就撞（**已修，ADR-043**）
 
 **现象**：命令树的 flag 从 `config_schemas.properties` 推导，但 `addFlag` 只映射
 `string / integer / number / boolean`，`array` / `object` 一律按字符串注册
@@ -77,6 +81,11 @@ agent 会拿到一个"要自己拼 JSON 字符串"的 CLI，等于把 schema 自
 
 **修法（不改宿主分层）**：`addFlag` 增 `array` / `object`（`StringSlice` + JSON 解析），
 `run` 里按 schema 类型还原。这是**宿主契约层**的职责（"agent 一次能提交什么"），符合 §6.1.1 第三问。
+
+**状态（ADR-043，已实现）**：`array` → `StringSlice`，元素按 `items.type` 还原（`arrayValues`，类型不符报
+`BAD_ARGUMENT`）；`object` → JSON 文本由宿主 `json.Unmarshal`。真机验证：自定义 `demo:mem` 插件的
+`--tags alpha --tags beta --meta '{"k":1,"n":[2,3]}'` 回显 `{"tags":["alpha","beta"],"meta":{"k":1,"n":[2,3]}}`。
+同一 ADR 一并把写审计分类（`write_capabilities`）与路径边界（`boundaries`）也改为 manifest 声明。
 
 ### 3.2 出参被压成二维表 —— 第 3 个协议族就撞
 

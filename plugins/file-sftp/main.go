@@ -43,6 +43,16 @@ type manifest struct {
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
 	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
+	// ADR-043：写路径与声明式边界由插件自述（宿主只做机制）。
+	WriteCapabilities []string        `json:"write_capabilities,omitempty"`
+	Boundaries        []manifestBound `json:"boundaries,omitempty"`
+}
+
+// manifestBound 是 manifest 里的一条边界声明（ADR-043）；结构与宿主 registry.Boundary 对齐。
+type manifestBound struct {
+	Capability string `json:"capability,omitempty"`
+	Param      string `json:"param"`
+	Source     string `json:"source"`
 }
 
 // conn 是单 instance 的 SFTP 会话。
@@ -410,6 +420,10 @@ func manifestJSON() manifest {
 		Capabilities: []string{
 			"file.list", "file.open", "file.write", "file.delete",
 		},
+		// ADR-043：写路径 + 声明式边界都由插件自述。宿主只做 pathroot 机制，
+		// 不再出现 `if kind == "file"`——换任何带路径的 kind 都走同一条路径。
+		WriteCapabilities: []string{"file.write", "file.delete"},
+		Boundaries:        []manifestBound{{Param: "path", Source: "root"}},
 		ConfigSchemas: map[string]json.RawMessage{
 			"file.list": json.RawMessage(`{
 				"type": "object",

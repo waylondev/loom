@@ -21,9 +21,11 @@ func goModTemplate(kind, driver string) string {
 
 go 1.26.4
 
-require github.com/loom-cli/loom-sdk %s
+require github.com/loom-cli/loom-sdk v0.0.0
 
-// 独立开发时取消注释，指向本机 loom-sdk 目录（go.work 场景可省略）：
+// SDK 的对外版本在 manifest 的 sdkVersion 字段（%s）里声明；go.mod 的版本号
+// 只是占位（Go 版本必须是 vX.Y.Z 形式，0.2.0 会被 go 解析器拒绝）。
+// 独立开发时取消注释，指向本机 loom-sdk 目录（在 loom 仓库内用 go.work 可省略）：
 // replace github.com/loom-cli/loom-sdk => /path/to/loom/sdk
 `, kind, driver, sdkVersionConst())
 }
@@ -67,6 +69,18 @@ type manifest struct {
 	SDKVersion    string                     `+"`json:\"sdk_version\"`"+`
 	Capabilities  []string                   `+"`json:\"capabilities\"`"+`
 	ConfigSchemas map[string]json.RawMessage `+"`json:\"config_schemas,omitempty\"`"+`
+	// ADR-043：出参契约、写路径、声明式边界都由插件自述（宿主只做机制）。
+	OutputSchemas     map[string]json.RawMessage `+"`json:\"output_schemas,omitempty\"`"+`
+	WriteCapabilities []string                   `+"`json:\"write_capabilities,omitempty\"`"+`
+	Boundaries        []manifestBound            `+"`json:\"boundaries,omitempty\"`"+`
+}
+
+// manifestBound 是一条声明式边界（ADR-043）：Param 是入参名，Source 目前只支持
+// "root"（取 instance 的 root）。宿主据此做 pathroot 归一化与越界判定。
+type manifestBound struct {
+	Capability string `+"`json:\"capability,omitempty\"`"+`
+	Param      string `+"`json:\"param\"`"+`
+	Source     string `+"`json:\"source\"`"+`
 }
 
 // impl 是 %[1]s 能力实现（通配实例 "*"：单进程服务任意多实例，ADR-012）。
@@ -135,79 +149,64 @@ func main() {
 func methodImpls(kind string) string {
 	switch kind {
 	case "db":
-		return `// Query 返回结果集（mock：固定返回一行）。
-func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+		return `// Invoke 分派能力（SDK 的 Handler 只有 Invoke：能力名 + params，ADR-041）。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if !i.connected(instanceID) {
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
 	}
-	return &types.QueryResult{Columns: []string{"x"}, Rows: [][]any{{1}}, RowCount: 1}, nil
-}
-
-// Schema 返回表/视图清单 + 列定义（mock：空表；真实插件取自省元数据，ADR-036）。
-func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+	switch capability {
+	case "db.query":
+		return map[string]any{"columns": []string{"x"}, "rows": [][]any{{1}}, "row_count": 1}, nil
+	case "db.schema":
+		return map[string]any{"tables": []any{}}, nil
+	case "db.write":
+		return map[string]any{"affected": 0}, nil
 	}
-	return &types.SchemaResult{Tables: []types.Table{}}, nil
-}
-
-// Write 执行写语句（mock：返回 affected=0；真实插件取目标系统真实变更行数）。
-func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
-	}
-	return &types.WriteResult{Affected: 0}, nil
+	return nil, types.E(types.ErrServiceNotAvailable, "capability not implemented: "+capability)
 }`
 	case "mq":
-		return `// Consume 一次性有界消费（mock：返回空批；位置由入参决定，ADR-035）。
-func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+		return `// Invoke 分派能力（SDK 的 Handler 只有 Invoke：能力名 + params，ADR-041）。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if !i.connected(instanceID) {
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
 	}
-	return &types.ConsumeResult{Messages: []types.Msg{}, NextOffset: -1}, nil
-}
-
-// Publish 发布一条消息（mock：返回 0）。
-func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.PublishResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+	switch capability {
+	case "mq.consume":
+		return map[string]any{"messages": []any{}, "next_offset": -1}, nil
+	case "mq.publish":
+		return map[string]any{}, nil
 	}
-	return &types.PublishResult{}, nil
+	return nil, types.E(types.ErrServiceNotAvailable, "capability not implemented: "+capability)
 }`
 	case "file":
-		return `// List 列出目录（mock：空；真实插件走三方客户端）。
-func (i *impl) List(ctx context.Context, req types.ListRequest) (*types.ListResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+		return `// Invoke 分派能力（SDK 的 Handler 只有 Invoke：能力名 + params，ADR-041）。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if !i.connected(instanceID) {
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
 	}
-	return &types.ListResult{Entries: []types.Entry{}}, nil
-}
-
-// Open 从 Offset 起读一块（mock：空；真实插件把 offset 交给三方库定位，ADR-033）。
-func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
+	switch capability {
+	case "file.list":
+		return map[string]any{"entries": []any{}}, nil
+	case "file.open":
+		return map[string]any{"data": "", "offset": params["offset"]}, nil
+	case "file.write":
+		return map[string]any{"affected": 0}, nil
+	case "file.delete":
+		return map[string]any{"deleted": true}, nil
 	}
-	return &types.ReadResult{Data: []byte{}, Offset: req.Offset}, nil
-}
-
-// Write 写文件（mock：返回 affected=0）。
-func (i *impl) Write(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
-	}
-	return &types.WriteResult{Affected: 0}, nil
-}
-
-// Delete 删除文件（mock：返回 deleted=true；失败走 error）。
-func (i *impl) Delete(ctx context.Context, req types.DeleteRequest) (*types.EmptyResult, error) {
-	if !i.connected(req.InstanceID) {
-		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+req.InstanceID)
-	}
-	return &types.EmptyResult{}, nil
+	return nil, types.E(types.ErrServiceNotAvailable, "capability not implemented: "+capability)
 }`
 	}
-	return ""
+	// 未知 kind（ADR-043「一切皆插件」）：生成通用 Invoke 骨架。宿主不认 kind 的
+	// 任何语义，能力名与入参全部由 manifest 自述，所以任何 kind 都能从同一骨架开始。
+	return `// Invoke 是通用能力入口（mock：原样回显 capability/params）。
+// 自定义 kind 的全部能力在此分发：switch capability { case "<kind>.<name>": ... }。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if !i.connected(instanceID) {
+		return nil, types.E(types.ErrUnknownInstance, "no connection for instance "+instanceID)
+	}
+	return map[string]any{"capability": capability, "params": params}, nil
+}`
 }
 
 // capabilityList 生成 capabilities 数组元素（带引号，每个元素后都带逗号——
@@ -232,12 +231,21 @@ func schemaList(kind string) string {
 	case "file":
 		return `"file.open": json.RawMessage(` + "`" + `{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}` + "`" + `),`
 	}
-	return ""
+	// 自定义 kind（ADR-043）：给示例能力一个开放入参 schema，作者按真实语义收紧。
+	c := kind + "." + kind
+	return `"` + c + `": json.RawMessage(` + "`" + `{"type":"object","properties":{}}` + "`" + `),`
 }
 
 // mainTestTemplate 生成骨架 main_test.go：用 sdk/testing 的 mock host 跑单测，
-// 让插件**无需真实 loom 宿主**即可验证接口行为（M4 验收点）。
+// 让插件**无需真实 loom 宿主**即可验证调用链路（M4 验收点）。
+//
+// SDK 的 Handler 只有一个入口 Invoke（ADR-041：能力名 + params），所以断言对
+// 所有 kind 同形——不按 kind 分支，自定义 kind 与内置 kind 一致。
 func mainTestTemplate(kind, driver string) string {
+	first := kind + "." + kind
+	if caps := defaultCaps(kind); len(caps) > 0 {
+		first = caps[0]
+	}
 	return fmt.Sprintf(`package main
 
 import (
@@ -248,23 +256,26 @@ import (
 	"github.com/loom-cli/loom-sdk/types"
 )
 
-// TestHostConnectQuery 用 sdk/testing 的 mock host 走宿主视角的调用序列：
-// 挂载实现 → Connect → 能力调用。无需启动真实 loom。
-func TestHostConnectQuery(t *testing.T) {
+// TestHostInvoke 用 sdk/testing 的 mock host 走宿主视角的调用序列：
+// 挂载实现 → Connect → Invoke 一个能力 → Close。无需启动真实 loom。
+func TestHostInvoke(t *testing.T) {
 	h := loomtest.New(map[string]any{"*": newImpl()})
 	ctx := context.Background()
 
-	if !h.HasDBQuery() && !h.HasMQConsume() && !h.HasFileRead() {
-		t.Fatal("expected read interface mounted")
+	if !h.HasHandler() {
+		t.Fatal("expected handler mounted")
 	}
 	if err := h.Connect(ctx, "demo", types.ConnConfig{DSN: "mock://local"}); err != nil {
 		t.Fatalf("Connect: %%v", err)
+	}
+	if _, err := h.Invoke(ctx, "demo", %q, map[string]any{}); err != nil {
+		t.Fatalf("Invoke: %%v", err)
 	}
 	if err := h.Close(ctx, "demo"); err != nil {
 		t.Fatalf("Close: %%v", err)
 	}
 }
-`)
+`, first)
 }
 
 // pluginExampleYAML 生成 plugin.example.yaml：展示 capabilities 的 config_schemas

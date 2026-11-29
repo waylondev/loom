@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
@@ -95,14 +96,26 @@ func newPluginCmd() *cobra.Command {
 					time.Since(start).Milliseconds()))
 				return nil
 			}
-			envelope.Emit(envelope.OK("plugin.show."+kind+"-"+driver, "", "", map[string]any{
+			res := map[string]any{
 				"kind":         m.Kind,
 				"driver":       m.Driver,
 				"version":      m.Version,
 				"sdk_version":  m.SDKVersion,
 				"capabilities": m.Capabilities,
 				"binary":       bin,
-			}, time.Since(start).Milliseconds()))
+			}
+			// ADR-043：声明也必须可自省——agent 要能看见写路径与边界。
+			if len(m.WriteCapabilities) > 0 {
+				res["write_capabilities"] = m.WriteCapabilities
+			}
+			if len(m.Boundaries) > 0 {
+				res["boundaries"] = m.Boundaries
+			}
+			if len(m.OutputSchemas) > 0 {
+				res["output_schemas"] = m.OutputSchemas
+			}
+			envelope.Emit(envelope.OK("plugin.show."+kind+"-"+driver, "", "", res,
+				time.Since(start).Milliseconds()))
 			return nil
 		},
 	}
@@ -126,19 +139,16 @@ func parseBinaryName(name string) (kind, driver string, ok bool) {
 		return "", "", false
 	}
 	rest := base[len(prefix):]
-	// kind: echo | db | mq | file
+	// kind 由插件自述（ADR-041/ADR-043）：不枚举白名单，只校验段名格式。
+	// "loom-plugin-<kind>-<driver>.exe" 在第一个 '-' 处切开。
 	for i := 0; i < len(rest); i++ {
 		if rest[i] == '-' {
 			k := rest[:i]
 			d := rest[i+1:]
-			if d == "" || k == "" {
+			if !config.ValidKind(k) || !registry.ValidDriver(d) {
 				return "", "", false
 			}
-			switch k {
-			case "echo", "db", "mq", "file":
-				return k, d, true
-			}
-			return "", "", false
+			return k, d, true
 		}
 	}
 	return "", "", false

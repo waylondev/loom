@@ -15,8 +15,8 @@ import (
 // 输出为纯配置+manifest 视图，不含任何授权字段（ADR-027）。
 func newSchemaCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "schema [service|plugin <plugin>]",
-		Short: "输出能力自省 schema",
+		Use:   "schema [capability|plugin <plugin>]",
+		Short: "输出能力自省 schema（capability 形如 db.query；插件级用 plugin <ref>）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -53,7 +53,7 @@ func newSchemaCmd() *cobra.Command {
 				v, ok := services[svc]
 				if !ok {
 					envelope.Emit(envelope.Fail("schema."+svc, "SERVICE_NOT_AVAILABLE",
-						"unknown service "+svc, envelope.ExitPluginUnavailable,
+						"unknown capability "+svc, envelope.ExitPluginUnavailable,
 						time.Since(start).Milliseconds()))
 					return nil
 				}

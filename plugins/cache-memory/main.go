@@ -40,6 +40,16 @@ type manifest struct {
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
 	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"`
+	// ADR-043：写路径与声明式边界由插件自述（宿主只做机制）。
+	WriteCapabilities []string        `json:"write_capabilities,omitempty"`
+	Boundaries        []manifestBound `json:"boundaries,omitempty"`
+}
+
+// manifestBound 是 manifest 里的一条边界声明（ADR-043）；结构与宿主 registry.Boundary 对齐。
+type manifestBound struct {
+	Capability string `json:"capability,omitempty"`
+	Param      string `json:"param"`
+	Source     string `json:"source"`
 }
 
 // impl 是 cache 能力实现（通配实例 "*"，ADR-012）。
@@ -112,6 +122,8 @@ func main() {
 				"cache.set",
 				"cache.del",
 			},
+			// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
+			WriteCapabilities: []string{"cache.set", "cache.del"},
 			ConfigSchemas: map[string]json.RawMessage{
 				"cache.get": json.RawMessage(`{
 					"type": "object",

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
+	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
@@ -20,7 +21,7 @@ import (
 func newPluginInitCmd() *cobra.Command {
 	var kind, driver, dir string
 	c := &cobra.Command{
-		Use:   "init --kind <db|mq|file> --driver <name> [--dir ./mydb]",
+		Use:   "init --kind <kind> --driver <name> [--dir ./mydb]",
 		Short: "生成插件项目骨架（plugin.yaml + go.mod + main.go）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
@@ -29,9 +30,9 @@ func newPluginInitCmd() *cobra.Command {
 					"必须指定 --kind 与 --driver", start)
 				return nil
 			}
-			if !validKind(kind) {
+			if !config.ValidKind(kind) {
 				emitToolFail("plugin.init", "BAD_ARGUMENT",
-					fmt.Sprintf("--kind %q 非法（want db|mq|file）", kind), start)
+					fmt.Sprintf("--kind %q 非法（need [a-z0-9_-], non-empty）", kind), start)
 				return nil
 			}
 			if !registry.ValidDriver(driver) {
@@ -73,15 +74,6 @@ func newPluginInitCmd() *cobra.Command {
 	c.Flags().StringVar(&driver, "driver", "", "插件 driver 名（[a-z0-9._-]）")
 	pluginToolFlags(c, &dir)
 	return c
-}
-
-// validKind 判断 kind 属于宿主命令面（db/mq/file）。
-func validKind(k string) bool {
-	switch k {
-	case "db", "mq", "file":
-		return true
-	}
-	return false
 }
 
 // scaffoldPlugin 生成骨架文件，返回生成的文件名列表。
@@ -135,5 +127,6 @@ func defaultCaps(kind string) []string {
 	case "file":
 		return []string{"file.list", "file.open", "file.write", "file.delete"}
 	}
-	return nil
+	// 自定义 kind（ADR-043）：给一条自洽的示例能力 <kind>.<kind>，作者按需改名增删。
+	return []string{kind + "." + kind}
 }

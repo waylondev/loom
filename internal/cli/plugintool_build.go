@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
@@ -66,8 +67,8 @@ func validatePluginYAML(p *pluginYAML) error {
 	if p.Kind == "" || p.Driver == "" {
 		return fmt.Errorf("plugin.yaml 必须声明 kind 与 driver")
 	}
-	if !validKind(p.Kind) {
-		return fmt.Errorf("plugin.yaml kind %q 非法（want db|mq|file）", p.Kind)
+	if !config.ValidKind(p.Kind) {
+		return fmt.Errorf("plugin.yaml kind %q 非法（need [a-z0-9_-], non-empty）", p.Kind)
 	}
 	if !registry.ValidDriver(p.Driver) {
 		return fmt.Errorf("plugin.yaml driver %q 非法（仅 [a-z0-9._-]，非空）", p.Driver)
