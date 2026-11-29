@@ -215,4 +215,20 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,474,240 B = 6.17 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,485,528 B = 6.19 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+
+### 8.7 出参对账（ADR-044，已实现）
+
+| 项 | 内容 |
+|---|---|
+| 机制 | 每次成功 `Invoke` 后把真实 `result` 与 manifest `output_schemas` 对账，差异追加进 `warnings`，不改 `exit_code`、不拦截结果 |
+| 规则 | 顶层 `object` 形状、`required` 键缺失、未声明键（`additionalProperties:true` 除外）、共有键顶层类型 |
+| 类型判断 | 反射（兼容 gob 解出的 `[]string`/`map[string]string` 等 Go 原生类型）；首版用类型断言导致 `columns:[]string` 误报，已留 `TestCheckGoNativeTypes` |
+| 边界 | `properties` 为空 = 未声明形状，不虚构约束；schema 非法只报一条诊断，不 panic |
+
+实测：
+
+- `loom db query --instance local --sql "SELECT 1 AS a, 2 AS b"` → `warnings:[]`
+- `loom db schema --instance local` → `warnings:[]`
+- **故意制造漂移**（从 `demo` 插件声明里删掉 `tags`，实现仍返回）→
+  `warnings:["result 出现未声明键 \"tags\""]`，`exit_code` 仍为 0；恢复声明后回到 `[]`
