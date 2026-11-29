@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -101,6 +102,11 @@ func tailHash(path string) (string, error) {
 		return "", err
 	}
 	last := string(buf[:n])
+	// 审计文件恒以 '\n' 结尾（每条记录写完即换行）。不先剥掉尾换行，
+	// 下面"从后找 '\n'"的第一个命中就是最后一个字节本身，i+1 取到空串 →
+	// lastHash 恒为空 → 每个新进程追加的首条记录 prev_hash 为空，链被切断。
+	// 单进程内写完再校验看不到这个 bug（链尾由内存维护），只有跨进程续写才暴露。
+	last = strings.TrimRight(last, "\r\n")
 	// 定位最后一行
 	for i := len(last) - 1; i >= 0; i-- {
 		if last[i] == '\n' {

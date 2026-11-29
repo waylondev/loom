@@ -183,3 +183,13 @@
 | 4 | `root` 只认 instance 顶层，文档写在 `config` 下 | 照 02 §4 样例配置 → `BAD_ARGUMENT: instance 未配置 root` | `Validate` 归一化 `config.root` → 越界判定生效；顶层写法仍兼容（`TestRootFromConfigField`） |
 
 观察项（未修，记录在案）：`db.query` 多语句的结果集选择依驱动而定（PG 首个 / SQLite 末个），插件不复刻驱动语义；`cache-memory` 的 `set`/`get` 不跨进程（ADR-010 每请求独立进程），仅作 ADR-013 扩展模型实证，不得当作可用缓存客户端对外宣称。
+
+### 8.5 审计链尾读取（tailHash，已修）
+
+| 项 | 内容 |
+|---|---|
+| 缺陷 | `tailHash` 从文件尾部反向找 `'\n'` 后取 `last[i+1:]`，而审计文件**恒以换行结尾**，首个命中就是最后一个字节，取到空串 → 链尾哈希恒为空 → 每个新进程追加的首条记录 `prev_hash` 为空，链被切成每进程一段 |
+| 为何单测没抓到 | `TestChainVerify` 在同一进程内写完 3 条再校验，链尾由内存 `lastHash` 维护，根本没走跨进程路径 |
+| 修复 | 先 `strings.TrimRight(last, "\r\n")` 剥掉尾换行，再定位最后一行；新增 `TestChainSurvivesReopen`（写 2 条 → 重新 `New` → 再写 1 条 → Verify 必须全链通过） |
+| 实测 | 临时 home 下 3 个独立进程各写一次：4 条记录，第 1 条 `prev_hash` 空（链头）其余非空，`audit verify` → `{"valid":true,"records":4}` exit 0 |
+| 存量文件 | 历史 `audit.jsonl` 的断点已固化在文件里（8 段），代码修复不会追溯修补。要让它通过校验，需归档旧文件（重命名保留）后由新链重建——属数据操作，需人工确认 |

@@ -182,3 +182,40 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+// TestChainSurvivesReopen 跨进程续链：写完若干条后重新 New（模拟新进程），
+// 新追加的记录必须接在旧链尾上，Verify 不得断链。
+//
+// 这是 tailHash 回归：审计文件恒以换行结尾，若从后找 '\n' 时不先剥掉尾换行，
+// 链尾哈希恒为空，第二个进程起的每条记录 prev_hash 都是空串，链被切成多段。
+func TestChainSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+
+	s1, err := New(path)
+	if err != nil {
+		t.Fatalf("New#1: %v", err)
+	}
+	s1.Log(EventBoundaryDeny, "demo", "db-file", "db.query", "denied")
+	s1.Log(EventWriteInvoke, "demo", "db-file", "db.write", "insert")
+	if !s1.Healthy() {
+		t.Fatal("store#1 should be healthy")
+	}
+
+	// 模拟新进程：重新打开文件，必须从文件里取到链尾。
+	s2, err := New(path)
+	if err != nil {
+		t.Fatalf("New#2: %v", err)
+	}
+	s2.Log(EventWriteResult, "demo", "db-file", "db.write", "affected=1")
+	if !s2.Healthy() {
+		t.Fatal("store#2 should be healthy")
+	}
+
+	count, badLine, err := s2.Verify()
+	if err != nil {
+		t.Fatalf("verify chain across reopen: %v (line %d)", err, badLine)
+	}
+	if count != 3 {
+		t.Errorf("expected 3 records, got %d", count)
+	}
+}
