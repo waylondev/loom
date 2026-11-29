@@ -359,8 +359,7 @@ func main() {
 						"type": "object",
 						"required": ["sql"],
 						"properties": {
-							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
-							"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
+							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" }
 						},
 						"additionalProperties": false
 					}`),

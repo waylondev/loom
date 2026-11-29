@@ -115,6 +115,16 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			c.kinds = append(c.kinds, kind)
 		}
 	}
+	// 遍历结束后无条件补齐 file 兜底：catalog 是按 config 的 instance 驱动的，
+	// 若配置里没有任何 file 实例，循环体根本不会触及 kind=file，兜底分支失效。
+	// 但 ADR-041 的承诺与 kind 是否有实例无关——file 是宿主持有协议边界（pathroot）
+	// 的 kind，命令必须存在，否则 `loom file write --path ../..` 会退化成
+	// `unknown command "file"`，L2 边界校验（PATH_VIOLATION）就永远产生不了。
+	if _, ok := c.specs["file"]; !ok {
+		c.specs["file"] = map[string]*capabilitySpec{}
+	}
+	mergeFallbackSpecs(c, "file", seenKind)
+
 	sort.Strings(c.kinds)
 	return c
 }

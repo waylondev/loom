@@ -112,6 +112,9 @@ func main() {
 		Version:    version,
 		SDKVersion: sdkVersion,
 	}, map[string]any{
-		"main": &echoImpl{},
+		// 通配挂载：echo 是无状态能力，任意 instance 名都应由同一实现服务。
+		// 写成固定名（旧版为 "main"）会让任何 instance 名 ≠ 该字面量的调用
+		// 直接报 UNKNOWN_INSTANCE: no impl for instance <name>。
+		"*": &echoImpl{},
 	})
 }

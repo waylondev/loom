@@ -162,3 +162,24 @@ func TestValidateRejects(t *testing.T) {
 		}
 	}
 }
+
+// ---- root 归属：config 字段是权威位置（02 §4 / 04 §4.3 / 05 §1.7） ----
+
+// TestRootFromConfigField 验证 root 写在 instance.config 下能被读到（文档样例形态），
+// 顶层 root 亦可用；两者一致，且空白串归一为未配置。
+func TestRootFromConfigField(t *testing.T) {
+	body := "version: 1\ninstances:\n" +
+		"  - id: up\n    plugin: file:sftp\n    config:\n      host: h\n      root: \"/srv/uploads\"\n" +
+		"  - id: top\n    plugin: file:sftp\n    root: \"/srv/top\"\n" +
+		"  - id: blank\n    plugin: file:sftp\n    config:\n      root: \"  \"\n"
+	f, err := write(t, body)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	want := map[string]string{"up": "/srv/uploads", "top": "/srv/top", "blank": ""}
+	for _, inst := range f.Instances {
+		if got := want[inst.ID]; inst.Root != got {
+			t.Errorf("instance %s root = %q, want %q", inst.ID, inst.Root, got)
+		}
+	}
+}
