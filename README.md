@@ -95,7 +95,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | 能力 | 插件 | 引擎 | 状态 |
 |---|---|---|---|
 | `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 触发器体复合语句 / 多语句 / 错误保真 |
-| `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 单测 + CLI 全链；真实实例 rows 断言待服务环境补测 |
+| `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
 | `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 真连 DSN、命令往返、`CONNECT_FAILED`；CLI E2E 需 `LOOM_TEST_REDIS_DSN` |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费单测；真实 broker 断言待服务环境补测 |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
@@ -171,9 +171,9 @@ instances:
 | 目标 | 免费方案（公开可注册） | loom 现在能直连吗 | 说明 |
 |---|---|---|---|
 | SQLite | 无需服务，本地文件 | ✅ **完整验证** | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
-| PostgreSQL | Neon、Supabase、Aiven for PostgreSQL、Prisma Postgres | ✅ **可用** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS |
+| PostgreSQL | Neon（免账号免卡，见下）、Supabase、Aiven for PostgreSQL | ✅ **已实测** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS；CRUD/DDL/事务/列自省/多语句/错误保真全过 |
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
-| Kafka | Aiven Kafka Free、Confluent Cloud、Redpanda | ✅ **可用** | 已支持 SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS，覆盖托管商的 SASL_SSL 要求 |
+| Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **可用** | 已支持 SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS，覆盖托管商的 SASL_SSL 要求 |
 | MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ❌ **未实现** | 插件尚未落地 |
 | Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ❌ **未实现** | 插件尚未落地 |
 | SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
@@ -205,6 +205,18 @@ $env:NEON_DSN='postgres://...'
 .\loom.exe db query  --instance pg --sql "SELECT version()"
 REDIS_DSN=rediss://... bash scripts/acceptance-db.sh redis
 ```
+
+> **最快领一个真实 PG**：Neon 的 Claimable Neon 可**不开账号、不给信用卡**，一条调用即得真实 Postgres 连接串（72 小时有效，期间 100MB 存储）。用 CLI：
+>
+> ```bash
+> npm i -g neonctl
+> neon claim create --env-pull      # 把连接串写进 .env
+> ```
+>
+> 或 agent 直接走 HTTP API（`POST https://claimable.neon.tech/v1/agent/identity`，匿名注册→换 token→取
+> `database_url`，见 Neon 官方 `neon.com/auth.md`）。想长期保留时用返回的 claim 链接登录认领，限额随之解除。
+> 本项目已用此法对 `db-postgres` 跑通真实端到端（`SELECT version()`→PostgreSQL 17，CRUD/DDL/事务回滚/列自省/多语句
+> affected/错误保真全过）。
 
 Kafka 的托管形态（SASL_SSL）配置示例：
 
