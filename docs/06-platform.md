@@ -12,7 +12,7 @@
 |---|---|
 | CLI 语义 | 命令树、flag、参数、退出码、信封 JSON **逐字节一致** |
 | 插件发现 | 目录扫描 + 命名 `loom-plugin-<kind>-<driver>[.exe]`（Windows 自动 .exe） |
-| 子进程插件 | go-plugin net/rpc **localhost TCP**（非 Unix socket），三平台一致 |
+| 子进程插件 | go-plugin net/rpc：Windows 服务端监听 localhost TCP，Linux/macOS 监听 unix socket；宿主按握手第 3 段 network 建连，两者都支持（只认 tcp 会让类 Unix 平台的插件停在握手） |
 | 信号与优雅退出 | SIGINT/SIGTERM → 停止新命令 → 通知插件 Close → 释放 → exit 0（Windows 用 `Ctrl+C` 与 `os/signal` 等价处理） |
 | 文件系统布局 | `~/.loom/`（由 `os.UserHomeDir()` 解析，Windows 为 `%USERPROFILE%`） |
 | 换行符 | 信封 JSON 以 `\n` 结尾（平台无关，Go 统一）；stderr 日志同样 `\n` |
@@ -25,7 +25,7 @@
 
 ## 2. 构建与运行基线
 
-- **Go >= 1.22**（本机 1.26.4）；`CGO_ENABLED=0` 全链构建，**无例外**。
+- **Go >= 1.22**（本机 1.26.11）；`CGO_ENABLED=0` 全链构建，**无例外**。
 - 构建产物：单一二进制 `loom`（Windows `loom.exe`）。
 - 体积断言：空载 `-ldflags="-s -w"` < 10MB（每平台 CI 断言，N3）。
 - keyring：`zalando/go-keyring` 纯 Go，**默认构建即启用**，无 build tag、不引 CGO。平台后端为 Windows Credential Manager / macOS Keychain / Linux Secret Service（经 D-Bus）；后端不可用或条目缺失时 `keyring:` 引用按 ADR-003 fail-closed 报错，不降级。
@@ -52,7 +52,7 @@
 
 | 平台 | 断言 |
 |---|---|
-| ubuntu-latest | 构建；`go build`+`CGO_ENABLED=0`；体积<10MB；单测/集成/fuzz 冒烟；`loom schema` 快照与 golden 一致 |
+| ubuntu-latest | 构建；`go build`+`CGO_ENABLED=0`；体积<10MB；单测/集成；`loom schema` 快照与 golden 一致；fuzz 冒烟由独立 job 执行（07 §3） |
 | macos-latest | 同上（+ 可选 `-tags keyring` 编译检查） |
 | windows-latest | 同上；`.exe` 后缀；执行 `loom version`/`loom schema` 输出与 golden（按白名单归一化）一致 |
 

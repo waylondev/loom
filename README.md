@@ -98,7 +98,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
 | `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ 单测 + 编译；多语句 `multiStatements` + `AllRowsAffected` 逐句累加；真实实例 E2E 待服务环境 |
 | `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ 单测 + 编译（保持 CGO=0）；真实实例 E2E 待服务环境 |
-| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 真连 DSN、命令往返、`CONNECT_FAILED`；CLI E2E 需 `LOOM_TEST_REDIS_DSN` |
+| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 单测（miniredis 仅作测试服务端）+ `CONNECT_FAILED`；真实实例往返待 `REDIS_DSN` / `LOOM_TEST_REDIS_DSN` |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费单测；真实 broker 断言待服务环境补测 |
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ 单测 + 编译；无 offset 语义如实退化为观测游标；真实 broker E2E 待服务环境 |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
@@ -283,7 +283,7 @@ $env:KAFKA_PASSWORD='...'
 ├─ cmd/loom        宿主入口（唯一可执行门面）
 ├─ internal/       宿主：registry / runtime / envelope / audit / credentials / config / pathroot
 ├─ sdk/            client（宿主调用面）+ plugin（插件服务端）+ testing（mock host）+ types（唯一共享类型面）
-├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-redis / mq-kafka / file-sftp / echo）
+├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp / cache-memory / echo）
 ├─ docs/           设计文档与决策记录（ADR）
 ├─ scripts/        验收脚本（acceptance-db.sh）
 └─ testdata/golden JSON golden 基线
@@ -305,7 +305,7 @@ cd plugins/db-file; go test ./...; cd ..\..
 
 # 体积门禁（I9：<10MB）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,279,168 B）
+(Get-Item loom.exe).Length / 1MB      # 当前实测 6.85 MiB（7,179,264 B，Go 1.26.11，2026-11-29 重建）
 
 # 完整客户端验收
 bash scripts/acceptance-db.sh sqlite

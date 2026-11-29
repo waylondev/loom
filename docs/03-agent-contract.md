@@ -78,6 +78,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 > **二进制恒为 base64**：`result.data`（`file.open`）、`result.messages[].key` / `.value`（`mq.consume`）在 JSON 里是 **base64 字符串**（ADR-031）。这是唯一不损坏数据的选择——按 UTF-8 文本直出会把二进制静默换成 U+FFFD。要文本请自行 base64 解码。
 >
 > **可选字段**：`result` 子结构里带 `omitempty` 的字段（如 `file.open.trunc`/`offset`、`file.list.entries[].size`/`mod_time`）**缺省即零值**，`loom schema` 的 `required` 只列必然出现的键。信封**顶层**字段不受此规则影响——顶层永远齐全。
+>
+> **结果规模由语句/入参决定，不由宿主截断**：`db.query` 不设行数上限（要限制写 `LIMIT`，ADR-032）；
+> 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
+> "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显），而不是靠猜测。
 
 ### 2.4 脱敏规则（N9）
 

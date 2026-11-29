@@ -1,6 +1,6 @@
 module github.com/loom-cli/loom-plugin-mq-mqtt
 
-go 1.26.4
+go 1.26.11
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2

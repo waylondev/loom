@@ -80,6 +80,6 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 
 ## 文档状态
 
-- 00–09 定稿；架构决策以 02 的 ADR 为权威，实现与文档冲突时先改文档再改代码（AGENTS §7）。
-- 已实现：M1 骨架、M2 完整客户端、M3 第一方插件（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp）、M4 生态工具（plugin init/build/install/uninstall + sdk/testing + SHA-256 完整性校验）；验收结论见 [09-acceptance.md](09-acceptance.md)。
-- 未实现：M5 收尾（审计接线、三平台 CI 全绿）。
+- 00–10 定稿；架构决策以 02 的 ADR 为权威，实现与文档冲突时先改文档再改代码（AGENTS §8）。
+- 已实现：M1 骨架、M2 完整客户端、M3 第一方插件（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp）、M4 生态工具（plugin init/build/install/uninstall + sdk/testing + SHA-256 完整性校验）、M5 凭据与审计闭环（4 事件接线 + 哈希链 verify）；验收结论见 [09-acceptance.md](09-acceptance.md)。
+- 待实跑（不是未实现）：三平台 CI 的云端结果需远端 Actions 实跑确认（本机等价门禁见 09 §8.6）；MySQL / Oracle / MQTT / Redis / Kafka 的真实服务端 E2E 待环境（09 §7）。

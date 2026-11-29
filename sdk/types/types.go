@@ -18,7 +18,7 @@ import (
 // 信封 result 里的 JSON 原生值（对象/数组）要跨进程经 gob 传输，
 // gob 对 interface{} 内的复合类型要求显式注册，否则报
 // "type not registered for interface: []interface {}"。
-// 在共享类型面注册一次：宿主与插件都 import 本包，两端名字必然一致（ADR-037）。
+// 在共享类型面注册一次：宿主与插件都 import 本包，两端名字必然一致（ADR-039）。
 //
 // 元驱动（ADR-041）下，能力入参统一为 map[string]any、出参为任意 JSON 值，
 // map[string]any / []any 是最高频的 interface 载体，必须在此注册。

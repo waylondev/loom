@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/loom-cli/loom-sdk/types"
@@ -81,6 +82,38 @@ func TestWithinLocal(t *testing.T) {
 	if _, err := Within(root, filepath.ToSlash(outside)); err == nil {
 		t.Error("absolute outside path must be rejected")
 	}
+}
+
+// FuzzWithin 是路径边界的模糊冒烟（CI 的 fuzz 门禁，见 07 §3）。
+//
+// 断言两条不变量，而不是某个具体输出：
+//  1. **不 panic**——任意输入（含畸形分隔符、空段、盘符、远程路径）都不得崩溃；
+//  2. **成功结论必须真在 root 内**——返回 ok 时，结果一定满足段边界前缀（`/a/bc` 不算 `/a/b`）。
+//
+// 失败路径只允许是 *types.PluginError（PATH_VIOLATION / BAD_ARGUMENT），
+// 不允许冒出裸 error——信封的错误码分支依赖这条（03 §3.2）。
+func FuzzWithin(f *testing.F) {
+	f.Add("/srv/uploads", "a.txt")
+	f.Add("/srv/uploads", "../etc/passwd")
+	f.Add("/srv/uploads", "/srv/uploads2/x")
+	f.Add("C:/root", "sub/../x")
+	f.Add("C:/root", "D:/other")
+	f.Add("/srv", "//srv//a/./b")
+	f.Fuzz(func(t *testing.T, root, p string) {
+		if strings.TrimSpace(root) == "" || strings.TrimSpace(p) == "" {
+			return // 缺参分支由 TestArgErrors 覆盖
+		}
+		got, err := Within(root, p)
+		if err != nil {
+			if _, ok := err.(*types.PluginError); !ok {
+				t.Fatalf("Within(%q,%q) 返回非 PluginError: %T %v", root, p, err, err)
+			}
+			return
+		}
+		if !hasPrefixPath(normalizeSlash(root), normalizeSlash(got)) {
+			t.Fatalf("Within(%q,%q) 判为合法但结果 %q 不在 root 内", root, p, got)
+		}
+	})
 }
 
 // TestSymlinkEscape 本地 root 内的软链指向外部 → 拒绝。
