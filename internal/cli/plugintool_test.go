@@ -16,7 +16,8 @@ func TestValidatePluginYAML(t *testing.T) {
 	}{
 		{"valid", pluginYAML{Kind: "db", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, true},
 		{"missing kind", pluginYAML{Driver: "mydb", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, false},
-		{"bad kind", pluginYAML{Kind: "cache", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, false},
+		{"bad kind", pluginYAML{Kind: "DB", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, false},
+		{"new kind ok", pluginYAML{Kind: "cache", Driver: "memory", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"cache.get"}}, true},
 		{"bad driver", pluginYAML{Kind: "db", Driver: "Bad Driver!", Version: "0.1.0", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, false},
 		{"missing version", pluginYAML{Kind: "db", Driver: "mydb", SDKVersion: "0.1.0", Capabilities: []string{"db.query"}}, false},
 		{"missing caps", pluginYAML{Kind: "db", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.1.0"}, false},

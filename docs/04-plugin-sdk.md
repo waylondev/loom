@@ -39,8 +39,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
       "type": "object",
       "required": ["sql"],
       "properties": {
-        "sql":   { "type": "string" },
-        "limit": { "type": "integer", "default": 100 }
+        "sql": { "type": "string" }
       }
     }
   },
@@ -54,7 +53,8 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
       },
       "required": ["columns", "rows", "row_count"]
     }
-  }
+  },
+  "write_capabilities": ["db.write"]
 }
 ```
 
@@ -68,6 +68,9 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 6. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
 7. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载，走同一条执行路径（08 §2.1 / ADR-020）。
 8. `plugin.yaml`（作者侧工程文件，`loom plugin init` 生成，M4）：`apiVersion/kind/driver/binary/version/sdkVersion/description/capabilities` 的 YAML 形态，`plugin build` 时折算进运行期 manifest。同样**没有** `readOnly`/`guard` 字段。
+9. `write_capabilities`（ADR-043）：显式列出走写路径的能力（必须是 `capabilities` 的子集）。宿主据此记 `write_invoke`/`write_result` 审计。命名是插件自由，所以**不得**靠能力名后缀猜——`mq.send` 这种命名只有声明才不漏审计。未声明该字段的旧插件才回退后缀启发式（兼容期）。这是审计分类，不是授权层。
+10. `boundaries`（ADR-043）：声明式边界数组，每条 `{ "capability"?: "file.write", "param": "path", "source": "root" }`。`capability` 留空表示该 kind 全部能力；`param` 必须是该能力入参的键名；`source` 目前只支持 `"root"`（取 instance 的 `root`，`Validate` 已把 `config.root` 归一化）。宿主只做**机制**：`pathroot` 归一化 + 越界 `PATH_VIOLATION`(3) + `boundary_deny` 审计，参数名与范围完全归插件——宿主代码里不再出现 `if kind == "file"`。
+11. **`array`/`object` 入参（ADR-043）**：`config_schemas` 里 `{"type":"array","items":{"type":"string|integer|number|boolean"}}` 或 `{"type":"object"}` 会被宿主直接注册成一等 flag（`--k a --k b` 或 `--k '{"…"}'`），元素按 `items.type` 还原、对象由 JSON 解析；类型不符报 `BAD_ARGUMENT`，不静默降级。
 
 ## 4. 接口：唯一 `Handler` + 通用 `Invoke`（ADR-041 元驱动）
 
@@ -128,7 +131,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 
 ### 4.1 入参约定（params 键名）
 
-- `params` 是 `map[string]any`，键名与 manifest `config_schemas` 的 `properties` **完全一致**。宿主 CLI 从 schema 推导 flag（`string`/`integer`/`number`/`boolean`），收集成 params 后经通用 `Invoke` 传入。
+- `params` 是 `map[string]any`，键名与 manifest `config_schemas` 的 `properties` **完全一致**。宿主 CLI 从 schema 推导 flag（`string`/`integer`/`number`/`boolean`，以及 `array`/`object`——ADR-043），收集成 params 后经通用 `Invoke` 传入。
 - **参数形状校验分两层**：协议级（宿主）只做 `--instance` 必须指定、`file` 的 pathroot 越界；能力级（required/范围/语义）由**插件在 `Invoke` 里自校验**——宿主不代劳（宿主不解释业务语义）。插件应 fail-closed：缺 required 键 → `BAD_ARGUMENT`。
 
 | kind | 能力 | 入参键（config_schemas properties） |

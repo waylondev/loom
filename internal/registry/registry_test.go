@@ -130,3 +130,49 @@ func TestManifestValidateCapability(t *testing.T) {
 		t.Errorf("invalid kind must fail mentioning kind: %v", err)
 	}
 }
+
+// TestManifestValidateDeclarations 断言 ADR-043 的两组声明式字段校验：
+// write_capabilities 必须属于 capabilities；boundaries 的 param 非空、
+// capability 属于 capabilities、source 目前只支持 root。缺声明 fail-closed。
+func TestManifestValidateDeclarations(t *testing.T) {
+	base := func() *Manifest {
+		return &Manifest{Kind: "file", Driver: "sftp", Version: "1", SDKVersion: "0.1.0",
+			Capabilities: []string{"file.list", "file.open", "file.write", "file.delete"}}
+	}
+
+	// 合法：写路径 + 全 kind 路径边界。
+	m := base()
+	m.WriteCapabilities = []string{"file.write", "file.delete"}
+	m.Boundaries = []Boundary{{Param: "path", Source: "root"}}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("合法声明应通过: %v", err)
+	}
+
+	// write_capabilities 里有未声明的能力 → 拒绝。
+	m = base()
+	m.WriteCapabilities = []string{"file.remove"}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "write_capabilities") {
+		t.Errorf("write_capabilities 越界必须拒绝: %v", err)
+	}
+
+	// boundaries 缺 param → 拒绝。
+	m = base()
+	m.Boundaries = []Boundary{{Source: "root"}}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "param") {
+		t.Errorf("boundaries 缺 param 必须拒绝: %v", err)
+	}
+
+	// boundaries 的 capability 不在 capabilities 里 → 拒绝。
+	m = base()
+	m.Boundaries = []Boundary{{Capability: "file.stat", Param: "path", Source: "root"}}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "file.stat") {
+		t.Errorf("boundaries capability 越界必须拒绝: %v", err)
+	}
+
+	// source 未实现 → 拒绝（新增 source 必须先写 ADR）。
+	m = base()
+	m.Boundaries = []Boundary{{Param: "path", Source: "bucket"}}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "not implemented") {
+		t.Errorf("未知 source 必须拒绝: %v", err)
+	}
+}

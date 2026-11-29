@@ -216,7 +216,10 @@ func (s *session) connConfig() (types.ConnConfig, error) {
 	if dsn == "" {
 		dsn = params["dsn"]
 	}
-	if s.kind == "file" {
+	// root 是**声明式**连接事实：实例配了 root 就注入（ADR-043 去掉了
+	// `if kind == "file"`）。root 的语义是"该实例可达的最外边界"，pathroot 校验
+	// 与 file 插件的 base path 都读它；没配 root 的实例（db/mq）不受影响。
+	if s.inst.Root != "" {
 		params["root"] = s.inst.Root
 		if dsn == "" {
 			dsn = s.inst.Root // 文件类连接的默认寻址（04 §4.3）

@@ -39,6 +39,33 @@ type Manifest struct {
 	// 自述——能力签名（入参+出参）完全归插件，宿主只搬运。`loom schema` 的
 	// `output` 字段直接取此 schema（缺省 → 省略 output）。
 	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"`
+
+	// WriteCapabilities（ADR-043）：显式声明哪些能力走写路径（写审计触发点②）。
+	// 取代宿主的"能力名后缀启发式"（.write/.delete/.set/.publish…）——命名是插件
+	// 自由，语义归插件。宿主据此记 write_invoke/write_result；这是**审计可观测性
+	// 分类**，不是授权层（能否写由目标系统决定，§1.1）。
+	// 旧插件不声明 → 宿主回退后缀启发式（兼容期，见 ADR-043）。
+	WriteCapabilities []string `json:"write_capabilities,omitempty"`
+
+	// Boundaries（ADR-043）：声明式边界。宿主只实现**机制**（pathroot 归一化 +
+	// 越界判定），边界**参数名与来源**归插件声明——这样任意 kind 都能有路径边界
+	// （file 的 path、S3 的 key 前缀、对象存储的 bucket path…），宿主不再出现
+	// `if kind == "file"`。
+	//
+	//	{"capability":"file.open","param":"path","source":"root"}
+	//
+	// source 的可选值目前只有 "root"（取 instance 的 root，由 config.Validate 归一化），
+	// 新增 source 必须先写 ADR（它是声明语义的一部分）。
+	Boundaries []Boundary `json:"boundaries,omitempty"`
+}
+
+// Boundary 是一条声明式边界（ADR-043）。
+//
+// Capability 留空表示"该 kind 的全部能力"，便于整个插件统一声明。
+type Boundary struct {
+	Capability string `json:"capability,omitempty"`
+	Param      string `json:"param"`
+	Source     string `json:"source"`
 }
 
 // Capability 名不再枚举（ADR-041 元驱动）：能力名由插件 manifest 自述，
@@ -169,6 +196,26 @@ func (m *Manifest) Validate() error {
 			if err := json.Unmarshal(raw, &probe); err != nil {
 				return fmt.Errorf("manifest output_schemas[%q] is not valid JSON: %v (ADR-041)", capName, err)
 			}
+		}
+	}
+	// ADR-043：写标记与边界也是声明式契约，必须自洽——
+	// 写能力必须在 capabilities 里（否则审计分类指向不存在的路径）；
+	// 边界的 capability 要么留空（全 kind），要么在 capabilities 里；
+	// param 非空、source 必须是已知取值（新增 source 需 ADR）。
+	for _, w := range m.WriteCapabilities {
+		if !hasCapStr(m.Capabilities, w) {
+			return fmt.Errorf("manifest write_capabilities declares %q but capabilities does not (ADR-043)", w)
+		}
+	}
+	for _, b := range m.Boundaries {
+		if b.Param == "" {
+			return fmt.Errorf("manifest boundaries entry must declare param (ADR-043)")
+		}
+		if b.Capability != "" && !hasCapStr(m.Capabilities, b.Capability) {
+			return fmt.Errorf("manifest boundaries[%s] declares %q but capabilities does not (ADR-043)", b.Param, b.Capability)
+		}
+		if b.Source != "root" {
+			return fmt.Errorf("manifest boundaries[%s] source %q is not implemented (ADR-043; known: root)", b.Param, b.Source)
 		}
 	}
 	return nil

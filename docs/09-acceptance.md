@@ -193,3 +193,26 @@
 | 修复 | 先 `strings.TrimRight(last, "\r\n")` 剥掉尾换行，再定位最后一行；新增 `TestChainSurvivesReopen`（写 2 条 → 重新 `New` → 再写 1 条 → Verify 必须全链通过） |
 | 实测 | 临时 home 下 3 个独立进程各写一次：4 条记录，第 1 条 `prev_hash` 空（链头）其余非空，`audit verify` → `{"valid":true,"records":4}` exit 0 |
 | 存量文件 | 历史 `audit.jsonl` 的断点已固化在文件里（8 段），代码修复不会追溯修补。要让它通过校验，需归档旧文件（重命名保留）后由新链重建——属数据操作，需人工确认 |
+
+
+### 8.6 「一切皆插件」表达力验收（ADR-043，已修并实测）
+
+| 项 | 内容 |
+|---|---|
+| 入参表达力 | `array`/`object` 升为一等 flag；元素按 `items.type` 还原，类型不符 `BAD_ARGUMENT`（不静默降级） |
+| 写路径声明 | manifest `write_capabilities`；宿主据此记写审计，未声明才回退后缀启发式 |
+| 边界声明 | manifest `boundaries{param,source=root}`；宿主只做 pathroot 机制，代码里不再有 `if kind == "file"` |
+| kind 无白名单 | `config.ValidKind` 为唯一规则；命令面解析/二进制名/`plugin init`/`plugin build` 全部复用，三处 `case "echo","db","mq","file"` 删除 |
+| 兜底成数据 | `builtinFallbacks` 表（kind→spec），遍历后按表补齐；`session` root 注入改判 `inst.Root != ""` |
+| 骨架自洽 | `plugin init` 对任意 kind 生成可 build+test 的骨架；修 3 个存量模板缺陷（go.mod 版本非法、测试引用已删的 `HasDBQuery` 族、db/mq/file 缺 `Invoke`） |
+
+实测命令与结果：
+
+1. 五种 kind 骨架（db/mq/file/**demo**/**vector**）全部 `go test ./...` ok、`go build` exit 0——两个全新 kind 也能从骨架起步。
+2. 自定义 `demo:mem` 插件（`plugin init --kind demo --driver mem` → 改 manifest 声明 `array`/`object` 入参与 `boundaries{path,root}` → `plugin build` + `plugin install`）：
+   - `loom demo transform --instance dm --tags alpha --tags beta --meta '{"k":1,"n":[2,3]}' --path ok.txt`
+     → `{"tags":["alpha","beta"],"meta":{"k":1,"n":[2,3]},"path":"<root>/ok.txt"}`
+   - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
+3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
+
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,474,240 B = 6.17 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。

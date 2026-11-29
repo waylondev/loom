@@ -162,28 +162,32 @@ func ParsePluginRef(ref string) (kind, driver string, err error) {
 	}
 	if kind == "" {
 		// ":echo" → kind 由 driver 推断（仅限 driver 本身就是合法 kind 段的写法）
-		if validKindSegment(driver) {
+		if ValidKind(driver) {
 			return driver, driver, nil
 		}
 		return "", "", fmt.Errorf("plugin ref %q: missing kind", ref)
 	}
-	if !validKindSegment(kind) {
-		return "", "", fmt.Errorf("plugin ref %q: invalid kind %q (need [a-z0-9._-], non-empty)", ref, kind)
+	if !ValidKind(kind) {
+		return "", "", fmt.Errorf("plugin ref %q: invalid kind %q (need [a-z0-9_-], non-empty)", ref, kind)
 	}
 	return kind, driver, nil
 }
 
-// validKindSegment 校验 kind 段合法：非空且仅 [a-z0-9._-]。
+// ValidKind 校验 kind 段合法：首字符小写字母，其余 [a-z0-9_-]（不含 '.'——kind 是
+// 命令面的一级命名空间段，'.' 留给能力名 <kind>.<name>；kind 直接成为 cobra
+// 子命令名，因此不允许以数字或 '-' 开头）。
 //
-// ADR-041（元驱动）：kind 不再是宿主枚举的白名单（db/mq/file/cache/echo），
-// 而是插件自述的任意合法段名。宿主命令面从 manifest 动态生成，不再维护
-// 「已知 kind」清单——新 kind 只需插件声明，宿主零改动。
-func validKindSegment(k string) bool {
-	if k == "" {
+// ADR-041/ADR-043（元驱动 + 一切皆插件）：kind 不是宿主枚举的白名单
+// （db/mq/file/cache/echo），而是插件自述的任意合法段名。宿主命令面从 manifest
+// 动态生成，不再维护「已知 kind」清单——新 kind 只需插件声明，宿主零改动。
+// 这是全仓唯一一份 kind 段名规则：命令面解析、二进制名解析、plugin init/build
+// 校验都调它（DRY：一份事实一个来源）。
+func ValidKind(k string) bool {
+	if k == "" || !(k[0] >= 'a' && k[0] <= 'z') {
 		return false
 	}
 	for _, r := range k {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
 			return false
 		}
 	}

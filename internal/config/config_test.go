@@ -150,6 +150,23 @@ func TestParsePluginRefForms(t *testing.T) {
 
 // ---- Validate：id 唯一性与引用格式 ----
 
+// TestValidKind 断言 kind 段名规则（全仓唯一一份，ADR-043 复用）：
+// 非空、仅 [a-z0-9_-]；'.' 留给能力名，因此不允许出现在 kind 里。
+func TestValidKind(t *testing.T) {
+	good := []string{"db", "mq", "file", "cache", "echo", "vector", "my_kind", "k8s-v2"}
+	for _, k := range good {
+		if !ValidKind(k) {
+			t.Errorf("ValidKind(%q) = false, want true", k)
+		}
+	}
+	bad := []string{"", "DB", "db.query", "db!", "db q", "-", "kind."}
+	for _, k := range bad {
+		if ValidKind(k) {
+			t.Errorf("ValidKind(%q) = true, want false", k)
+		}
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
 	bad := []string{
 		"version: 1\ninstances:\n  - plugin: db-file\n",                                            // 缺 id（数组形态）
