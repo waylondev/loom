@@ -97,7 +97,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | 1 | 通用错误 / 命令被中断 | `GENERIC` / `CANCELLED` |
 | 2 | 参数/用法错误 | `BAD_ARGUMENT` / `UNKNOWN_INSTANCE` |
 | 3 | 声明式边界拒绝（路径越界） | `PATH_VIOLATION` |
-| 4 | 插件不可用/版本不兼容/写能力未装配/凭据不可用/插件崩溃 | `PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE` / `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` |
+| 4 | 插件不可用/版本不兼容/写能力未装配/凭据不可用/插件崩溃 | `PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE` / `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` / `MANIFEST_MISMATCH`（ADR-048，仅 `plugin install`） |
 | 5 | 连接失败 | `CONNECT_FAILED` |
 | 6 | 超时 | `TIMEOUT`（归属 `host`） |
 | （默认用 1） | 命令执行中被信号打断 | `CANCELLED`（N14） |
@@ -106,7 +106,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ### 3.2 error.code 稳定清单（非穷举，语义定死）
 
-`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`CANCELLED`。
+`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
 
 - Agent 只依赖 `error.code` 做分支，不解析 `message`（message 仅人类可读，不保证稳定）。
 - 新增 code 属于**向后兼容新增**（见 §6.2）。

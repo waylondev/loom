@@ -311,3 +311,16 @@
 
 **门禁**：宿主 8 包全绿（`internal/cli` 181s）、10 个插件 module 全绿（echo 无测试文件）、`gofmt -l .` 空、`go vet ./...` 通过、体积 **7,180,288 B（6.85 MiB）**、`acceptance-db.sh sqlite` **31 PASS / 0 FAIL**。
 
+### 8.12 安装期两份声明对账（ADR-048）
+
+`plugin.yaml`（构建期命名）与二进制 manifest（运行期自述）是同一个插件的两份声明，`plugin install` 在对二者做四项身份事实 + 能力集合的对账，不一致即 `MANIFEST_MISMATCH`（exit 4）且不落盘。
+
+| 变异 | 输出 | exit |
+|---|---|---|
+| yaml `version: 0.2.0`（manifest 0.1.0） | `{"code":"MANIFEST_MISMATCH","message":"version: plugin.yaml=\"0.2.0\" manifest=\"0.1.0\""}` | 4 |
+| yaml 追加 `- file.stat`（manifest 无此能力） | `{"code":"MANIFEST_MISMATCH","message":"capabilities: 仅在 plugin.yaml file.stat"}` | 4 |
+| 复原 yaml 后重装 | `{"ok":true,...,"result":{"plugin":"file:sk","version":"0.1.0",...}}` | 0 |
+
+对账项：`kind`+`driver`（产物名与路由键）、`version`（index 登记值）、`sdkVersion`（握手）、`capabilities` 集合（顺序无关，报告单侧差集）。单测 `TestReconcileManifest` 6 组，含"顺序不同仍一致"。
+
+

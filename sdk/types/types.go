@@ -87,6 +87,10 @@ const (
 	ErrCredentialNotFound  ErrorCode = "CREDENTIAL_NOT_FOUND"
 	ErrCancelled           ErrorCode = "CANCELLED"
 	ErrPluginCrashed       ErrorCode = "PLUGIN_CRASHED"
+
+	// ErrManifestMismatch：plugin.yaml（构建期声明）与二进制内 manifest（运行期
+	// 唯一事实源）对同一个插件的身份/能力面说法不一致（ADR-048）。
+	ErrManifestMismatch ErrorCode = "MANIFEST_MISMATCH"
 )
 
 // PluginError 是插件返回错误的统一封装（03 §3.2 code 词汇表）。
@@ -229,7 +233,7 @@ func IsKnownCode(code ErrorCode) bool {
 	case ErrGeneric, ErrBadArgument, ErrUnknownInstance,
 		ErrPathViolation, ErrPluginUnavailable, ErrSdkVersionMismatch,
 		ErrServiceNotAvailable, ErrConnectFailed, ErrTimeout,
-		ErrCredentialNotFound, ErrCancelled, ErrPluginCrashed:
+		ErrCredentialNotFound, ErrCancelled, ErrPluginCrashed, ErrManifestMismatch:
 		return true
 	}
 	return false
