@@ -566,7 +566,30 @@ instances:
 - **代价**：宿主引入 `go/format`，体积 6.21 MiB → 6.85 MiB（门禁 10MB 内）。这是"生成即合规"换来的唯一确定成本；若将来体积吃紧，替代方案是模板手写缩进并保持与 gofmt 一致（需一条 golden 测试盯住），而不是把格式化留给作者。
 - **边界**：骨架只示范**形状**，不示范业务语义。`impl.Invoke` 各分支返回 mock 空值——作者必须自己替换；`output_schemas` 与 mock 返回值的一致性由骨架自带测试保证，一旦作者改实现而忘改声明，插件自己的 `go test` 就会红。
 
+### ADR-048 安装期的两份声明对账：`plugin.yaml` ↔ 二进制 manifest
 
+- **背景**：一个插件有**两份**描述自己的声明面，且两份都有不可替代的存在理由：
+  - `plugin.yaml`（作者手写）：`plugin build` 据 `kind`/`driver` 决定二进制文件名，`plugin install` 据此定位产物；
+  - 二进制内 manifest（`buildManifest()` 返回值，ADR-041）：`index.json`、动态命令树、`loom schema`、出参对账全部只读它。
+
+  问题是 ADR-047 把 manifest 做厚之后，作者可以只改一处：改了 `main.go` 的 `Capabilities` 忘了 `plugin.yaml`（或反过来），`plugin install` 仍然成功——于是 `index.json` 说一套、命令树说另一套、作者手里的 yaml 说第三套，**没有任何一处会报错**。更危险的是 `Kind`/`Driver`：登记进 index 的值取自 manifest，而二进制文件名取自 yaml，两者不一致时能把两个不同插件登记成同一个名字。
+- **决策**：在**安装**这一步对账（两份声明必须一致、二进制已存在、且错的代价在这一刻被永久化的唯一时刻）。比较项固定为四项身份事实 + 能力集合：
+  1. `kind` + `driver`（二进制命名与路由键）；
+  2. `version`（要登记进 `index.json` 的值）；
+  3. `sdkVersion`（握手；宿主兼容性检查之外再加一条 yaml↔manifest 一致）；
+  4. `capabilities` **集合**（顺序无关；差异以"仅在 plugin.yaml X / 仅在 manifest Y"报告，而不是笼统"不匹配"）。
+
+  `description` / `binary` / `apiVersion` 是构建期元数据，manifest 里没有对应字段，不参与对账。不一致 → `MANIFEST_MISMATCH`（exit 4），**不复制二进制、不写 `index.json`**（fail-closed，与 I8 同型处置）。
+- **为什么不在 `plugin build` 里查**：build 时二进制还不存在——它正是 build 的产物，没有可对账的第二方。install 是第一个"两份声明同时可见"的时刻。
+- **为什么不是删掉一份**：删 yaml → 构建前无法定位产物名与版本；删 manifest → 运行期就没有自述声明面（ADR-041 的前提）。两者职责不同（构建期命名 vs 运行期自述），所以 DRY 的正确处置是**在汇合点对账**，而不是合并成一个。
+- **否决**：① 让 `loom schema` / 命令树在运行期发现不一致——那时 index 已被污染，agent 拿到的是"能跑但两套说法"的插件；② 只比对 `capabilities`——最危险的是 `kind`/`driver` 错配；③ 让宿主反过来读 yaml 当运行期事实源——破坏 I10（manifest 自述）与插件可独立分发的前提。
+- **实测**（`file:sk` 骨架，二进制 manifest：`0.1.0`，能力 `file.list,file.open,file.write,file.delete`）：
+  - yaml 改 `version: 0.2.0` → `{"code":"MANIFEST_MISMATCH","message":"version: plugin.yaml=\"0.2.0\" manifest=\"0.1.0\""}` exit 4（已装二进制未被覆盖）；
+  - yaml 追加 `- file.stat` → `{"code":"MANIFEST_MISMATCH","message":"capabilities: 仅在 plugin.yaml file.stat"}` exit 4；
+  - 复原 yaml → `install` 回到 `ok:true`、`plugin:"file:sk"`、`version:"0.1.0"`。
+- **单测**：`internal/cli/plugintool_test.go::TestReconcileManifest`——一致（含顺序不同）、kind/driver、version、sdkVersion、两侧单向多余能力共 6 组，断言差异串含具体字段名。
+
+## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
 |---|---|

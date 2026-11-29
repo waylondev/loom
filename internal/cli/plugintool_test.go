@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/loom-cli/loom/internal/registry"
 )
 
 // TestValidatePluginYAML 校验 plugin.yaml 自洽检查。
@@ -101,5 +103,47 @@ func TestDefaultCaps(t *testing.T) {
 	}
 	if got := defaultCaps("file"); len(got) != 4 || got[0] != "file.list" {
 		t.Errorf("file caps = %v", got)
+	}
+}
+
+// TestReconcileManifest 验证 plugin.yaml ↔ 二进制 manifest 的对账（ADR-048）：
+// 一致则通过，任一项不一致必须返回指明字段的差异（而不是笼统的 "不匹配"）。
+func TestReconcileManifest(t *testing.T) {
+	base := pluginYAML{Kind: "db", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.2.0",
+		Capabilities: []string{"db.query", "db.write"}}
+	m := &registry.Manifest{Kind: "db", Driver: "mydb", Version: "0.1.0", SDKVersion: "0.2.0",
+		Capabilities: []string{"db.write", "db.query"}} // 顺序不同，仍应一致
+
+	if err := reconcileManifest(&base, m); err != nil {
+		t.Fatalf("一致的两处声明不该报错: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		mut  func(*pluginYAML, *registry.Manifest)
+		want string
+	}{
+		{"kind/driver", func(p *pluginYAML, m *registry.Manifest) { m.Driver = "other" }, "kind/driver: plugin.yaml=db:mydb manifest=db:other"},
+		{"version", func(p *pluginYAML, m *registry.Manifest) { m.Version = "0.2.0" }, `version: plugin.yaml="0.1.0" manifest="0.2.0"`},
+		{"sdkVersion", func(p *pluginYAML, m *registry.Manifest) { m.SDKVersion = "0.9.0" }, `sdkVersion: plugin.yaml="0.2.0" manifest="0.9.0"`},
+		{"caps 仅 manifest", func(p *pluginYAML, m *registry.Manifest) {
+			m.Capabilities = []string{"db.query", "db.write", "db.schema"}
+		}, "capabilities: 仅在 manifest db.schema"},
+		{"caps 仅 yaml", func(p *pluginYAML, m *registry.Manifest) {
+			m.Capabilities = []string{"db.query"}
+		}, "capabilities: 仅在 plugin.yaml db.write"},
+	}
+	for _, c := range cases {
+		p := base
+		mm := *m
+		c.mut(&p, &mm)
+		err := reconcileManifest(&p, &mm)
+		if err == nil {
+			t.Errorf("%s: 期望报错", c.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: 差异描述应含 %q，实际 %q", c.name, c.want, err.Error())
+		}
 	}
 }
