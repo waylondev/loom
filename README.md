@@ -41,7 +41,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | **SOLID** | 接口只在边界：宿主面向"能力名 + manifest"，永不面向具体插件类型 |
 | **高内聚** | 一个包一句话说清职责；没有 `util` / `common` 包 |
 | **低耦合** | 只有两条依赖：宿主 → SDK、插件 → SDK |
-| **高扩展** | 加驱动 = 加独立 module + 一份自述 manifest |
+| **高扩展** | 能力是数据不是代码（元驱动）：加驱动/加能力/加 kind = 加插件 + 一份自述 manifest，宿主与 SDK 零改动 |
 | **组合优于自研** | **不自研任何客户端**；协议一律用官方 / 事实标准库 |
 
 **零号原则：不制造能力天花板。** 任何"替用户把关"的规则，先回答：目标系统是否已有同等或更强的机制？
@@ -67,7 +67,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 - **进程隔离**：每 instance 一进程，崩溃不传染；请求带实例标识与截止时间，可软取消。
 - **宿主零协议库**：`cmd/loom` + `internal/*` 不 import go-plugin / gRPC / protobuf；协议库只出现在 `sdk/plugin`。
-- **能力自述**：能力与入参 schema 由 manifest 声明，缺失即拒绝加载（fail-closed）。
+- **能力自述**：能力、入参 schema（`config_schemas`）与出参 schema（`output_schemas`）均由 manifest 声明，缺失即拒绝加载（fail-closed）；命令树与出参 schema 由 manifest 动态生成。
 - **诊断干净**：正常路径 stderr 为空，插件内部调试日志已静默。
 
 ---
@@ -103,6 +103,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ 单测 + 编译；无 offset 语义如实退化为观测游标；真实 broker E2E 待服务环境 |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
+| `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件 |
 
 **result 的形状由 `loom schema` 自己交代**，而且是同一份定义生成的（不是两份人工维护的文档）：
 

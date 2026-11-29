@@ -2,6 +2,7 @@ go 1.26.4
 
 use (
 	.
+	./plugins/cache-memory
 	./plugins/db-file
 	./plugins/db-mysql
 	./plugins/db-oracle

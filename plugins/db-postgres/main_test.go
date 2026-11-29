@@ -71,10 +71,20 @@ func TestBuildConnConfigBadDSN(t *testing.T) {
 // TestUnknownInstance 未 Connect 就调用 → UNKNOWN_INSTANCE（ADR-010 路由）。
 func TestUnknownInstance(t *testing.T) {
 	i := &impl{conns: map[string]*conn{}}
-	_, err := i.Query(context.Background(), types.QueryRequest{SQL: "SELECT 1"})
+	_, err := i.Invoke(context.Background(), "missing", "db.query", map[string]any{"sql": "SELECT 1"})
 	pe, ok := err.(*types.PluginError)
 	if !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("code=%v (want UNKNOWN_INSTANCE)", err)
+	}
+}
+
+// TestInvokeUnknownCapability 能力未实现 → SERVICE_NOT_AVAILABLE。
+func TestInvokeUnknownCapability(t *testing.T) {
+	i := &impl{conns: map[string]*conn{}}
+	_, err := i.Invoke(context.Background(), "x", "db.nosuch", map[string]any{})
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrServiceNotAvailable {
+		t.Fatalf("code=%v (want SERVICE_NOT_AVAILABLE)", err)
 	}
 }
 
@@ -91,19 +101,46 @@ func TestManifestContract(t *testing.T) {
 		if _, ok := m.ConfigSchemas[c]; !ok {
 			t.Errorf("capability %q must declare config_schemas (ADR-016)", c)
 		}
+		if _, ok := m.OutputSchemas[c]; !ok {
+			t.Errorf("capability %q must declare output_schemas (ADR-041)", c)
+		}
 	}
 }
 
-// TestNormJSONSafe 结果值必须可 JSON 序列化（信封约束）：字节串化、时间 RFC3339。
+// TestNormJSONSafe 结果值必须可 JSON 序列化（信封约束）：
+// 二进制按 base64（与 file.open / mq.consume 同口径，ADR-037）、时间 RFC3339。
 func TestNormJSONSafe(t *testing.T) {
-	if got := norm([]byte("abc")); got != "abc" {
-		t.Errorf("[]byte → string, got %v", got)
+	if got := norm([]byte("abc")); got != "YWJj" {
+		t.Errorf("[]byte → base64, got %v", got)
 	}
 	if got := norm(nil); got != nil {
 		t.Errorf("nil → nil, got %v", got)
 	}
 	if got := norm(int64(7)); got != int64(7) {
 		t.Errorf("int64 passthrough, got %v", got)
+	}
+}
+
+// TestNormComposite 非标量类型必须还原成 JSON 原生形状。
+// 回归：曾分别输出 "[17 17 ...]"（uuid）、"{10800000000 2 0 true}"（interval）、
+// "map[b:中文 k:1]"（jsonb）、"[1 2 3]"（数组）——都是 fmt 结构，agent 无法消费。
+func TestNormComposite(t *testing.T) {
+	u := [16]byte{0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55}
+	if got := norm(u); got != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("uuid → text, got %v", got)
+	}
+	iv := pgtype.Interval{Microseconds: 10800000000, Days: 2, Valid: true}
+	got := norm(iv)
+	if s, ok := got.(string); !ok || !strings.Contains(s, "day") || strings.HasPrefix(s, "{") {
+		t.Errorf("interval → PG text, got %v (%T)", got, got)
+	}
+	arr, ok := norm([]any{int64(1), "x"}).([]any)
+	if !ok || len(arr) != 2 || arr[0] != int64(1) {
+		t.Errorf("array → JSON array, got %v (%T)", arr, arr)
+	}
+	obj, ok := norm(map[string]any{"k": int64(1)}).(map[string]any)
+	if !ok || obj["k"] != int64(1) {
+		t.Errorf("jsonb → JSON object, got %v (%T)", obj, obj)
 	}
 }
 

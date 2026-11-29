@@ -32,7 +32,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
   "kind": "db",
   "driver": "postgres",
   "version": "0.2.0",
-  "sdk_version": "0.1.0",
+  "sdk_version": "0.2.0",
   "capabilities": ["db.query", "db.write", "db.schema"],
   "config_schemas": {
     "db.query": {
@@ -43,6 +43,17 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
         "limit": { "type": "integer", "default": 100 }
       }
     }
+  },
+  "output_schemas": {
+    "db.query": {
+      "type": "object",
+      "properties": {
+        "columns":   { "type": "array", "items": { "type": "string" } },
+        "rows":      { "type": "array", "items": { "type": "array" } },
+        "row_count": { "type": "integer" }
+      },
+      "required": ["columns", "rows", "row_count"]
+    }
   }
 }
 ```
@@ -51,46 +62,101 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 
 1. `capabilities`：能力名清单，格式 `<kind>.<name>`（条款 6）。声明什么，宿主才装配什么（N13）；未声明 → `SERVICE_NOT_AVAILABLE`(4)。
 2. **能力声明不承载授权**：`capabilities` 只说明"这个插件能做什么"，不说明"当前是否允许做"。manifest 中**没有** `readOnly`、`guard` 之类的授权字段——授权归目标系统（ADR-027）。
-3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。
-4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。**出参**由宿主从 SDK 结果类型**反射推导**（ADR-031），插件不重复声明出参（03 §4.2）。
-5. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
-6. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载，走同一条执行路径（08 §2.1 / ADR-020）。
-7. `plugin.yaml`（作者侧工程文件，`loom plugin init` 生成，M4）：`apiVersion/kind/driver/binary/version/sdkVersion/description/capabilities` 的 YAML 形态，`plugin build` 时折算进运行期 manifest。同样**没有** `readOnly`/`guard` 字段。
+3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。**当前为 `0.2.0`（ADR-041 元驱动能力模型）**。
+4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。
+5. `output_schemas`（ADR-041）：`capability → draft-07 JSON Schema`，定义**出参**契约。元驱动下出参**由插件自述**，不再由宿主从 SDK 结果类型反射推导（旧 `outschema.go` 已删除）。`loom schema` 的 `output` 字段直接取此 schema；缺省 → 省略 `output`。入参 + 出参成对，能力签名（入参/出参）完全归插件。
+6. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
+7. **能力名格式（ADR-013 机制化校验）**：`capabilities` 每个条目必须是 `<kind>.<name>`，且前缀等于 manifest 的 `kind`——`db` 插件只能声明 `db.*`。宿主**不按已知能力名枚举拒绝新能力**：新 kind/能力（`nosql.query`、`cache.get`…）只要格式合法 + 前缀正确即可加载，走同一条执行路径（08 §2.1 / ADR-020）。
+8. `plugin.yaml`（作者侧工程文件，`loom plugin init` 生成，M4）：`apiVersion/kind/driver/binary/version/sdkVersion/description/capabilities` 的 YAML 形态，`plugin build` 时折算进运行期 manifest。同样**没有** `readOnly`/`guard` 字段。
 
-## 4. 接口：读写分离（SDK 定义）
+## 4. 接口：唯一 `Handler` + 通用 `Invoke`（ADR-041 元驱动）
 
-> **接口拆分原则（N13/H4）**：读能力与写能力是**不同 Go 接口**。插件实现读接口即编译通过；写接口为**独立可选接口**，SDK `Serve` 用**类型断言**探测插件是否实现，未实现则宿主不装配对应写服务（`SERVICE_NOT_AVAILABLE`）。Go 接口不存在"可选方法"，故不得把写方法并进读接口。
-
-### 4.1 DB 插件
+> **元驱动能力模型（ADR-041）**：插件作者不再为每个能力实现独立的强类型接口（旧的 `DBQuery/DBWrite/MQConsume/MQPublish/FileRead/FileWrite/Cache` 一族已删除），而是实现**唯一的 `types.Handler` 接口**——按 `capability` 字符串分派 + `map[string]any` 入参。能力签名（入参/出参 schema）由 manifest 自述（§3），运行时经通用 `Invoke` 以 `map[string]any` 承载。新增能力 = manifest 声明 + `Invoke` 里加一个 case，宿主/SDK 零改动。
 
 ```go
-// 读接口（DBQuery）：必实现
-type DBQuery interface {
-    Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error // 每 instance 独立连接（ADR-010）
-    Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) // req 含 SQL/InstanceID
-    Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error)
-    Close(ctx context.Context, instanceID string) error
-}
+// 唯一的插件能力实现接口（sdk/types/interfaces.go）
+type Handler interface {
+    // 为该 instance 建立连接句柄（db/mq/file/cache 各自的连接语义不同，但都是
+    // 「为该 instance 准备好一个可用句柄」）。无连接语义的插件（如纯内存）返回 nil。
+    Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error
 
-// 写接口（DBWrite）：可选（N13）——未实现则宿主不装配 db.write
-type DBWrite interface {
-    Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error)
+    // 分派一个能力调用。instanceID 是路由键，capability 是能力名（如 "db.query"），
+    // params 是入参（键名与 manifest 入参 schema 一致）。返回任意 JSON 友好值。
+    // 未实现该能力 → 返回 types.E(types.ErrServiceNotAvailable, capability+" not implemented")。
+    Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error)
+
+    // 释放该 instance 的连接句柄（软清理；进程退出时兜底回收）。
+    Close(ctx context.Context, instanceID string) error
 }
 ```
 
-- `Connect` 以 `instanceID` 区分连接；每一 instance 一份 `ConnConfig`；同一进程内多个 instance 互不串连（ADR-010）。
-- **`types.WriteRequest` 只有一个 `SQL string` 字段**（ADR-027）：调用方原始输入，插件**原样**交给驱动执行。
+实现示例（db 插件的骨架）：
 
-  | 字段 | 语义 | 插件责任 |
-  |---|---|---|
-  | `SQL string` | 调用方原始 SQL/命令文本 | **整串一次下发**（`Exec`/`Do`），不切分、不改写、不自行包事务 |
+```go
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+    switch capability {
+    case "db.query":
+        return i.query(ctx, instanceID, params)
+    case "db.write":
+        return i.write(ctx, instanceID, params)
+    case "db.schema":
+        return i.schema(ctx, instanceID, params)
+    default:
+        return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+    }
+}
 
-  宿主不切分 SQL：`CREATE TRIGGER … BEGIN …; … END`、多语句脚本、显式 `BEGIN…COMMIT` 全部由驱动/服务端解释，与 `psql`/`sqlite3` 一致（`db-file`/`db-postgres` 因此使用 simple protocol）。
+// query 是私有能力函数：从 params 取入参（键名与 config_schemas 一致），
+// 返回 JSON 友好值（map[string]any / []any / 标量），形状与 output_schemas 一致。
+func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+    sqlText, _ := params["sql"].(string)
+    if sqlText == "" {
+        return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+    }
+    e, err := i.connFor(instanceID)
+    if err != nil {
+        return nil, err
+    }
+    rows, err := e.db.QueryContext(ctx, sqlText)
+    if err != nil {
+        return nil, types.E(types.ErrGeneric, err.Error())
+    }
+    defer rows.Close()
+    return rowsToResult(rows) // 返回 map[string]any{"columns":…, "rows":…, "row_count":…}
+}
+```
 
-  **`affected` 是该次执行在目标系统中造成的变更行数**：多语句为各语句之和，级联/触发器副作用是否计入由数据库语义决定（SQLite `total_changes()` 计入，PG `CommandTag` 只计顶层语句）。插件必须取真实总量——**不得只取最后一条语句的计数**（`database/sql` 的 `RowsAffected()` / `conn.Exec` 的 tag 在多语句时只保留最后一条，是两个驱动都要绕开的坑）。无法取得时给 0，不猜。
+### 4.1 入参约定（params 键名）
 
-- **`Schema` 返回表/视图清单 + 列定义（ADR-036）**：`SchemaResult.Tables` 里每个 `Table` 带 `Columns []Column`（`Column{Name, Type}`）。列名与类型取自目标系统自身元数据（SQLite `PRAGMA table_info`、PG `information_schema.columns`），**不做跨引擎归一化**——类型是原生的（`TEXT` / `INTEGER` / `character varying`），语义归驱动。后端无列概念（如 Redis 的 key）时 `Columns` 留空，agent 仍可用 `name`+`kind` 定位。这是「完整 DB 客户端」自省能力的关键：agent 拿 `db.schema` 就能知道列类型，不必再猜或额外 `SELECT * LIMIT 0`。
+- `params` 是 `map[string]any`，键名与 manifest `config_schemas` 的 `properties` **完全一致**。宿主 CLI 从 schema 推导 flag（`string`/`integer`/`number`/`boolean`），收集成 params 后经通用 `Invoke` 传入。
+- **参数形状校验分两层**：协议级（宿主）只做 `--instance` 必须指定、`file` 的 pathroot 越界；能力级（required/范围/语义）由**插件在 `Invoke` 里自校验**——宿主不代劳（宿主不解释业务语义）。插件应 fail-closed：缺 required 键 → `BAD_ARGUMENT`。
 
+| kind | 能力 | 入参键（config_schemas properties） |
+|---|---|---|
+| db | `db.query` / `db.write` | `sql`（必需；可选 `limit`） |
+| db | `db.schema` | 无 |
+| mq | `mq.consume` | `topic`（必需）；`group` / `offset` / `max_messages` / `wait` |
+| mq | `mq.publish` | `topic`（必需）；`key` / `value` |
+| file | `file.list` / `file.delete` | `path` |
+| file | `file.open` | `path`（必需）；`offset` / `max_bytes` |
+| file | `file.write` | `path` / `data`（均必需） |
+| cache | `cache.get` / `cache.del` | `key` |
+| cache | `cache.set` | `key` / `value` |
+
+### 4.2 出参约定（返回值形状）
+
+- `Invoke` 返回**任意 JSON 友好值**（`map[string]any` / `[]any` / 标量），形状与 manifest `output_schemas` 一致。宿主只搬运、不解释（`InvokeResult.Result any` 经 gob 传输，`map[string]any` / `[]any` 已在 `sdk/types` 注册）。
+- **`db.query` / `db.write` 的区别是结果形态，不是权限**：`db.query` 返回 `{columns, rows, row_count}`，`db.write` 返回 `{affected}`。写命令走 query 通道同样执行——不存在"通道即权限"（ADR-027）。
+- **`affected` 是该次执行在目标系统中造成的变更行数**：多语句为各语句之和，级联/触发器副作用是否计入由数据库语义决定（SQLite `total_changes()` 计入，PG `CommandTag` 只计顶层语句）。插件必须取真实总量——**不得只取最后一条语句的计数**（`database/sql` 的 `RowsAffected()` / `conn.Exec` 的 tag 在多语句时只保留最后一条）。无法取得时给 0，不猜。
+- **`db.schema` 返回表/视图清单 + 列定义（ADR-036）**：`{tables: [{name, kind, schema?, columns: [{name, type}]}]}`。列名与类型取自目标系统自身元数据（SQLite `PRAGMA table_info`、PG `information_schema.columns`），**不做跨引擎归一化**——类型是原生的，语义归驱动。后端无列概念（如 Redis 的 key）时 `columns` 留空。
+- **二进制安全（ADR-031）**：`file.open.data` / `mq.consume.messages[].value` 等二进制字段返回 **base64 字符串**。插件侧照原样编码为 base64，**不要**自行转成文本——把任意字节当文本直出会损坏数据。
+- **`mq.consume` 位置由入参决定（ADR-035）**：`group`（消费组）与 `offset`（显式绝对起点）由调用方给、插件透传，插件**不替调用方选路线**。返回值带 `next_offset`（不透明游标：本批末条 +1 / 空批回显起点 / 未指定 -1），供调用方续读——宿主不解释该值含义。
+
+### 4.3 `Connect` 的统一语义
+
+- 不同 kind 的连接语义不同（db 建连接 / mq 建 client / file 建 SSH+SFTP 会话），但对宿主是**同一个** `Handler.Connect(ctx, instanceID, cfg)`：请求带 `instanceID` + `ConnConfig`，插件自管 per-instance 连接表（`map[string]*conn`，加锁）。
+- **`Connect` 是连接型能力的前置，不是协议固定步骤**：db/mq/file 命令必须 `Connect`；无连接语义的插件（echo、纯内存 cache）返回 nil，宿主侧跳过这一步（08 §2.1 L5）。
+- `Connect` 必须**幂等可重入**（重复调用先释放旧句柄）：宿主按 instance 复用进程，超时硬取消后会重建。
 - **`types.ConnConfig` 的字段与来源（ADR-018）**：
 
   | 字段 | 内容 | 来源 |
@@ -99,63 +165,11 @@ type DBWrite interface {
   | `Params` | 开放键值表：`instance.config` 全部键的**平面化**字符串（标量原样、`[]` 以 `,` 连接、嵌套用 JSON）+ `credentials` 解析值同名并入 + file 类的 `root` | 宿主组装，插件按键名取用（`brokers`/`host`/`port`/`user`/`root`/`sslmode`…） |
   | `Timeout` | 命令级超时上限 | CLI `--timeout`（ADR-010） |
 
-- **`Params` 是宿主→插件的唯一配置通道**：宿主不认识 `brokers`/`sslmode` 这类键名（保持"零驱动感知"），插件缺键时应 **fail-closed** 报 `CONNECT_FAILED`/`BAD_ARGUMENT`，**不得**改从环境变量取值（违反 T9 最小环境，插件也拿不到）。
+- **`Params` 是宿主→插件的唯一配置通道**：宿主不认识 `brokers`/`sslmode` 这类键名（保持"零驱动感知"），插件缺键时应 **fail-closed** 报 `CONNECT_FAILED`/`BAD_ARGUMENT`，**不得**改从环境变量取值（违反 T9 最小环境）。
 - **凭据值的可见面**：`instance.config` 中形如 `env:VAR` / `file:path` / `keyring:name` 的值（05 §3.2 内联引用的写法）由**宿主**在组装 `ConnConfig` 时解析为明文；明文只进入本次 RPC 报文，**绝不**进插件 `cmd.Env`（T9）。
-
-### 4.2 MQ 插件
-
-```go
-// 读接口（MQConsume）：必实现
-type MQConsume interface {
-    Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error
-    Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error)  // 一次性有界（ADR-009）
-    Close(ctx context.Context, instanceID string) error
-}
-
-// 写接口（MQPublish）：可选（N13）——未实现则宿主不装配 mq.publish
-type MQPublish interface {
-    Publish(ctx context.Context, req types.PublishRequest) (*types.PublishResult, error)
-}
-```
-
-- **消费位置由入参决定（ADR-035）**：`ConsumeRequest.Group`（消费组，走 broker 组位置）与
-  `Offset`（`*int64` 显式绝对起点）由调用方给、插件透传，插件**不替调用方选 offset/group 路线**；
-  两者都未给则用驱动默认最早。`ConsumeResult.NextOffset` 回传**不透明游标**（本批末条 +1 / 空批回显
-  起点 / 未指定 -1），供调用方作为下一次 `Offset` 续读——宿主不解释该值含义（同 `file.open --offset`）。
-
-### 4.3 文件插件
-
-```go
-// 读接口（FileRead）：必实现
-type FileRead interface {
-    Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error  // cfg 含 root（见下）
-    List(ctx context.Context, req types.ListRequest) (*types.ListResult, error)
-    Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error)  // 从 req.Offset 起读一块（≤ req.MaxBytes）
-    Close(ctx context.Context, instanceID string) error
-}
-
-// 写接口（FileWrite）：可选（N13）——未实现则不装配 file.write/file.delete
-// 注意 Write 的入参是 FileWriteRequest（带 Data []byte），不是 db 的 WriteRequest
-type FileWrite interface {
-    Write(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error)
-    Delete(ctx context.Context, req types.DeleteRequest) (*types.EmptyResult, error) // 结果由宿主补 DeleteResult{deleted:true}
-}
-```
-
-- **二进制安全（ADR-031）**：`ReadResult.Data` / `Msg.Key` / `Msg.Value` 是 `[]byte`，进信封时按 Go 的 JSON 惯例编码为 **base64 字符串**。插件侧照原样返回字节，**不要**自行转成字符串——由 `[]byte` 到文本的转换会把二进制静默换成 U+FFFD。
-
-- **分块续读（ADR-033）**：`OpenRequest` 有 `offset`（起始字节偏移）与 `max_bytes`（**单块**上限）。插件须把 `offset` 交给三方库定位（如 `sftp.File.Seek`），再从该处读一块；未读完置 `trunc:true`，并回显 `ReadResult.offset` = 本次起始偏移。**单块上限是吞吐参数，不是能力上界**——任意大小的文件靠调用方以 `offset + len(data)` 翻页读完。默认 1 MiB，上界 16 MiB。
-
-- **SASL / TLS 归插件（ADR-034）**：连接安全层（Kafka SASL 机制、TLS 校验、CA）是插件知识，宿主源码不出现 `sasl`/`tls` 字样。机制实现取自三方库（`kafka-go/sasl`），插件不复刻；`sasl_password` 里的 `@name` 引用由宿主解析后以明文进入本次 `ConnConfig`。
-
-- **`root` 归属**：`root`（允许访问的根目录）是 **instance config 字段**（`~/.loom/config.yaml` 的 instance 级配置，与 dsn/brokers 同级），不是连接参数也不是能力入参。定义见 05 §1.7。
-- **路径安全**：宿主 `internal/pathroot` 对 List/Open/Write/Delete 的目标做根内归一化校验，越界 → `PATH_VIOLATION`(3)（05 §2）；远程符号链接不受本地校验约束，依赖服务端 chroot/jail。
-
-### 4.4 `Connect` 的统一语义（三种 kind 共用同一 RPC）
-
-- 三种 kind 的连接语义不同（db 建连接 / mq 建 client / file 建 SSH+SFTP 会话），但对宿主是**同一个** `Plugin.Connect` RPC：请求带 `InstanceID` + `ConnConfig`，实现由 SDK **按插件自身 `meta.Kind` 分派**到 `db` / `mq` / `file` 实现集（插件作者无需感知，也不会拿到别的 kind 的实现集）。
-- **`Connect` 是连接型能力的前置，不是协议固定步骤**：db/mq/file 命令必须 `Connect`；`echo`（测试 kind）没有连接语义，宿主侧跳过这一步（08 §2.1 L5）。宿主不会为 echo 调用 Connect，插件也不需要为它实现空 `Connect`。
-- `Connect` 必须**幂等可重入**（重复调用先释放旧句柄）：宿主按 instance 复用进程，超时硬取消后会重建。
+- **SASL / TLS 归插件（ADR-034）**：连接安全层（Kafka SASL 机制、TLS 校验、CA）是插件知识，宿主源码不出现 `sasl`/`tls` 字样。机制实现取自三方库，插件不复刻；`sasl_password` 里的 `@name` 引用由宿主解析后以明文进入本次 `ConnConfig`。
+- **`root` 归属**：`root`（允许访问的根目录）是 **instance config 字段**（`~/.loom/config.yaml` 的 instance 级配置），不是连接参数也不是能力入参。定义见 05 §1.7。
+- **路径安全**：宿主 `internal/pathroot` 对 `file` 的 `path` 目标做根内归一化校验，越界 → `PATH_VIOLATION`(3)（05 §2）；远程符号链接不受本地校验约束，依赖服务端 chroot/jail。
 
 ## 5. SDK 职责（插件作者不用写的部分）
 
@@ -172,10 +186,10 @@ type FileWrite interface {
 ### 5.1 sdk/testing：插件单测 mock host
 
 - `sdk/testing.Host` 让插件**无真实 loom 宿主**跑单测：挂载实现 → 探测能力 → 调用接口，
-  与 `sdk/plugin/serve.go` 的读/写二分（N13）与通配实例路由（ADR-012）**完全同构**。
-- 插件测试里 `loomtest.New(map[string]any{"*": impl})` 挂实现，`h.Query/h.Write/h.Consume/…`
-  走宿主视角的调用序列；只实现读接口时 `HasDBWrite()==false`、`Write` 返回 `SERVICE_NOT_AVAILABLE`。
-- 用途：验证"我的 impl 在宿主眼里行为正确"（接口行为、错误码、读/写边界），
+  与 `sdk/plugin/serve.go` 的注册分派与通配实例路由（ADR-012）**完全同构**。
+- 插件测试里 `testing.New(map[string]any{"*": impl})` 挂实现，`h.Invoke(ctx, instanceID, capability, params)`
+  走宿主视角的调用序列；未实现的能力由插件自身的 `Invoke` default 分支返回 `SERVICE_NOT_AVAILABLE`。
+- 用途：验证"我的 impl 在宿主眼里行为正确"（能力分派、错误码、入参/出参形状），
   **不**复刻进程边界/握手/信封（那些由宿主 M1 集成测试覆盖）。
 - 使用示例与完整指南见 [plugin-guide.md](plugin-guide.md) §4。
 
@@ -240,7 +254,7 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 - **禁止"本地替代后端"**：插件不得自起内存服务冒充连接（自起空库 + 忽略 `DSN` 会让"能连上"成为假象）。
   测试可用内存服务端，但**生产代码路径只允许真连 `ConnConfig.DSN`**。
 - **连接失败必须 fail-closed**：`DSN` 缺失 → `BAD_ARGUMENT`(2)；连不上 → `CONNECT_FAILED`(5)；不得静默降级到本地/默认地址。
-- **`WriteRequest.SQL` 整串一次下发**：不切分、不改写、不自行包事务。多语句/复合语句/显式事务
+- **`db.write` 的 `sql` 入参整串一次下发**：不切分、不改写、不自行包事务。多语句/复合语句/显式事务
   由驱动与服务端解释；`affected` 取该次执行的**真实变更行数**（多语句为各句之和，含级联副作用与否依库语义），
   不得只取最后一条语句的计数；无法取得时给 0，不猜。
 - **错误文本原样保留（N16/ADR-028）**：`error.message` 用驱动/目标系统的原始文本，不加插件名前缀、不"友好化"；

@@ -17,9 +17,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +36,7 @@ const (
 	kind       = "db"
 	driver     = "postgres"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -44,7 +46,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // conn 是单 instance 的连接句柄。
@@ -121,22 +124,46 @@ func (i *impl) get(instanceID string) (*conn, error) {
 	return c, nil
 }
 
-// Query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
-func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	c, err := i.get(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致（sql 等）。
+// 能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "db.query":
+		return i.query(ctx, instanceID, params)
+	case "db.write":
+		return i.write(ctx, instanceID, params)
+	case "db.schema":
+		return i.schema(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
+func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.c.Query(ctx, req.SQL)
+	rows, err := c.c.Query(ctx, sqlText)
 	if err != nil {
 		return nil, queryErr("query", err)
 	}
 	defer rows.Close()
 
-	out := &types.QueryResult{Columns: []string{}, Rows: [][]any{}}
+	out := map[string]any{"columns": []any{}, "rows": []any{}}
+	var cols []any
 	for _, fd := range rows.FieldDescriptions() {
-		out.Columns = append(out.Columns, string(fd.Name))
+		cols = append(cols, string(fd.Name))
 	}
+	out["columns"] = cols
+	var data []any
 	for rows.Next() {
 		vals, verr := rows.Values()
 		if verr != nil {
@@ -146,20 +173,42 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 		for j, v := range vals {
 			row[j] = norm(v)
 		}
-		out.Rows = append(out.Rows, row)
+		data = append(data, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, queryErr("rows", err)
 	}
-	out.RowCount = len(out.Rows)
+	out["rows"] = data
+	out["row_count"] = len(data)
+	// COPY ... TO STDOUT 的字节流不在 db.query 的信封契约内：pgx 会把它读空，
+	// 结果看起来是 columns=[] / rows=[] 的"成功"——这属于静默降级。
+	// 按服务不可用如实报出，由调用方改用 SELECT。
+	if len(data) == 0 && len(cols) == 0 && strings.HasPrefix(rows.CommandTag().String(), "COPY") {
+		return nil, types.E(types.ErrServiceNotAvailable,
+			"COPY TO STDOUT 的流式结果无法在单次信封内返回；请改用 SELECT")
+	}
 	return out, nil
 }
 
-// Schema 返回用户表/视图清单 + 列定义（information_schema.tables JOIN columns）。
+// table 是 schema 结果里的一张表（本地结构，ADR-041 下不再用 types.Table）。
+type table struct {
+	Name    string
+	Schema  string
+	Kind    string
+	Columns []column
+}
+
+// column 是表的一列自省信息（本地结构，ADR-041 下不再用 types.Column）。
+type column struct {
+	Name string
+	Type string
+}
+
+// schema 返回用户表/视图清单 + 列定义（information_schema.tables JOIN columns）。
 //
 // 列名与数据类型取自 PG 自身的 information_schema，宿主不解释、不归一化。
-func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	c, err := i.get(req.InstanceID)
+func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +224,7 @@ ORDER BY t.table_schema, t.table_name, c.ordinal_position`
 		return nil, queryErr("schema", err)
 	}
 	defer rows.Close()
-	res := &types.SchemaResult{Tables: []types.Table{}}
+	tables := []table{}
 	// 同一张表可能多行（每列一行），按 (schema,name) 归并。
 	idx := map[string]int{}
 	for rows.Next() {
@@ -186,23 +235,38 @@ ORDER BY t.table_schema, t.table_name, c.ordinal_position`
 		key := schema + "\x00" + name
 		ti, ok := idx[key]
 		if !ok {
-			ti = len(res.Tables)
+			ti = len(tables)
 			idx[key] = ti
-			res.Tables = append(res.Tables, types.Table{Name: name, Schema: schema, Kind: strings.ToLower(typ)})
+			tables = append(tables, table{Name: name, Schema: schema, Kind: strings.ToLower(typ)})
 		}
 		if colName != "" {
-			res.Tables[ti].Columns = append(res.Tables[ti].Columns, types.Column{Name: colName, Type: colType})
+			tables[ti].Columns = append(tables[ti].Columns, column{Name: colName, Type: colType})
 		}
 	}
-	return res, rows.Err()
+	// 转成 JSON 友好形态：tables → []any（每表 map + columns 数组）。
+	out := make([]any, 0, len(tables))
+	for _, t := range tables {
+		m := map[string]any{"name": t.Name, "schema": t.Schema, "kind": t.Kind}
+		cols := make([]any, 0, len(t.Columns))
+		for _, c := range t.Columns {
+			cols = append(cols, map[string]any{"name": c.Name, "type": c.Type})
+		}
+		m["columns"] = cols
+		out = append(out, m)
+	}
+	return map[string]any{"tables": out}, rows.Err()
 }
 
-// Write 执行写语句：SQL 原样交给 PG，一次 Exec（simple protocol）。
+// write 执行写语句：SQL 原样交给 PG，一次 Exec（simple protocol）。
 //
 // 不切分、不包事务：多语句与 PL/pgSQL 块由服务端执行，与 psql 一致。
 // 需要原子性时由调用方显式 `BEGIN … COMMIT`（服务端支持，宿主不拦）。
-func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	c, err := i.get(req.InstanceID)
+func (i *impl) write(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +275,7 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 	// affected 不能取 conn.Exec 的 tag：它只保留**最后一条**语句的 CommandTag。
 	// simple protocol 下服务端对每条语句各回一个 CommandComplete，用 PgConn().Exec
 	// 读全部结果并累加，才是整串语句的真实影响行数——无需切分 SQL（ADR-029）。
-	mrr := c.c.PgConn().Exec(ctx, req.SQL)
+	mrr := c.c.PgConn().Exec(ctx, sqlText)
 	results, err := mrr.ReadAll()
 	if err != nil {
 		return nil, queryErr("write", err)
@@ -220,7 +284,7 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 	for _, r := range results {
 		affected += r.CommandTag.RowsAffected()
 	}
-	return &types.WriteResult{Affected: int(affected)}, nil
+	return map[string]any{"affected": int(affected)}, nil
 }
 
 // Close 关闭 per-instance 连接。
@@ -249,12 +313,24 @@ func queryErr(op string, err error) error {
 }
 
 // norm 把 pgx 扫描值归一化为 JSON 友好类型。
+//
+// 原则：能无损还原成 JSON 原生的就还原（标量 / 对象 / 数组），二进制一律 base64。
+// bytea 直接当文本会把 [0x00 0xFF] 静默换成 U+FFFD 或非法 JSON——与 file.open /
+// mq.consume 的 base64 口径一致（ADR-037）。
 func norm(v any) any {
 	switch t := v.(type) {
 	case nil:
 		return nil
+	case json.RawMessage:
+		return t
 	case []byte:
-		return string(t)
+		// bytea：二进制按 base64 出，不猜文本编码。
+		return base64.StdEncoding.EncodeToString(t)
+	case [16]byte:
+		// uuid 在 simple protocol 下解成 [16]byte；直接 fmt 会得到 "[17 17 ...]"。
+		return uuidText(t)
+	case pgtype.UUID:
+		return t.String()
 	case time.Time:
 		return t.UTC().Format(time.RFC3339Nano)
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool, string:
@@ -266,10 +342,46 @@ func norm(v any) any {
 			return s
 		}
 		return nil
-	default:
-		// pgtype.UUID / JSONB 等：JSON 侧退化为字符串，保证信封可序列化
-		return fmt.Sprint(t)
+	case pgtype.Interval:
+		// Value() 走 IntervalCodec 文本编码，得到 PG 原生文本（"2 days 03:00:00"），
+		// 避免泄漏 {Microseconds Days Months Valid} 结构。
+		if s, err := t.Value(); err == nil && s != nil {
+			return s
+		}
+		return nil
+	case map[string]any:
+		return t // jsonb 已是原生 JSON 对象
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = norm(e)
+		}
+		return out
 	}
+	// 其余容器型（pgx 的数组可能解成 []int32 / []string 等具体切片、jsonb 可能是
+	// map[string]string）按结构递归；这样 new 值类型不需要改 norm。
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = norm(rv.Index(i).Interface())
+		}
+		return out
+	case reflect.Map:
+		m := make(map[string]any, rv.Len())
+		for _, k := range rv.MapKeys() {
+			m[fmt.Sprint(k.Interface())] = norm(rv.MapIndex(k).Interface())
+		}
+		return m
+	}
+	// 兜底：仍保证信封可序列化，但这类值说明类型未覆盖（ADR-037 的退出条件）。
+	return fmt.Sprint(v)
+}
+
+// uuidText 把 16 字节 uuid 还原成标准文本形式。
+func uuidText(b [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // sanitize 去掉错误消息里的 DSN 凭据形状（05 §3.3；SDK 侧还有一层脱敏）。
@@ -324,6 +436,40 @@ func manifestJSON() manifest {
 				"type": "object",
 				"properties": {},
 				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"columns":   { "type": "array", "items": { "type": "string" } },
+					"rows":      { "type": "array", "items": { "type": "array" } },
+					"row_count": { "type": "integer" }
+				},
+				"required": ["columns", "rows", "row_count"]
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"affected": { "type": "integer" }
+				},
+				"required": ["affected"]
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"tables": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"name":    { "type": "string" },
+							"schema":  { "type": "string" },
+							"kind":    { "type": "string" },
+							"columns": { "type": "array", "items": { "type": "object" } }
+						}
+					} }
+				},
+				"required": ["tables"]
 			}`),
 		},
 	}

@@ -183,7 +183,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| `types.ConnConfig` / `types.WriteRequest` 不含任何授权字段 |
+| `types.ConnConfig` / 通用 `InvokeRequest` 的 `Params` 不含任何授权字段 |
 | 插件二进制与 SDK 不含 SQL/Redis 分类器、策略匹配逻辑 |
 | 对插件进程做行为审计：RPC 报文中无 `write_allowed`、`read_only`、策略字段 |
 

@@ -3,9 +3,7 @@ package cli
 import (
 	"os"
 
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
 )
 
@@ -16,6 +14,10 @@ import (
 // echo 与 db/mq/file **共用 session 这一条标准插件流程**（08 §2.1 / ADR-011/012）：
 // manifest 校验、能力声明二分、最小环境、stdout 纯净校验全部一致，
 // 不给插件作者留下"抄 echo 抄出一条旁路"的样板。
+//
+// echo 是唯一保留静态命令面的能力：它的入参 message 是**位置参数**（非 flag），
+// 且是 M1 测试专用 kind（非生态），故不并入动态命令树（dynamic.go 的 flag 推导
+// 不覆盖位置参数语义）。
 func newEchoCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "echo <message>",
@@ -41,13 +43,7 @@ func newEchoCmd() *cobra.Command {
 				s.extraEnv = append(s.extraEnv, "LOOM_ECHO_CHAOS=1")
 			}
 
-			envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-				got, err := cl.RPC().Echo(s.ctx, msg)
-				if err != nil {
-					return nil, err
-				}
-				return &types.EchoResp{Message: got}, nil
-			}))
+			envelope.Emit(s.runInvoke(map[string]any{"message": msg}, false, "message="+msg))
 			return nil
 		},
 	}

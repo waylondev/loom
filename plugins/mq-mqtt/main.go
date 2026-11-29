@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,7 +40,7 @@ const (
 	kind       = "mq"
 	driver     = "mqtt"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
 )
@@ -50,7 +51,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // conn 是单 instance 的 broker 描述（paho 客户端按调用建立连接）。
@@ -137,22 +139,70 @@ func (c *conn) opts() *mqtt.ClientOptions {
 	return opts
 }
 
-// Consume 订阅主题，在 wait 窗口内最多收 MaxMessages 条后返回（一次性有界）。
-func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error) {
-	c, err := i.get(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致
+// （topic / max_messages / wait / value）。能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "mq.consume":
+		return i.consume(ctx, instanceID, params)
+	case "mq.publish":
+		return i.publish(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// strParam 取字符串参数（缺省返回 ""）。
+func strParam(params map[string]any, key string) string {
+	v, _ := params[key].(string)
+	return v
+}
+
+// intParam 取整数参数（缺省返回 0）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
+}
+
+// parseWait 把 wait 字符串（如 "5s"）解析为 time.Duration；空 → 默认 5s。
+func parseWait(s string) (time.Duration, error) {
+	if s == "" {
+		return 5 * time.Second, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, types.E(types.ErrBadArgument, "wait 必须是合法正时长（如 5s/100ms）")
+	}
+	return d, nil
+}
+
+// consume 订阅主题，在 wait 窗口内最多收 max_messages 条后返回（一次性有界）。
+func (i *impl) consume(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	if req.Topic == "" {
+	topic := strParam(params, "topic")
+	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
-	max := req.MaxMessages
+	max := intParam(params, "max_messages")
 	if max <= 0 || max > maxMessages {
 		max = maxMessages
 	}
-	wait := req.Wait
-	if wait <= 0 {
-		wait = 5 * time.Second
+	wait, werr := parseWait(strParam(params, "wait"))
+	if werr != nil {
+		return nil, werr
 	}
 
 	cli := mqtt.NewClient(c.opts())
@@ -162,7 +212,7 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 	}
 	defer cli.Disconnect(100)
 
-	out := &types.ConsumeResult{Messages: []types.Msg{}}
+	messages := []any{}
 	// 用 channel 收消息；订阅成功后等待消息或超时。
 	ch := make(chan mqtt.Message, max)
 	handler := func(_ mqtt.Client, m mqtt.Message) {
@@ -172,20 +222,20 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 			// 满则丢弃（已收到上限，避免阻塞 broker 回调）
 		}
 	}
-	subToken := cli.Subscribe(req.Topic, c.qos, handler)
+	subToken := cli.Subscribe(topic, c.qos, handler)
 	if !subToken.WaitTimeout(5*time.Second) || subToken.Error() != nil {
 		return nil, types.E(types.ErrGeneric, "mqtt subscribe failed")
 	}
 
 	deadline := time.After(wait)
 loop:
-	for len(out.Messages) < max {
+	for len(messages) < max {
 		select {
 		case m := <-ch:
-			out.Messages = append(out.Messages, types.Msg{
-				Key:       []byte(m.Topic()),
-				Value:     m.Payload(),
-				Timestamp: time.Now().UTC(),
+			messages = append(messages, map[string]any{
+				"topic":     m.Topic(),
+				"value":     base64.StdEncoding.EncodeToString(m.Payload()),
+				"timestamp": time.Now().UTC(),
 			})
 		case <-deadline:
 			break loop
@@ -193,22 +243,23 @@ loop:
 			break loop
 		}
 	}
-	// MQTT 无 offset：NextOffset 退化为本批收到条数（不透明游标，宿主不解释）。
+	// MQTT 无 offset：next_offset 退化为本批收到条数（不透明游标，宿主不解释）。
 	// 语义上 MQTT 广播模型无持久游标可续读，故该值仅作观测。
-	out.NextOffset = int64(len(out.Messages))
-	return out, nil
+	return map[string]any{"messages": messages, "next_offset": int64(len(messages))}, nil
 }
 
-// Publish 向主题发布一条消息，返回 QoS 送达确认（无 partition/offset 概念，
-// 与 Kafka 的 PublishResult 不同——MQTT 无 partition，offset 填 0 占位）。
-func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.PublishResult, error) {
-	c, err := i.get(req.InstanceID)
+// publish 向主题发布一条消息，返回 QoS 送达确认（无 partition/offset 概念，
+// 与 Kafka 的 publish 结果不同——MQTT 无 partition，offset 填 0 占位）。
+func (i *impl) publish(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	if req.Topic == "" {
+	topic := strParam(params, "topic")
+	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
+	value := strParam(params, "value")
 	cli := mqtt.NewClient(c.opts())
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
@@ -216,11 +267,11 @@ func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.Pu
 	}
 	defer cli.Disconnect(100)
 
-	token = cli.Publish(req.Topic, c.qos, false, req.Value)
+	token = cli.Publish(topic, c.qos, false, []byte(value))
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
 		return nil, types.E(types.ErrGeneric, "mqtt publish failed")
 	}
-	return &types.PublishResult{Partition: 0, Offset: 0}, nil
+	return map[string]any{"partition": 0, "offset": 0}, nil
 }
 
 func (i *impl) Close(ctx context.Context, instanceID string) error {
@@ -253,7 +304,9 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["topic"],
 				"properties": {
-					"topic": { "type": "string", "description": "订阅主题（支持通配 +/#）" }
+					"topic":        { "type": "string", "description": "订阅主题（支持通配 +/#）" },
+					"max_messages": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10 },
+					"wait":         { "type": "string", "description": "消费等待窗（能力语义时限，如 5s/100ms）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -265,6 +318,32 @@ func manifestJSON() manifest {
 					"value": { "type": "string", "description": "消息载荷" }
 				},
 				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"mq.consume": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"messages":    { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"topic":     { "type": "string" },
+							"value":     { "type": "string", "description": "base64 编码的消息载荷" },
+							"timestamp": { "type": "string" }
+						}
+					} },
+					"next_offset": { "type": "integer", "description": "本批收到条数（MQTT 无持久游标，仅作观测）" }
+				},
+				"required": ["messages", "next_offset"]
+			}`),
+			"mq.publish": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"partition": { "type": "integer" },
+					"offset":    { "type": "integer" }
+				},
+				"required": ["partition", "offset"]
 			}`),
 		},
 	}

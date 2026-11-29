@@ -23,7 +23,7 @@
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端 E2E 部分待环境）· M4 ✅ · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
-| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力 ⚠️ 需动 5 处（§8.2）；能力天花板由 4 处降至 **2 处**（§8.3） |
+| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力/加 kind ⚠️ 需动 7 处（ADR-037 §8.2）；能力天花板由 4 处降至 **2 处**（§8.3）；首个非 db/mq/file 生态 kind `cache` 已端到端实证（ADR-037） |
 
 ## 2. 环境与产物
 
@@ -31,7 +31,7 @@
 |---|---|
 | 宿主二进制 | `dist/acceptance/loom.exe` = **6,279,168 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
 | 体积门禁 | <10 MB ✅（余量约 4.0 MB） |
-| 插件 | `echo`（测试 kind）、`db-file`、`db-postgres`、`db-redis`、`mq-kafka`、`file-sftp`（各独立 module） |
+| 插件 | `echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind，ADR-037）、`db-file`、`db-postgres`、`db-redis`、`mq-kafka`、`file-sftp`（各独立 module） |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
 | 本机可用服务 | SQLite（文件型，零依赖）；**无 PG / Redis / Kafka 服务端** |
 
@@ -80,7 +80,7 @@
 | `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ⚠️ 本机无 PG：`CONNECT_FAILED`(5)、`BAD_ARGUMENT`(2) 已验，rows 断言待补 |
 | `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ⚠️ 本机 6379 无监听：`CONNECT_FAILED`(5) 已验 |
 | `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ⚠️ 本机无 broker：`CONNECT_FAILED`(5) 已验 |
-| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`MaxBytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 单测即真实协议 |
+| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 单测即真实协议 |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ⚠️ 真实 MySQL E2E 待服务环境（DSN `multiStatements` + `AllRowsAffected` 逐句累加已单测） |
 | `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实 Oracle E2E 待服务环境（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测） |
 | `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ⚠️ 真实 broker E2E 待服务环境（无 offset 语义如实退化为观测游标） |
@@ -153,27 +153,22 @@
 | `go list -deps ./cmd/loom` 含协议库 | 0（无 go-plugin / grpc / protobuf / pgx / modernc / go-redis / kafka-go / sftp） |
 | 插件 module 独立性与 import 方向 | 6 个 module 均不 require 宿主、不互 require、不 import `internal`/`cmd` |
 
-### 8.2 加能力（新 RPC 方法）：需要动 5 处
+### 8.2 加能力 / 加 kind：零宿主改动（ADR-041 元驱动）
 
-能力是**编译期固定的 net/rpc 方法集**，不是运行期声明的。`sdk/plugin.`server 用 6 个按 instance 索引的 map（`db`/`mq`/`file` + 三个可选写接口）承载能力，`register()` 靠类型断言分派，每个能力对应一个固定方法名。因此新增能力（如 `file.mkdir`、`redis.scan`）必须同时改：
+能力从「编译期固定的 net/rpc 方法集」变为「manifest 自述数据 + 通用 `Invoke` 分派」。`sdk/plugin` server 用按 instance 索引的 `map[string]types.Handler` 承载实现，`register()` 只做一次 `types.Handler` 类型断言；能力调用统一走通用 `Invoke(ctx, instanceID, capability, params)`。因此**新增能力**（如 `file.mkdir`、`redis.scan`）或**全新 kind**（如 `cache` / `nosql`）只需：
 
-| # | 位置 | 内容 |
-|---|---|---|
-| 1 | `sdk/types/types.go` | Request / Result 类型 |
-| 2 | `sdk/plugin/interfaces.go` | 能力接口 |
-| 3 | `sdk/plugin/serve.go` | `register()` 断言分支 + RPC 方法 |
-| 4 | `sdk/client/client.go` | 客户端方法 |
-| 5 | `internal/cli/` | cobra 命令 + `outschema.go` 能力→类型映射 |
+1. 新插件（或给已有插件）在 manifest 声明能力（`capabilities` + `config_schemas` + `output_schemas`）；
+2. 在插件 `Handler.Invoke` 里加一个 `case` 分派。
 
-这 5 处是**同一份契约的五个落点**（`outschema.go` 已用反射从类型推导 `output`，故 schema 不会再单独漂移）。这是当前阶段的明确取舍：换来的是信封 `result` 结构对 agent 可预知、`loom schema` 能如实自述——若改成插件运行期自报任意方法 + 任意 JSON，契约就退化为不可预知。**新增 kind 属协议扩展，须走 ADR。**
+**宿主与 SDK 零改动**（ADR-041 取代 ADR-037 的「7 处接线」结论）。唯一例外是 `file` kind 的 pathroot 边界（宿主协议级安全边界）——新增 file 能力若涉及路径操作，需沿用 `path` 参数名以命中边界校验。历史记录：ADR-037 实测的「7 处清单」是元驱动改造前的真实成本基线，已随 ADR-041 作废。
 
 ### 8.3 能力天花板（持续跟踪）
 
 | # | 项 | 状态 | 证据 / 对照 |
 |---|---|---|---|
-| 1 | 大文件读不完 | ✅ **已消除**（ADR-033） | `OpenRequest.offset` + `ReadResult.offset`（恒出现）；sftp 走 `File.Seek`；`TestSFTPOffsetPagination` 按 4 字节翻页把 10 字节文件完整拼回。单块上限 16 MiB 降级为**吞吐参数**。对照 `sftp get` 已等价 |
-| 2 | 消息流游标续读 | ✅ **已具备** | 位置由入参决定、宿主透传：`--group` 走 broker 组位置（消费后 commit）、`--offset` 显式起点、都未给则 `FirstOffset`；`ConsumeResult.NextOffset` 回传不透明游标供续读（末条 +1 / 空批回显 / 未指定 -1）。`readerConfig`+`nextCursor` 纯函数单测覆盖优先级与游标三态。对照 `kafka-console-consumer --offset` 已等价 |
+| 1 | 大文件读不完 | ✅ **已消除**（ADR-033） | `file.open` 的 `offset` 入参 + 返回值 `offset`（恒出现）；sftp 走 `File.Seek`；`TestSFTPOffsetPagination` 按 4 字节翻页把 10 字节文件完整拼回。单块上限 16 MiB 降级为**吞吐参数**。对照 `sftp get` 已等价 |
+| 2 | 消息流游标续读 | ✅ **已具备** | 位置由入参决定、宿主透传：`group` 走 broker 组位置（消费后 commit）、`offset` 显式起点、都未给则 `FirstOffset`；返回值 `next_offset` 回传不透明游标供续读（末条 +1 / 空批回显 / 未指定 -1）。`readerConfig`+`nextCursor` 纯函数单测覆盖优先级与游标三态。对照 `kafka-console-consumer --offset` 已等价 |
 | 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露 |
 | 4 | ~~企业代理环境插件无法出网~~ | ✅ **归因有误，撤销** | `HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；kafka-go / go-redis / pgx / pkg-sftp 走裸 TCP（`net.Dialer`），源码中零处读取该变量（`grep "HTTP_PROXY\|ProxyFromEnvironment"` 于两者模块缓存 = 0 命中），故加进 `inheritEnvKeys` 也不会让 Kafka 出网。真需代理时是**插件**给 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc` / go-redis `Dialer` / pgx `DialFunc`）的显式配置——同属"驱动能力"，与宿主 env 无关 |
 
-补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量，不是宿主限制。
+补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量（零宿主改动），不是宿主限制。

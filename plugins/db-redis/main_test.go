@@ -32,6 +32,39 @@ func connect(t *testing.T, i *impl, instance string) {
 	}
 }
 
+// query 便捷封装：走 Invoke("db.query")，返回 map 结果。
+func query(t *testing.T, i *impl, instance, cmd string) map[string]any {
+	t.Helper()
+	res, err := i.Invoke(context.Background(), instance, "db.query", map[string]any{"sql": cmd})
+	if err != nil {
+		t.Fatalf("db.query %q: %v", cmd, err)
+	}
+	m, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("db.query %q: want map result, got %T", cmd, res)
+	}
+	return m
+}
+
+// write 便捷封装：走 Invoke("db.write")，返回 affected。
+func write(t *testing.T, i *impl, instance, cmd string) int {
+	t.Helper()
+	res, err := i.Invoke(context.Background(), instance, "db.write", map[string]any{"sql": cmd})
+	if err != nil {
+		t.Fatalf("db.write %q: %v", cmd, err)
+	}
+	m, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("db.write %q: want map result, got %T", cmd, res)
+	}
+	return m["affected"].(int)
+}
+
+// rowsOf 从 query 结果里取 rows（[][]any）。
+func rowsOf(m map[string]any) [][]any {
+	return m["rows"].([][]any)
+}
+
 // TestConnectRequiresDSN DSN 缺失 → BAD_ARGUMENT（fail-closed，不静默起替代后端）。
 func TestConnectRequiresDSN(t *testing.T) {
 	i := newTestImpl(t)
@@ -58,66 +91,38 @@ func TestRoundTrip(t *testing.T) {
 	i := newTestImpl(t)
 	connect(t, i, "demo")
 
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "SET foo bar",
-	}); err != nil {
-		t.Fatalf("write SET: %v", err)
+	if got := write(t, i, "demo", "SET foo bar"); got != 1 {
+		t.Fatalf("write SET affected = %d, want 1", got)
 	}
-	res, err := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "GET foo",
-	})
-	if err != nil {
-		t.Fatalf("query GET: %v", err)
-	}
-	if res.RowCount != 1 || len(res.Rows) != 1 {
+	res := query(t, i, "demo", "GET foo")
+	if res["row_count"] != 1 || len(rowsOf(res)) != 1 {
 		t.Fatalf("GET result shape: %+v", res)
 	}
-	if v, _ := res.Rows[0][0].(string); v != "bar" {
-		t.Fatalf("GET foo = %v, want bar", res.Rows[0][0])
+	row0 := rowsOf(res)[0]
+	if v, _ := row0[0].(string); v != "bar" {
+		t.Fatalf("GET foo = %v, want bar", row0[0])
 	}
 	// 重复 SET → 覆盖
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "SET foo baz",
-	}); err != nil {
-		t.Fatalf("write SET#2: %v", err)
-	}
-	res2, _ := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "GET foo",
-	})
-	if v, _ := res2.Rows[0][0].(string); v != "baz" {
-		t.Fatalf("GET foo after re-SET = %v, want baz", res2.Rows[0][0])
+	write(t, i, "demo", "SET foo baz")
+	res2 := query(t, i, "demo", "GET foo")
+	if v, _ := rowsOf(res2)[0][0].(string); v != "baz" {
+		t.Fatalf("GET foo after re-SET = %v, want baz", rowsOf(res2)[0][0])
 	}
 	// KEYS / TYPE / DBSIZE
-	kres, err := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "KEYS *",
-	})
-	if err != nil {
-		t.Fatalf("query KEYS: %v", err)
-	}
-	if kres.RowCount != 1 || len(kres.Rows) != 1 {
+	kres := query(t, i, "demo", "KEYS *")
+	if kres["row_count"] != 1 || len(rowsOf(kres)) != 1 {
 		t.Fatalf("KEYS result: %+v", kres)
 	}
-	if v, _ := kres.Rows[0][0].(string); v != "foo" {
-		t.Fatalf("KEYS * should yield foo, got %v", kres.Rows[0][0])
+	if v, _ := rowsOf(kres)[0][0].(string); v != "foo" {
+		t.Fatalf("KEYS * should yield foo, got %v", rowsOf(kres)[0][0])
 	}
-	ty, _ := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "TYPE foo",
-	})
-	if v, _ := ty.Rows[0][0].(string); v != "string" {
-		t.Fatalf("TYPE foo = %v, want string", ty.Rows[0][0])
+	ty := query(t, i, "demo", "TYPE foo")
+	if v, _ := rowsOf(ty)[0][0].(string); v != "string" {
+		t.Fatalf("TYPE foo = %v, want string", rowsOf(ty)[0][0])
 	}
-	db, _ := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "DBSIZE",
-	})
-	if v, _ := db.Rows[0][0].(int64); v != 1 {
-		t.Fatalf("DBSIZE = %v, want 1", db.Rows[0][0])
+	db := query(t, i, "demo", "DBSIZE")
+	if v, _ := rowsOf(db)[0][0].(int64); v != 1 {
+		t.Fatalf("DBSIZE = %v, want 1", rowsOf(db)[0][0])
 	}
 	_ = i.Close(ctx, "demo")
 }
@@ -127,16 +132,11 @@ func TestGetMissingKeyIsNil(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
 	connect(t, i, "demo")
-	res, err := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "GET nope",
-	})
-	if err != nil {
-		t.Fatalf("GET missing key must not error: %v", err)
+	res := query(t, i, "demo", "GET nope")
+	if len(rowsOf(res)) != 1 || rowsOf(res)[0][0] != nil {
+		t.Fatalf("GET missing key = %+v, want [[nil]]", rowsOf(res))
 	}
-	if len(res.Rows) != 1 || res.Rows[0][0] != nil {
-		t.Fatalf("GET missing key = %+v, want [[nil]]", res.Rows)
-	}
+	_ = i.Close(ctx, "demo")
 }
 
 // TestQuotedValues 命令行引号：含空格的值不被切碎（tokenize）。
@@ -144,27 +144,14 @@ func TestQuotedValues(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
 	connect(t, i, "demo")
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             `SET greeting "hello world"`,
-	}); err != nil {
-		t.Fatalf("write quoted SET: %v", err)
-	}
-	res, err := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "GET greeting",
-	})
-	if err != nil {
-		t.Fatalf("query GET: %v", err)
-	}
-	if v, _ := res.Rows[0][0].(string); v != "hello world" {
-		t.Fatalf("GET greeting = %q, want %q", res.Rows[0][0], "hello world")
+	write(t, i, "demo", `SET greeting "hello world"`)
+	res := query(t, i, "demo", "GET greeting")
+	if v, _ := rowsOf(res)[0][0].(string); v != "hello world" {
+		t.Fatalf("GET greeting = %q, want %q", rowsOf(res)[0][0], "hello world")
 	}
 	// 未闭合引号 → BAD_ARGUMENT
-	if _, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             `SET bad "unterminated`,
-	}); err == nil {
+	_, err := i.Invoke(ctx, "demo", "db.write", map[string]any{"sql": `SET bad "unterminated`})
+	if err == nil {
 		t.Fatal("unterminated quote must fail")
 	} else if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
 		t.Fatalf("unterminated quote must be BAD_ARGUMENT, got %v", err)
@@ -176,23 +163,14 @@ func TestWriteMultiLineAffected(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
 	connect(t, i, "demo")
-	w, err := i.Write(ctx, types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "SET a 1\nSET b 2\nSET c 3",
-	})
-	if err != nil {
-		t.Fatalf("write statements: %v", err)
+	if got := write(t, i, "demo", "SET a 1\nSET b 2\nSET c 3"); got != 3 {
+		t.Fatalf("affected = %d, want 3", got)
 	}
-	if w.Affected != 3 {
-		t.Fatalf("affected = %d, want 3", w.Affected)
+	res := query(t, i, "demo", "DBSIZE")
+	if v, _ := rowsOf(res)[0][0].(int64); v != 3 {
+		t.Fatalf("DBSIZE = %v, want 3", rowsOf(res)[0][0])
 	}
-	res, _ := i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		SQL:             "DBSIZE",
-	})
-	if v, _ := res.Rows[0][0].(int64); v != 3 {
-		t.Fatalf("DBSIZE = %v, want 3", res.Rows[0][0])
-	}
+	_ = i.Close(ctx, "demo")
 }
 
 // TestWildcardInstance 通配实例注册：未连接 → UNKNOWN_INSTANCE；连接后命中（ADR-012）。
@@ -220,25 +198,23 @@ func TestSchemaKeys(t *testing.T) {
 	i := newTestImpl(t)
 	connect(t, i, "demo")
 	for _, cmd := range []string{"SET a 1", "SET b 2"} {
-		if _, err := i.Write(ctx, types.WriteRequest{
-			InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-			SQL:             cmd,
-		}); err != nil {
-			t.Fatalf("%s: %v", cmd, err)
-		}
+		write(t, i, "demo", cmd)
 	}
-	s, err := i.Schema(ctx, types.SchemaRequest{InstanceRequest: types.InstanceRequest{InstanceID: "demo"}})
+	res, err := i.Invoke(ctx, "demo", "db.schema", map[string]any{})
 	if err != nil {
-		t.Fatalf("Schema: %v", err)
+		t.Fatalf("db.schema: %v", err)
 	}
-	if len(s.Tables) != 2 {
-		t.Fatalf("schema tables = %d, want 2 (a,b): %+v", len(s.Tables), s.Tables)
+	m := res.(map[string]any)
+	tables := m["tables"].([]any)
+	if len(tables) != 2 {
+		t.Fatalf("schema tables = %d, want 2 (a,b): %+v", len(tables), tables)
 	}
 	seen := map[string]bool{}
-	for _, tb := range s.Tables {
-		seen[tb.Name] = true
-		if tb.Kind != "key" {
-			t.Errorf("table %s kind = %q, want key", tb.Name, tb.Kind)
+	for _, tb := range tables {
+		tm := tb.(map[string]any)
+		seen[tm["name"].(string)] = true
+		if tm["kind"] != "key" {
+			t.Errorf("table %s kind = %q, want key", tm["name"], tm["kind"])
 		}
 	}
 	if !seen["a"] || !seen["b"] {
@@ -255,12 +231,9 @@ func TestUnknownInstance(t *testing.T) {
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
 		t.Fatalf("connFor(ghost) expected UNKNOWN_INSTANCE, got %v", err)
 	}
-	_, err = i.Query(ctx, types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "ghost"},
-		SQL:             "GET k",
-	})
+	_, err = i.Invoke(ctx, "ghost", "db.query", map[string]any{"sql": "GET k"})
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrUnknownInstance {
-		t.Fatalf("Query(ghost) expected UNKNOWN_INSTANCE, got %v", err)
+		t.Fatalf("Invoke(ghost) expected UNKNOWN_INSTANCE, got %v", err)
 	}
 }
 

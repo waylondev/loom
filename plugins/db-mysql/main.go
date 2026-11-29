@@ -34,7 +34,7 @@ const (
 	kind       = "db"
 	driver     = "mysql"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -44,7 +44,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // engine 是每 instance 的连接。
@@ -119,13 +120,34 @@ func norm(v any) any {
 	}
 }
 
-// Query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
-func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	e, err := i.connFor(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致（sql 等）。
+// 能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "db.query":
+		return i.query(ctx, instanceID, params)
+	case "db.write":
+		return i.write(ctx, instanceID, params)
+	case "db.schema":
+		return i.schema(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// query 执行 SQL 并返回结果集（db.query 与 db.write 的区别是结果形态，不是权限）。
+func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx, req.SQL)
+	rows, err := e.db.QueryContext(ctx, sqlText)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -133,12 +155,12 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	return rowsToResult(rows)
 }
 
-func rowsToResult(rows *sql.Rows) (*types.QueryResult, error) {
+func rowsToResult(rows *sql.Rows) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	out := &types.QueryResult{Columns: cols, Rows: [][]any{}}
+	out := map[string]any{"columns": cols, "rows": []any{}}
 	for rows.Next() {
 		raw := make([]any, len(cols))
 		dest := make([]any, len(cols))
@@ -152,15 +174,28 @@ func rowsToResult(rows *sql.Rows) (*types.QueryResult, error) {
 		for j, v := range raw {
 			row[j] = norm(v)
 		}
-		out.Rows = append(out.Rows, row)
+		out["rows"] = append(out["rows"].([]any), row)
 	}
-	out.RowCount = len(out.Rows)
+	out["row_count"] = len(out["rows"].([]any))
 	return out, rows.Err()
 }
 
-// Schema 返回表/视图清单 + 列定义（information_schema.tables JOIN columns）。
-func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	e, err := i.connFor(req.InstanceID)
+// table 是 schema 结果里的一张表（本地结构，ADR-041 下不再用 types.Table）。
+type table struct {
+	Name    string
+	Kind    string
+	Columns []column
+}
+
+// column 是表的一列自省信息（本地结构，ADR-041 下不再用 types.Column）。
+type column struct {
+	Name string
+	Type string
+}
+
+// schema 返回表/视图清单 + 列定义（information_schema.tables JOIN columns）。
+func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +211,7 @@ ORDER BY t.table_name, c.ordinal_position`
 		return nil, queryErr(err)
 	}
 	defer rows.Close()
-	res := &types.SchemaResult{Tables: []types.Table{}}
+	tables := []table{}
 	idx := map[string]int{}
 	for rows.Next() {
 		var name, typ, colName, colType string
@@ -185,37 +220,52 @@ ORDER BY t.table_name, c.ordinal_position`
 		}
 		ti, ok := idx[name]
 		if !ok {
-			ti = len(res.Tables)
+			ti = len(tables)
 			idx[name] = ti
-			res.Tables = append(res.Tables, types.Table{Name: name, Kind: strings.ToLower(typ)})
+			tables = append(tables, table{Name: name, Kind: strings.ToLower(typ)})
 		}
 		if colName != "" {
-			res.Tables[ti].Columns = append(res.Tables[ti].Columns, types.Column{Name: colName, Type: colType})
+			tables[ti].Columns = append(tables[ti].Columns, column{Name: colName, Type: colType})
 		}
 	}
-	return res, rows.Err()
+	// 转成 JSON 友好形态：tables → []any（每表 map + columns 数组）。
+	out := make([]any, 0, len(tables))
+	for _, t := range tables {
+		m := map[string]any{"name": t.Name, "kind": t.Kind}
+		cols := make([]any, 0, len(t.Columns))
+		for _, c := range t.Columns {
+			cols = append(cols, map[string]any{"name": c.Name, "type": c.Type})
+		}
+		m["columns"] = cols
+		out = append(out, m)
+	}
+	return map[string]any{"tables": out}, rows.Err()
 }
 
-// Write 执行写语句：SQL 原样交给 MySQL，一次 Exec（multiStatements=true）。
+// write 执行写语句：SQL 原样交给 MySQL，一次 Exec（multiStatements=true）。
 //
 // affected 不能取 ExecContext 返回的 sql.Result.RowsAffected()：多语句时
 // go-sql-driver 只保留**最后一条**语句的结果（`INSERT a; INSERT b` → 只回末条的
 // 1，而非 2）。驱动其实为每条语句都记了 affected（mysql.Result.AllRowsAffected），
 // 但要用 sql.Conn.Raw 下探到 sqldriver.Execer 才能拿到——这与 SQLite 的
 // total_changes 差值、PG 的 ReadAll 累加是同构的第三种取法，都不切分 SQL。
-func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	e, err := i.connFor(req.InstanceID)
+func (i *impl) write(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
 
 	// 优先走 Raw：拿 mysql.Result.AllRowsAffected()（逐条语句的真实变更行数之和）。
-	if affected, ok := i.rawAffected(ctx, e, req.SQL); ok {
-		return &types.WriteResult{Affected: int(affected)}, nil
+	if affected, ok := i.rawAffected(ctx, e, sqlText); ok {
+		return map[string]any{"affected": int(affected)}, nil
 	}
 
 	// 退化路径：Raw 不可用时按驱动口径（末条语句）。
-	result, err := e.db.ExecContext(ctx, req.SQL)
+	result, err := e.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -225,7 +275,7 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 			affected = n
 		}
 	}
-	return &types.WriteResult{Affected: int(affected)}, nil
+	return map[string]any{"affected": int(affected)}, nil
 }
 
 // rawAffected 用 sql.Conn.Raw 下探 sqldriver.Execer，取 mysql.Result.AllRowsAffected
@@ -337,6 +387,32 @@ func manifestJSON() manifest {
 				"type": "object",
 				"properties": {},
 				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"columns":   { "type": "array", "items": { "type": "string" } },
+					"rows":      { "type": "array", "items": { "type": "array" } },
+					"row_count": { "type": "integer" }
+				},
+				"required": ["columns", "rows", "row_count"]
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"affected": { "type": "integer" }
+				},
+				"required": ["affected"]
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"tables": { "type": "array", "items": { "type": "object" } }
+				},
+				"required": ["tables"]
 			}`),
 		},
 	}

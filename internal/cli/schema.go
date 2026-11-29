@@ -71,58 +71,59 @@ func newSchemaCmd() *cobra.Command {
 	}
 }
 
-// capInfo 是能力的入参 schema 信息（来自插件 manifest config_schemas，ADR-016）。
-type capInfo struct {
-	props map[string]any // 入参 draft-07 properties
-	req   []string       // required 数组
+// capSchema 是能力的入参+出参 schema 信息（来自插件 manifest，ADR-016/ADR-041）。
+type capSchema struct {
+	props  map[string]any  // 入参 draft-07 properties（config_schemas）
+	req    []string        // 入参 required 数组
+	output json.RawMessage // 出参 schema（output_schemas，可空）
 }
 
-// serviceCatalog 汇总配置中实例声明的能力（不启动插件；纯配置+manifest 静态信息）。
+// serviceCatalog 汇总配置中实例声明的能力（不启动插件进程；纯配置+manifest 静态信息）。
 // 输出 draft-07 合成 schema（03 §4.2）。
+//
+// ADR-041（元驱动）：能力签名完全自述——入参来自 config_schemas，出参来自
+// output_schemas。不再有「宿主按 kind 推断能力集」的兜底（旧 inferCaps 删除）：
+// 插件未安装/读不到 manifest → 该能力不进入 schema（03 §4.3 自省必须真实，
+// 不虚构不存在的服务）。
 func serviceCatalog(cfg *config.File, env env) map[string]any {
-	// 尝试读 manifest（失败则以 kind-driver 推断能力集）
 	manifestCaps := map[string][]string{} // instanceID -> caps
-	capSchemas := map[string]capInfo{}    // capability -> 入参 schema 信息（首个声明者）
+	capSchemas := map[string]capSchema{}  // capability -> 入参+出参 schema（首个声明者）
 	for _, inst := range cfg.Instances {
 		kind, driver, perr := parseRef(inst.Plugin)
 		if perr != nil {
 			continue
 		}
 		bin, ferr := registry.Find(kind, driver, env.pluginDir)
-		// 二进制缺失不跳过：schema 是"配置声明视图"（03 §4.1），
-		// 用 inferCaps 兜底能力集；manifest 只是把 properties 补全（ADR-016）。
-		caps := inferCaps(kind, driver)
-		var schemas map[string]json.RawMessage
-		if ferr == nil {
-			if m, merr := registry.ReadManifest(bin, []string{}); merr == nil {
-				caps = m.Capabilities
-				schemas = m.ConfigSchemas
-			}
+		if ferr != nil {
+			continue // 插件未安装：能力不进入 schema（自省必须真实）
 		}
-		manifestCaps[inst.ID] = caps
-		// 取首个声明者的 config_schemas（同能力多插件：以第一个出现者为准）
-		for _, c := range caps {
+		m, merr := registry.ReadManifest(bin, []string{})
+		if merr != nil {
+			continue
+		}
+		manifestCaps[inst.ID] = m.Capabilities
+		for _, c := range m.Capabilities {
 			if _, seen := capSchemas[c]; seen {
-				continue
+				continue // 同能力多插件：取首个声明者
 			}
-			raw, ok := schemas[c]
-			if !ok {
-				continue
-			}
-			var sch map[string]any
-			if err := json.Unmarshal(raw, &sch); err != nil {
-				continue
-			}
-			props, _ := sch["properties"].(map[string]any)
-			req := []string{}
-			if r, ok := sch["required"].([]any); ok {
-				for _, rr := range r {
-					if s, ok := rr.(string); ok {
-						req = append(req, s)
+			cs := capSchema{}
+			if raw, ok := m.ConfigSchemas[c]; ok {
+				var sch map[string]any
+				if err := json.Unmarshal(raw, &sch); err == nil {
+					cs.props, _ = sch["properties"].(map[string]any)
+					if r, ok := sch["required"].([]any); ok {
+						for _, rr := range r {
+							if s, ok := rr.(string); ok {
+								cs.req = append(cs.req, s)
+							}
+						}
 					}
 				}
 			}
-			capSchemas[c] = capInfo{props: props, req: req}
+			if raw, ok := m.OutputSchemas[c]; ok {
+				cs.output = raw
+			}
+			capSchemas[c] = cs
 		}
 	}
 
@@ -145,8 +146,8 @@ func serviceCatalog(cfg *config.File, env env) map[string]any {
 }
 
 // serviceSchema 构造单个服务的 draft-07 schema（03 §4.2 权威）。
-// properties 来自插件 config_schemas（ADR-016）；output 由宿主按能力合成；
-func serviceSchema(name string, insts []map[string]any, ci capInfo) map[string]any {
+// properties 来自 config_schemas；output 来自 output_schemas（插件自述，ADR-041）。
+func serviceSchema(name string, insts []map[string]any, ci capSchema) map[string]any {
 	sch := map[string]any{
 		"$schema":    "http://json-schema.org/draft-07/schema#",
 		"title":      name,
@@ -163,31 +164,16 @@ func serviceSchema(name string, insts []map[string]any, ci capInfo) map[string]a
 	if len(ci.req) > 0 {
 		sch["required"] = ci.req
 	}
-	// output：宿主按能力合成（03 §4.2：对应信封 result 结构，由 SDK 类型推导）
-	if out := outputSchema(name); out != nil {
-		sch["output"] = out
+	// output：插件自述（ADR-041）。缺省 → 省略 output（仍合法 draft-07）。
+	if len(ci.output) > 0 {
+		var out map[string]any
+		if err := json.Unmarshal(ci.output, &out); err == nil {
+			sch["output"] = out
+		}
 	}
-	// 输出形态由 output 表达（rows vs affected）；不输出任何授权字段——
-	// 能否写得看目标系统账号权限，宿主无从得知也不猜（ADR-027）。
+	// 不输出任何授权字段——能否写得看目标系统账号权限，宿主无从得知也不猜（ADR-027）。
 	sch["instances"] = insts
 	return sch
-}
-
-// inferCaps 按 kind 推断默认能力集（读取 manifest 失败时的兜底；echo 特殊）。
-func inferCaps(kind, driver string) []string {
-	// 读 manifest 优先已并入 serviceCatalog；此处静态兜底
-	switch kind {
-	case "db":
-		return []string{"db.query", "db.schema", "db.write"}
-	case "mq":
-		return []string{"mq.consume", "mq.publish"}
-	case "file":
-		return []string{"file.list", "file.open", "file.write", "file.delete"}
-	case "echo":
-		return []string{"echo.echo"}
-	}
-	_ = driver
-	return nil
 }
 
 // pluginSchema 读单插件 manifest（schema plugin <plugin>）。
@@ -211,5 +197,6 @@ func pluginSchema(env env, pluginRef string) (map[string]any, bool) {
 		"sdk_version":    m.SDKVersion,
 		"capabilities":   m.Capabilities,
 		"config_schemas": m.ConfigSchemas,
+		"output_schemas": m.OutputSchemas,
 	}, true
 }

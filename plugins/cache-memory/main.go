@@ -1,0 +1,176 @@
+// Command loom-plugin-cache-memory 是内存缓存插件（首个非 db/mq/file 生态 kind）。
+//
+// 能力：cache.get / cache.set / cache.del。
+//
+// 本插件是 ADR-013「扩展只改插件」的**实证**：宿主对 cache 这个 kind 零语义——
+// 它只是把 cache.get 的请求原样交给本插件、把结果装进信封。缓存后端是进程内
+// map（免外部服务，全链路可离线验证），换 Redis/Memcached 只改本插件的
+// Connect 与三条命令实现，宿主零改动。
+//
+// 权限语义：内存缓存无鉴权（单进程私有）；若换成 Redis 后端，ACL 由目标系统决定。
+//
+// 子命令：
+//   - validate：输出 manifest JSON（宿主 registry.ReadManifest 调用；04 §3）
+//   - 无子命令：以 go-plugin 服务端身份启动（需 LOOM_AGENT_PLUGIN cookie）
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+
+	"github.com/loom-cli/loom-sdk/plugin"
+	"github.com/loom-cli/loom-sdk/types"
+)
+
+const (
+	kind       = "cache"
+	driver     = "memory"
+	version    = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
+)
+
+type manifest struct {
+	Kind          string                     `json:"kind"`
+	Driver        string                     `json:"driver"`
+	Version       string                     `json:"version"`
+	SDKVersion    string                     `json:"sdk_version"`
+	Capabilities  []string                   `json:"capabilities"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"`
+}
+
+// impl 是 cache 能力实现（通配实例 "*"，ADR-012）。
+type impl struct {
+	mu    sync.Mutex
+	store map[string]any // 进程内 KV
+}
+
+func (i *impl) connFor() *impl { return i }
+
+// Connect 是 cache 能力的连接前置。内存缓存无真实连接，此处仅做占位：
+// 换 Redis 后端时，这里打开 redis.Client 并校验 Ping（与 db-redis 一致）。
+func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
+	return nil
+}
+
+// Invoke 按能力名分派（ADR-041：Handler 唯一能力入口）。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	key, _ := params["key"].(string)
+	switch capability {
+	case "cache.get":
+		if key == "" {
+			return nil, types.E(types.ErrBadArgument, "empty key")
+		}
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		v, ok := i.store[key]
+		if !ok {
+			return map[string]any{"found": false, "value": nil}, nil
+		}
+		return map[string]any{"found": true, "value": v}, nil
+	case "cache.set":
+		if key == "" {
+			return nil, types.E(types.ErrBadArgument, "empty key")
+		}
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		i.store[key] = params["value"]
+		return map[string]any{"ok": true}, nil
+	case "cache.del":
+		if key == "" {
+			return nil, types.E(types.ErrBadArgument, "empty key")
+		}
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		_, ok := i.store[key]
+		if ok {
+			delete(i.store, key)
+		}
+		return map[string]any{"deleted": ok}, nil
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// Close 释放资源（内存缓存无外部资源）。
+func (i *impl) Close(ctx context.Context, instanceID string) error {
+	return nil
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "validate" {
+		m := manifest{
+			Kind:       kind,
+			Driver:     driver,
+			Version:    version,
+			SDKVersion: sdkVersion,
+			Capabilities: []string{
+				"cache.get",
+				"cache.set",
+				"cache.del",
+			},
+			ConfigSchemas: map[string]json.RawMessage{
+				"cache.get": json.RawMessage(`{
+					"type": "object",
+					"required": ["key"],
+					"properties": {
+						"key": { "type": "string", "description": "缓存键" }
+					},
+					"additionalProperties": false
+				}`),
+				"cache.set": json.RawMessage(`{
+					"type": "object",
+					"required": ["key", "value"],
+					"properties": {
+						"key": { "type": "string", "description": "缓存键" },
+						"value": { "type": "string", "description": "缓存值（字符串）" }
+					},
+					"additionalProperties": false
+				}`),
+				"cache.del": json.RawMessage(`{
+					"type": "object",
+					"required": ["key"],
+					"properties": {
+						"key": { "type": "string", "description": "缓存键" }
+					},
+					"additionalProperties": false
+				}`),
+			},
+			OutputSchemas: map[string]json.RawMessage{
+				"cache.get": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"found": { "type": "boolean" },
+						"value": {}
+					},
+					"required": ["found", "value"]
+				}`),
+				"cache.set": json.RawMessage(`{
+					"type": "object",
+					"properties": { "ok": { "type": "boolean" } },
+					"required": ["ok"]
+				}`),
+				"cache.del": json.RawMessage(`{
+					"type": "object",
+					"properties": { "deleted": { "type": "boolean" } },
+					"required": ["deleted"]
+				}`),
+			},
+		}
+		b, _ := json.Marshal(m)
+		fmt.Println(string(b))
+		return
+	}
+
+	plugin.Serve(plugin.Meta{
+		Kind:       kind,
+		Driver:     driver,
+		Version:    version,
+		SDKVersion: sdkVersion,
+	}, map[string]any{
+		"*": &impl{store: map[string]any{}},
+	})
+}

@@ -65,48 +65,33 @@ func Within(root, p string) (string, error)   // 归一化 + 越界 → error（
 ## 3. SDK 接口草案（对外，04 §4 的 Go 落地）
 
 ```go
-// sdk/types
+// sdk/types —— 协议级契约（ADR-041 元驱动：只承载路由键、连接描述符、通用 Invoke 信封、错误协议）
 type ConnConfig struct {
     DSN     string
     Params  map[string]string
     Timeout time.Duration
 }
-type QueryResult struct { Columns []string; Rows [][]any; RowCount int }
-type WriteResult struct { Affected int }
-type WriteRequest struct { InstanceRequest; SQL string }  // 整串原样下发（ADR-027）
-type Table struct { Name, Schema, Kind string; Columns []Column }  // Columns 列定义（ADR-036）
-type Column struct { Name, Type string }
-type SchemaResult struct { Tables []Table }
+type InstanceRequest struct { InstanceID string; DeadlineUnixNano int64 }
+type InvokeRequest struct {
+    InstanceRequest
+    Capability string         // 能力名（如 "db.query"）
+    Params     map[string]any // 能力入参（键名与 manifest 入参 schema 一致）
+}
+type InvokeResult struct { Result any } // 任意 JSON 友好值（形状由 output_schemas 自述）
 type PluginError struct { Code ErrorCode; Message string }
-type ConsumeRequest struct { Topic string; Group string; Offset *int64; MaxMessages int; Wait time.Duration }
-type ConsumeResult struct { Messages []Msg; NextOffset int64 }
-type PublishRequest struct { Topic string; Key string; Value []byte }
-type PublishResult struct { Partition int32; Offset int64 }
-type ListRequest  struct { Path string }
-type ListResult   struct { Entries []Entry }
-type OpenRequest  struct { Path string; MaxBytes int }
-type ReadResult   struct { Data []byte }
-type FileWriteRequest struct { InstanceRequest; Path string; Data []byte }
-type DeleteRequest struct { InstanceRequest; Path string }
 
-// 读接口——必实现
-type DBQuery interface {
+// 唯一的插件能力实现接口（ADR-041）
+type Handler interface {
     Connect(ctx context.Context, instanceID string, cfg ConnConfig) error
-    Query(ctx context.Context, req QueryRequest) (*QueryResult, error)
-    Schema(ctx context.Context, req SchemaRequest) (*SchemaResult, error)
+    Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error)
     Close(ctx context.Context, instanceID string) error
 }
-type DBWrite interface { Write(ctx context.Context, req WriteRequest) (*WriteResult, error) } // 可选（N13）
-
-type MQConsume interface { Connect(...); Consume(...); Close(...) }
-type MQPublish interface { Publish(ctx context.Context, req PublishRequest) (*PublishResult, error) } // 可选
-
-type FileRead  interface { Connect(...); List(...); Open(...); Close(...) }
-type FileWrite interface { Write(...); Delete(...) } // 可选
 
 // sdk/plugin
-func Serve(meta Meta, impls map[string]any) // 类型断言探测写接口；未实现则不注册写 RPC
+func Serve(meta Meta, impls map[string]any) // 类型断言探测 Handler；未实现则拒绝注册
 ```
+
+> **ADR-041 元驱动**：旧的每能力强类型 struct（`QueryRequest/WriteRequest/SchemaRequest/ListRequest/ConsumeRequest/PublishRequest/…`）与每 kind 一族接口（`DBQuery/DBWrite/MQConsume/MQPublish/FileRead/FileWrite/Cache`）**全部删除**。能力从「编译期代码」变为「manifest 自述数据」：入参/出参 schema 由插件 manifest（`config_schemas` + `output_schemas`）自述，运行时经通用 `Invoke` 以 `map[string]any` 承载，插件侧按 `capability` 分派。`SDKVersion = "0.2.0"`，旧插件握手时报 `SDK_VERSION_MISMATCH`（不保留迁移兼容代码）。
 
 - **Stdout 物理保护（H8，顺序关键）**：`Serve` 第一行**先捕获** `fd1 := os.NewFile(1, "stdout")` 并交给 go-plugin 握手输出（magic-cookie/监听地址行写 fd1），**然后**才把 `os.Stdout` 重定向到 stderr，最后注册服务。顺序颠倒掐断握手（04 §5）。
 - **错误封装**：插件返回 `error` → SDK 转 `PluginError`，线协议编码为 `<CODE>: <message>`；宿主 `types.DecodeWireError` 还原，`typesMsg()` 只取 `Message` 写入信封——**`<CODE>: ` 前缀不进信封**（ADR-017 + ADR-028）。
@@ -120,25 +105,25 @@ func Serve(meta Meta, impls map[string]any) // 类型断言探测写接口；未
 ```
 L1 newSession   --instance → config.Load → findInstance → parseRef        （只依赖 config）
      → BAD_ARGUMENT(2) / UNKNOWN_INSTANCE(2)
-L2 本地校验     requireSQLText / resolvePath(pathroot.Within)             （只依赖 config，不看插件装没装）
+L2 本地校验     参数形状（空 sql/topic）/ resolvePath(pathroot.Within)      （只依赖 config，不看插件装没装）
      → BAD_ARGUMENT(2) / PATH_VIOLATION(3)
 L3 bind         registry.Find(kind, driver) 定位 loom-plugin-<kind>-<driver>[.exe]
-                → registry.ReadManifest（`validate` 子命令：能力名格式、保留 flag、config_schemas、版本）
+                → registry.ReadManifest（`validate` 子命令：能力名格式、保留 flag、config_schemas、output_schemas、版本）
                 → 能力声明二分（声明且实现 → 进入执行；否则 SERVICE_NOT_AVAILABLE）
      → PLUGIN_UNAVAILABLE(4) / SERVICE_NOT_AVAILABLE(4)
 L4 payload      请求只装调用方输入 + InstanceID + DeadlineUnixNano
                 （**没有** WriteAllowed / Statements / 策略背景 —— 无授权字段可传）
 L5 run          runtime.Spawn：最小环境（T9）+ cookie env + 协议行 + yamux/netrpc
-                →（连接型能力）RPC Connect → 能力 RPC Plugin.*
+                →（连接型能力）RPC Connect → 通用 RPC Invoke（capability + params）
                 → SQL/命令**整串**交给驱动
                 → 单 JSON 信封（stdout 纯净校验，污染 → PLUGIN_CRASHED）
 ```
 
 - **没有"L4 方言守卫 + 策略"这一层**（ADR-027）。理由有两层：(a) SQL/Redis 分类器作为安全控制不成立——绕过面无穷，判定集永远追不上执行集；(b) 它制造能力天花板——驱动支持 DDL/过程/维护语句，宿主一刀切拒绝，等于用一层不可靠的解析器换掉一个成熟驱动的全部能力。
-- **一致性由"原样下发"保证**：宿主不切分、插件不切分，请求里也不存在语句列表字段——只有 `SQL string` / `Command string`。既然不存在"清单"，就不存在"清单 ≠ 执行集"的缝。真实影响行数由目标系统自己的计数给出（SQLite `total_changes()`、PG 逐条 `CommandComplete`），见 04 §9。
+- **一致性由"原样下发"保证**：宿主不切分、插件不切分，请求里也不存在语句列表字段——只有 `sql` 字符串入参（能力入参 map 的 `sql` 键）。既然不存在"清单"，就不存在"清单 ≠ 执行集"的缝。真实影响行数由目标系统自己的计数给出（SQLite `total_changes()`、PG 逐条 `CommandComplete`），见 04 §9。
 - **为什么 L2 在 L3 之前**：`--path ../../etc/passwd` 是边界判定、`--path ""` 是参数错，结论都不依赖"插件是否已安装"。放到 L3 之后会让 `PLUGIN_UNAVAILABLE`（环境噪声）掩盖 `PATH_VIOLATION`（边界信号）。
 - **Connect 是能力族前置，不是协议固定步骤**：db/mq/file 需要显式 `Connect`，echo 无连接语义（`needConnect=false`）；这是 echo 与其它 kind 的唯一差异点。
-- 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：能力接口是唯一类型源（`sdk/types`）；各步单一职责（registry=发现、pathroot=边界、runtime=进程、envelope=输出、plugin=协议）；跨模块不复制类型；**上述流程只有一个实现**（`internal/cli/session.go`），命令面只提供 flag→请求映射，不得自带 spawn/RPC/信封（ADR-020 ⑤）。
+- 设计约束（高内聚低耦合 / KISS / SOLID / DRY）：`types.Handler` 是唯一能力接口（`sdk/types`）；各步单一职责（registry=发现、pathroot=边界、runtime=进程、envelope=输出、plugin=协议）；跨模块不复制类型；**上述流程只有一个实现**（`internal/cli/session.go`），命令面只提供 flag→params 映射，不得自带 spawn/RPC/信封（ADR-020 ⑤）。能力签名（入参/出参 schema）由插件 manifest 自述（ADR-041），宿主不硬编码能力类型。
 
 ## 4. 退出码常量表（03 §3 的 Go 实现）
 
@@ -226,7 +211,7 @@ const (
   - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索
   - [x] 脱敏：DSN 中密码在信封/stderr/审计中替换为 `***`
   - [x] **审计接线**：`boundary_deny`（`resolvePath` 越界）/ `write_invoke` + `write_result`（四写命令统一走 `runWrite`）/ `credential_load`（`connConfig` 凭据解析成功，只记键名）从执行路径写入；detail 统一脱敏（200 字符 + secret 形态，`audit.sanitize`）；审计写失败只降级 `Healthy`，不阻断调用（05 §4）
-  - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`QueryRequest.Limit` 已按 ADR-032 删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
+  - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`db.query` 的 `limit` 入参已按 ADR-032 语义删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
   - [x] 出参契约：`output` 由 SDK 结果类型反射推导，命令面直接返回 SDK 类型（一份事实，ADR-031）
   - [x] 三平台 CI：matrix 三平台（ubuntu/macos/windows）+ golden + 体积 + CGO=0，build/vet/module-test 覆盖全部 9 插件（含 M3 的 db-mysql/db-oracle/mq-mqtt）；本地等价门禁全绿（真实 GitHub Actions 需远端环境，见 09 §7）
 

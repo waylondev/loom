@@ -73,25 +73,35 @@ func TestIsKnownCode(t *testing.T) {
 
 // TestNormalizeJSONEmptySlices gob 把零长切片还原成 nil，对 agent 就是 JSON null；
 // NormalizeJSON 必须在解码点把它变回空数组（03 §2.3 字段集恒定）。
+//
+// 元驱动（ADR-041）下，能力结果以 map[string]any / []any 承载，本测试用
+// InvokeResult 验证空切片归一。
 func TestNormalizeJSONEmptySlices(t *testing.T) {
-	src := QueryResult{Columns: []string{"body"}, Rows: [][]any{}} // 0 行结果集
+	// 0 行结果集：rows 是空 []any（gob 后可能变 nil）
+	src := InvokeResult{Result: map[string]any{
+		"columns": []any{"body"},
+		"rows":    []any{},
+	}}
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(&src); err != nil {
 		t.Fatal(err)
 	}
-	var out QueryResult
+	var out InvokeResult
 	if err := gob.NewDecoder(&buf).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Rows != nil {
+	m := out.Result.(map[string]any)
+	if m["rows"] != nil {
 		t.Skip("gob 保留了空切片，本环境无需规整")
 	}
 	NormalizeJSON(&out)
-	if out.Rows == nil || len(out.Rows) != 0 {
-		t.Errorf("rows must be empty slice, got %#v", out.Rows)
+	m = out.Result.(map[string]any)
+	rows := m["rows"].([]any)
+	if rows == nil || len(rows) != 0 {
+		t.Errorf("rows must be empty slice, got %#v", m["rows"])
 	}
-	if len(out.Columns) != 1 {
-		t.Errorf("columns must be preserved, got %#v", out.Columns)
+	if cols := m["columns"].([]any); len(cols) != 1 {
+		t.Errorf("columns must be preserved, got %#v", m["columns"])
 	}
 	// 非结构体/非指针入参不得 panic
 	NormalizeJSON(nil)

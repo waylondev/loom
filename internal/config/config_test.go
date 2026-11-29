@@ -116,15 +116,19 @@ func TestParsePluginRefForms(t *testing.T) {
 		{"db-postgres", "db", "postgres", false}, // 02 §4 裸写
 		{"mq-kafka", "mq", "kafka", false},
 		{"file-sftp", "file", "sftp", false},
+		{"cache-memory", "cache", "memory", false},
+		{"cache:memory", "cache", "memory", false},
 		{"echo-echo", "echo", "echo", false},
 		{":echo", "echo", "echo", false}, // 省略 kind，driver 即 kind
 		{"db-postgres-v2", "db", "postgres-v2", false},
+		// ADR-041（元驱动）：kind 不再枚举白名单，任意合法段名都接受。
+		{"nosuch-kind", "nosuch", "kind", false},
+		{"nosuch:postgres", "nosuch", "postgres", false},
+		{":postgres", "postgres", "postgres", false}, // driver 是合法段名，可推断为 kind
+		{"vector:pg", "vector", "pg", false},
 		{"", "", "", true},
 		{"db:", "", "", true},
-		{"nosuch-kind", "", "", true},
-		{"nosuch:postgres", "", "", true},
-		{":postgres", "", "", true}, // driver 不是 kind，无法推断
-		{"postgres", "", "", true},
+		{"postgres", "", "", true}, // 无分隔符
 	}
 	for _, c := range cases {
 		k, d, err := ParsePluginRef(c.ref)

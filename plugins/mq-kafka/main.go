@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ const (
 	kind       = "mq"
 	driver     = "kafka"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
 	maxMessages = 1000
@@ -47,7 +48,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // conn 是单 instance 的集群描述（Kafka 无长连接语义：Reader/Conn 按调用建立）。
@@ -249,26 +251,84 @@ func nextCursor(reqOffset *int64, lastOffset int64, got int) int64 {
 	return -1
 }
 
-// Consume 在 wait 窗口内最多取 MaxMessages 条（ADR-009 一次性有界）。
-func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error) {
-	c, err := i.get(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致
+// （topic / group / offset / max_messages / wait / key / value）。
+// 能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "mq.consume":
+		return i.consume(ctx, instanceID, params)
+	case "mq.publish":
+		return i.publish(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// strParam 取字符串参数（缺省返回 ""）。
+func strParam(params map[string]any, key string) string {
+	v, _ := params[key].(string)
+	return v
+}
+
+// intParam 取整数参数（缺省返回 0）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
+}
+
+// int64Param 取 int64 参数（缺省返回 0）。
+func int64Param(params map[string]any, key string) int64 {
+	switch t := params[key].(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case float64:
+		return int64(t)
+	default:
+		return 0
+	}
+}
+
+// consume 在 wait 窗口内最多取 max_messages 条（ADR-009 一次性有界）。
+func (i *impl) consume(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	topic := c.topicWith(req.Topic)
+	topic := c.topicWith(strParam(params, "topic"))
 	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
-	max := req.MaxMessages
+	max := intParam(params, "max_messages")
 	if max <= 0 || max > maxMessages {
 		max = maxMessages
 	}
-	wait := req.Wait
-	if wait <= 0 {
-		wait = 5 * time.Second
+	wait, werr := parseWait(strParam(params, "wait"))
+	if werr != nil {
+		return nil, werr
 	}
 
-	cfg := readerConfig(c, topic, req.Group, req.Offset, wait)
+	// 位置由入参决定：group（入参优先于 instance 默认组）/ offset（显式绝对值）。
+	group := strParam(params, "group")
+	var offset *int64
+	if _, ok := params["offset"]; ok {
+		o := int64Param(params, "offset")
+		offset = &o
+	}
+
+	cfg := readerConfig(c, topic, group, offset, wait)
 	r := kafka.NewReader(cfg)
 	defer r.Close()
 
@@ -277,9 +337,9 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 
 	// next 是回给调用方的不透明游标：本批最后一条 +1；空批回显起点，未指定则 -1。
 	var lastOffset int64
-	out := &types.ConsumeResult{Messages: []types.Msg{}}
+	messages := []any{}
 	consumed := []kafka.Message{}
-	for len(out.Messages) < max {
+	for len(messages) < max {
 		m, rerr := r.ReadMessage(readCtx)
 		if rerr != nil {
 			if errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled) {
@@ -288,12 +348,12 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 			return nil, types.E(types.ErrGeneric, rerr.Error())
 		}
 		consumed = append(consumed, m)
-		out.Messages = append(out.Messages, types.Msg{
-			Key:       m.Key,
-			Value:     m.Value,
-			Partition: int32(m.Partition),
-			Offset:    m.Offset,
-			Timestamp: m.Time,
+		messages = append(messages, map[string]any{
+			"key":       string(m.Key),
+			"value":     base64.StdEncoding.EncodeToString(m.Value),
+			"partition": int32(m.Partition),
+			"offset":    m.Offset,
+			"timestamp": m.Time,
 		})
 		lastOffset = m.Offset
 	}
@@ -303,20 +363,25 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 		_ = r.CommitMessages(commitCtx, consumed...)
 		ccancel()
 	}
-	out.NextOffset = nextCursor(req.Offset, lastOffset, len(out.Messages))
-	return out, nil
+	next := nextCursor(offset, lastOffset, len(messages))
+	return map[string]any{"messages": messages, "next_offset": next}, nil
 }
 
-// Publish 发布单条消息。
-func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.PublishResult, error) {
-	c, err := i.get(req.InstanceID)
+// publish 发布单条消息。
+func (i *impl) publish(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	topic := c.topicWith(req.Topic)
+	topic := c.topicWith(strParam(params, "topic"))
 	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
+	value := strParam(params, "value")
+	if value == "" {
+		return nil, types.E(types.ErrBadArgument, "value 必须提供")
+	}
+	key := strParam(params, "key")
 	leader, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, c.partition)
 	if err != nil {
 		return nil, types.E(types.ErrConnectFailed, err.Error())
@@ -326,8 +391,8 @@ func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.Pu
 		_ = leader.SetWriteDeadline(dl)
 	}
 	msg := kafka.Message{
-		Key:   []byte(req.Key),
-		Value: req.Value,
+		Key:   []byte(key),
+		Value: []byte(value),
 		Time:  time.Now(),
 	}
 	// WriteCompressedMessagesAt 返回真实 (partition, offset)，信封据此可对账
@@ -335,7 +400,19 @@ func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.Pu
 	if werr != nil {
 		return nil, types.E(types.ErrGeneric, werr.Error())
 	}
-	return &types.PublishResult{Partition: partition, Offset: offset}, nil
+	return map[string]any{"partition": partition, "offset": offset}, nil
+}
+
+// parseWait 把 wait 字符串（如 "5s"）解析为 time.Duration；空 → 默认 5s。
+func parseWait(s string) (time.Duration, error) {
+	if s == "" {
+		return 5 * time.Second, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, types.E(types.ErrBadArgument, "wait 必须是合法正时长（如 5s/100ms）")
+	}
+	return d, nil
 }
 
 // Close 释放 instance 配置（无长连接）。
@@ -394,8 +471,10 @@ func manifestJSON() manifest {
 				"required": ["topic"],
 				"properties": {
 					"topic":        { "type": "string", "description": "topic（应用 instance 的 topic_prefix）" },
+					"group":        { "type": "string", "description": "消费组（给了就按 broker 组位置续读）" },
+					"offset":       { "type": "integer", "minimum": 0, "description": "显式起点（省略=由驱动/组位置决定；用返回的 next_offset 续读）" },
 					"max_messages": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10 },
-					"wait":         { "type": "string", "description": "消费等待窗（能力语义时限，ADR-009；宿主 --wait）" }
+					"wait":         { "type": "string", "description": "消费等待窗（能力语义时限，ADR-009；如 5s/100ms）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -408,6 +487,34 @@ func manifestJSON() manifest {
 					"value": { "type": "string", "description": "消息体（UTF-8，≤1MB，宿主按上限校验）" }
 				},
 				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"mq.consume": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"messages":    { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"key":       { "type": "string" },
+							"value":     { "type": "string", "description": "base64 编码的消息体" },
+							"partition": { "type": "integer" },
+							"offset":    { "type": "integer" },
+							"timestamp": { "type": "string" }
+						}
+					} },
+					"next_offset": { "type": "integer", "description": "续读游标（-1=无明确位置）" }
+				},
+				"required": ["messages", "next_offset"]
+			}`),
+			"mq.publish": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"partition": { "type": "integer" },
+					"offset":    { "type": "integer" }
+				},
+				"required": ["partition", "offset"]
 			}`),
 		},
 	}

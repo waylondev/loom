@@ -20,7 +20,7 @@ const (
 	kind       = "echo"
 	driver     = "echo"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -31,6 +31,7 @@ type manifest struct {
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 	Guard         guard                      `json:"guard"`
 }
 
@@ -38,10 +39,18 @@ type guard struct {
 	SQLParam string `json:"sql_param"`
 }
 
-// echoImpl 是 echo 能力实现。
+// echoImpl 是 echo 能力实现（Handler 接口，ADR-041）。
 type echoImpl struct{}
 
-func (e *echoImpl) Echo(ctx context.Context, message string) (string, error) {
+func (e *echoImpl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
+	return nil
+}
+
+func (e *echoImpl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if capability != "echo.echo" {
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+	message, _ := params["message"].(string)
 	// M1 stdout 混沌测试：LOOM_ECHO_CHAOS=1 时在 RPC 处理期间向 stdout 写一行
 	// 非 JSON 文本。go-plugin 已把 os.Stdout swap 成捕获管道（mux stdstream[0]），
 	// 该行经 mux 流到宿主独立管道校验 → 非 `{` 开头 = 污染 → PLUGIN_CRASHED（ADR-006）。
@@ -50,9 +59,13 @@ func (e *echoImpl) Echo(ctx context.Context, message string) (string, error) {
 		fmt.Println("NOT-A-JSON-LINE")
 	}
 	if message == "" {
-		return "", types.E(types.ErrBadArgument, "echo: empty message")
+		return nil, types.E(types.ErrBadArgument, "echo: empty message")
 	}
-	return "echo: " + message, nil
+	return map[string]any{"message": "echo: " + message}, nil
+}
+
+func (e *echoImpl) Close(ctx context.Context, instanceID string) error {
+	return nil
 }
 
 func main() {
@@ -75,6 +88,15 @@ func main() {
 						"message": { "type": "string", "description": "echo 位置参数消息" }
 					},
 					"additionalProperties": false
+				}`),
+			},
+			OutputSchemas: map[string]json.RawMessage{
+				"echo.echo": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"message": { "type": "string" }
+					},
+					"required": ["message"]
 				}`),
 			},
 			Guard: guard{SQLParam: ""}, // echo 无 SQL 能力；留空合法

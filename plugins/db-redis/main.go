@@ -34,7 +34,7 @@ const (
 	kind       = "db"
 	driver     = "redis"
 	version    = "0.2.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -45,6 +45,7 @@ type manifest struct {
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // engine 是每 instance 的 Redis 客户端（官方 go-redis，连接由 DSN 决定）。
@@ -236,17 +237,35 @@ func rowsFor(v any) ([]string, [][]any, int) {
 
 // ---- 能力实现 ----
 
-// Query 执行 Redis 命令并返回结果集。
-func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	if req.SQL == "" {
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致（sql 等）。
+// 能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "db.query":
+		return i.query(ctx, instanceID, params)
+	case "db.write":
+		return i.write(ctx, instanceID, params)
+	case "db.schema":
+		return i.schema(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// query 执行 Redis 命令并返回结果集。
+func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	cmdText, _ := params["sql"].(string)
+	if cmdText == "" {
 		return nil, types.E(types.ErrBadArgument, "empty command")
 	}
-	e, err := i.connFor(req.InstanceID)
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
 	// 命令可多行（批模式）：逐行执行，行间互不影响（Redis 无隐式事务）
-	lines := strings.Split(req.SQL, "\n")
+	lines := strings.Split(cmdText, "\n")
 	allCols := []string{}
 	allRows := [][]any{}
 	count := 0
@@ -270,21 +289,22 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	if len(allCols) > 0 && len(allRows) == 0 {
 		allRows = [][]any{{}}
 	}
-	return &types.QueryResult{Columns: dedupCols(allCols), Rows: allRows, RowCount: count}, nil
+	return map[string]any{"columns": dedupCols(allCols), "rows": allRows, "row_count": count}, nil
 }
 
-// Write 执行 Redis 命令（命令按行分隔，与 redis-cli 批模式一致）。
+// write 执行 Redis 命令（命令按行分隔，与 redis-cli 批模式一致）。
 // affected = 成功执行的命令条数。
-func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	if req.SQL == "" {
+func (i *impl) write(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	cmdText, _ := params["sql"].(string)
+	if cmdText == "" {
 		return nil, types.E(types.ErrBadArgument, "empty command")
 	}
-	e, err := i.connFor(req.InstanceID)
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
 	affected := 0
-	for _, ln := range strings.Split(req.SQL, "\n") {
+	for _, ln := range strings.Split(cmdText, "\n") {
 		cmd := strings.TrimSpace(ln)
 		if cmd == "" {
 			continue
@@ -294,12 +314,12 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 		}
 		affected++
 	}
-	return &types.WriteResult{Affected: affected}, nil
+	return map[string]any{"affected": affected}, nil
 }
 
-// Schema 返回键列表（redis：无表，键即命名空间，05 §1.3 db.schema 语义）。
-func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	e, err := i.connFor(req.InstanceID)
+// schema 返回键列表（redis：无表，键即命名空间，05 §1.3 db.schema 语义）。
+func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -307,15 +327,15 @@ func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.Sche
 	if derr != nil {
 		return nil, derr
 	}
-	tables := []types.Table{}
+	tables := []any{}
 	if tv, ok := v.([]any); ok {
 		for _, k := range tv {
 			if ks, ok := k.(string); ok {
-				tables = append(tables, types.Table{Name: ks, Kind: "key"})
+				tables = append(tables, map[string]any{"name": ks, "kind": "key"})
 			}
 		}
 	}
-	return &types.SchemaResult{Tables: tables}, nil
+	return map[string]any{"tables": tables}, nil
 }
 
 // dedupCols 去重列名（多行批命令可能同名 "value"）。
@@ -368,6 +388,32 @@ func main() {
 					"type": "object",
 					"properties": {},
 					"additionalProperties": false
+				}`),
+			},
+			// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+			OutputSchemas: map[string]json.RawMessage{
+				"db.query": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"columns":   { "type": "array", "items": { "type": "string" } },
+						"rows":      { "type": "array", "items": { "type": "array" } },
+						"row_count": { "type": "integer" }
+					},
+					"required": ["columns", "rows", "row_count"]
+				}`),
+				"db.write": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"affected": { "type": "integer" }
+					},
+					"required": ["affected"]
+				}`),
+				"db.schema": json.RawMessage(`{
+					"type": "object",
+					"properties": {
+						"tables": { "type": "array", "items": { "type": "object" } }
+					},
+					"required": ["tables"]
 				}`),
 			},
 		}

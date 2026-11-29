@@ -8,38 +8,59 @@ import (
 	"github.com/loom-cli/loom-sdk/types"
 )
 
-// fakeDB 是只读 db 插件（未实现 DBWrite，验证 N13 写二分）。
+// fakeDB 是一个 Handler 实现：只实现 db.query / db.schema，不实现 db.write。
+// 验证「能力未实现 → SERVICE_NOT_AVAILABLE」由实现自身决定（元驱动下无编译期二分）。
 type fakeDB struct{}
 
 func (f *fakeDB) Connect(ctx context.Context, id string, cfg types.ConnConfig) error { return nil }
-func (f *fakeDB) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	return &types.QueryResult{Columns: []string{"x"}, Rows: [][]any{{1}}, RowCount: 1}, nil
-}
-func (f *fakeDB) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	return &types.SchemaResult{Tables: []types.Table{{Name: "t"}}}, nil
+func (f *fakeDB) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "db.query":
+		return map[string]any{
+			"columns":   []any{"x"},
+			"rows":      []any{[]any{float64(1)}},
+			"row_count": float64(1),
+		}, nil
+	case "db.schema":
+		return map[string]any{
+			"tables": []any{map[string]any{"name": "t"}},
+		}, nil
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
 }
 func (f *fakeDB) Close(ctx context.Context, id string) error { return nil }
 
-// rwDB 是读+写 db 插件。
+// rwDB 是实现了 db.write 的 Handler（能力是否实现由 case 决定，非接口）。
 type rwDB struct{ fakeDB }
 
-func (r *rwDB) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	return &types.WriteResult{Affected: 2}, nil
+func (r *rwDB) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	if capability == "db.write" {
+		return map[string]any{"affected": float64(2)}, nil
+	}
+	return r.fakeDB.Invoke(ctx, instanceID, capability, params)
 }
 
-// TestReadOnlyBisect 验证读/写二分：只实现读接口的插件，HasDBWrite=false，
-// Write 调用返回 SERVICE_NOT_AVAILABLE（N13）。
-func TestReadOnlyBisect(t *testing.T) {
+// TestCapabilityDispatch 验证按 capability 分派（元驱动核心）。
+func TestCapabilityDispatch(t *testing.T) {
 	h := New(map[string]any{"*": &fakeDB{}})
-	if !h.HasDBQuery() {
-		t.Fatal("HasDBQuery should be true")
+	res, err := h.Invoke(context.Background(), "i", "db.query", map[string]any{"sql": "SELECT 1"})
+	if err != nil {
+		t.Fatalf("Invoke db.query: %v", err)
 	}
-	if h.HasDBWrite() {
-		t.Fatal("HasDBWrite should be false for read-only impl")
+	m, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("want map result, got %T", res)
 	}
-	_, err := h.Write(context.Background(), types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "i"}, SQL: "INSERT ...",
-	})
+	if m["row_count"] != float64(1) {
+		t.Fatalf("unexpected row_count: %v", m["row_count"])
+	}
+}
+
+// TestUnimplementedCapability 验证未实现的能力 → SERVICE_NOT_AVAILABLE。
+func TestUnimplementedCapability(t *testing.T) {
+	h := New(map[string]any{"*": &fakeDB{}})
+	_, err := h.Invoke(context.Background(), "i", "db.write", map[string]any{"sql": "INSERT"})
 	var pe *types.PluginError
 	if !errors.As(err, &pe) || pe.Code != types.ErrServiceNotAvailable {
 		t.Fatalf("want SERVICE_NOT_AVAILABLE, got %v", err)
@@ -49,14 +70,8 @@ func TestReadOnlyBisect(t *testing.T) {
 // TestWildcardRouting 验证通配实例路由：注册 "*" 后任意 instanceID 都能命中。
 func TestWildcardRouting(t *testing.T) {
 	h := New(map[string]any{"*": &fakeDB{}})
-	res, err := h.Query(context.Background(), types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "arbitrary"}, SQL: "SELECT 1",
-	})
-	if err != nil {
-		t.Fatalf("Query via wildcard: %v", err)
-	}
-	if res.RowCount != 1 {
-		t.Fatalf("unexpected row_count: %d", res.RowCount)
+	if _, err := h.Invoke(context.Background(), "arbitrary", "db.query", map[string]any{"sql": "SELECT 1"}); err != nil {
+		t.Fatalf("Invoke via wildcard: %v", err)
 	}
 }
 
@@ -66,59 +81,34 @@ func TestExactMatchPriority(t *testing.T) {
 		"*":    &fakeDB{},
 		"real": &rwDB{},
 	})
-	// "real" 命中精确实现（可写），其余走通配（只读）
-	if !h.HasDBWrite() {
-		t.Fatal("HasDBWrite should be true (rwDB registered)")
+	// "real" 命中精确实现（支持 db.write），其余走通配（不支持）
+	if _, err := h.Invoke(context.Background(), "real", "db.write", map[string]any{"sql": "UPDATE"}); err != nil {
+		t.Fatalf("db.write via exact match: %v", err)
 	}
-	if _, err := h.Write(context.Background(), types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "real"}, SQL: "UPDATE ...",
-	}); err != nil {
-		t.Fatalf("Write via exact match: %v", err)
-	}
-	// 通配实例没有写实现 → SERVICE_NOT_AVAILABLE
-	if _, err := h.Write(context.Background(), types.WriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "other"}, SQL: "UPDATE ...",
-	}); err == nil {
-		t.Fatal("expected SERVICE_NOT_AVAILABLE for wildcard read-only instance")
+	// 通配实例没有 db.write → SERVICE_NOT_AVAILABLE
+	if _, err := h.Invoke(context.Background(), "other", "db.write", map[string]any{"sql": "UPDATE"}); err == nil {
+		t.Fatal("expected SERVICE_NOT_AVAILABLE for wildcard impl without db.write")
 	}
 }
 
 // TestUnknownInstance 验证未挂载的 instance → UNKNOWN_INSTANCE。
-// 只有精确实现（无通配）时，查别的 instanceID 才是未知实例。
 func TestUnknownInstance(t *testing.T) {
 	h := New(map[string]any{"only": &fakeDB{}})
 	if err := h.Connect(context.Background(), "nope", types.ConnConfig{}); err == nil {
 		t.Fatal("expected error for unknown instance")
 	}
-	// 精确命中的 instance 能连上
 	if err := h.Connect(context.Background(), "only", types.ConnConfig{}); err != nil {
 		t.Fatalf("Connect exact: %v", err)
 	}
 }
 
-// TestSchema 验证 schema 透传。
-func TestSchema(t *testing.T) {
-	h := New(map[string]any{"*": &fakeDB{}})
-	res, err := h.Schema(context.Background(), types.SchemaRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "i"},
-	})
-	if err != nil {
-		t.Fatalf("Schema: %v", err)
-	}
-	if len(res.Tables) != 1 || res.Tables[0].Name != "t" {
-		t.Fatalf("unexpected schema: %+v", res)
-	}
-}
-
-// TestEmptyHost 验证空 host：能力探测全 false，调用返回未实现/未知实例。
+// TestEmptyHost 验证空 host：调用返回 UNKNOWN_INSTANCE。
 func TestEmptyHost(t *testing.T) {
 	h := New(map[string]any{})
-	if h.HasDBQuery() || h.HasDBWrite() || h.HasMQConsume() || h.HasFileRead() {
-		t.Fatal("empty host should report no capabilities")
+	if h.HasHandler() {
+		t.Fatal("empty host should report no handler")
 	}
-	if _, err := h.Query(context.Background(), types.QueryRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "i"},
-	}); err == nil {
+	if _, err := h.Invoke(context.Background(), "i", "db.query", map[string]any{}); err == nil {
 		t.Fatal("expected error on empty host")
 	}
 }

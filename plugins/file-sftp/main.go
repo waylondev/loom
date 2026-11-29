@@ -31,7 +31,7 @@ const (
 	kind       = "file"
 	driver     = "sftp"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -41,7 +41,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 // conn 是单 instance 的 SFTP 会话。
@@ -201,81 +202,132 @@ func (c *conn) rel(p string) (string, error) {
 	return rel, nil
 }
 
-// List 列目录。
-func (i *impl) List(ctx context.Context, req types.ListRequest) (*types.ListResult, error) {
-	c, err := i.get(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致
+// （path / offset / max_bytes / data）。能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "file.list":
+		return i.list(ctx, instanceID, params)
+	case "file.open":
+		return i.open(ctx, instanceID, params)
+	case "file.write":
+		return i.write(ctx, instanceID, params)
+	case "file.delete":
+		return i.del(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// strParam 取字符串参数（缺省返回 ""）。
+func strParam(params map[string]any, key string) string {
+	v, _ := params[key].(string)
+	return v
+}
+
+// int64Param 取整数参数（缺省返回 0）。
+func int64Param(params map[string]any, key string) int64 {
+	switch t := params[key].(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case float64:
+		return int64(t)
+	default:
+		return 0
+	}
+}
+
+// list 列目录。
+func (i *impl) list(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := c.rel(req.Path)
+	rel, err := c.rel(p)
 	if err != nil {
 		return nil, err
 	}
 	infos, err := c.client.ReadDir(rel)
 	if err != nil {
-		return nil, fsErr("list", req.Path, err)
+		return nil, fsErr("list", p, err)
 	}
-	out := &types.ListResult{Entries: []types.Entry{}}
+	entries := []any{}
 	for _, fi := range infos {
-		out.Entries = append(out.Entries, types.Entry{
-			Name:    fi.Name(),
-			IsDir:   fi.IsDir(),
-			Size:    fi.Size(),
-			ModTime: fi.ModTime(),
+		entries = append(entries, map[string]any{
+			"name":     fi.Name(),
+			"is_dir":   fi.IsDir(),
+			"size":     fi.Size(),
+			"mod_time": fi.ModTime(),
 		})
 	}
-	return out, nil
+	return map[string]any{"entries": entries}, nil
 }
 
-// Open 从 Offset 起读一块（≤ MaxBytes）。大文件靠 Offset 翻页读完（ADR-033）。
-func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error) {
-	c, err := i.get(req.InstanceID)
+// open 从 Offset 起读一块（≤ MaxBytes）。大文件靠 Offset 翻页读完（ADR-033）。
+func (i *impl) open(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	offset := int64Param(params, "offset")
+	limit := int64Param(params, "max_bytes")
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := c.rel(req.Path)
+	rel, err := c.rel(p)
 	if err != nil {
 		return nil, err
 	}
 	f, err := c.client.Open(rel)
 	if err != nil {
-		return nil, fsErr("open", req.Path, err)
+		return nil, fsErr("open", p, err)
 	}
 	defer f.Close()
 
 	// 定位交给三方库（ADR-033：Seek 归 pkg/sftp，插件只做语义翻译）
-	if req.Offset > 0 {
-		if _, serr := f.Seek(req.Offset, io.SeekStart); serr != nil {
-			return nil, fsErr("seek", req.Path, serr)
+	if offset > 0 {
+		if _, serr := f.Seek(offset, io.SeekStart); serr != nil {
+			return nil, fsErr("seek", p, serr)
 		}
 	}
 
-	limit := int64(req.MaxBytes)
 	if limit <= 0 {
 		limit = 1 << 20 // 05 §3.6 默认 1MB
 	}
 	// 多读 1 字节用于判定截断
 	buf, rerr := io.ReadAll(io.LimitReader(f, limit+1))
 	if rerr != nil {
-		return nil, fsErr("read", req.Path, rerr)
+		return nil, fsErr("read", p, rerr)
 	}
-	res := &types.ReadResult{Offset: req.Offset}
+	res := map[string]any{"offset": offset}
 	if int64(len(buf)) > limit {
-		res.Data = buf[:limit]
-		res.Trunc = true
+		res["data"] = base64.StdEncoding.EncodeToString(buf[:limit])
+		res["trunc"] = true
 	} else {
-		res.Data = buf
+		res["data"] = base64.StdEncoding.EncodeToString(buf)
+		res["trunc"] = false
 	}
 	return res, nil
 }
 
-// Write 写文件。
-func (i *impl) Write(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error) {
-	c, err := i.get(req.InstanceID)
+// write 写文件。
+func (i *impl) write(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	data := strParam(params, "data")
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := c.rel(req.Path)
+	rel, err := c.rel(p)
 	if err != nil {
 		return nil, err
 	}
@@ -284,33 +336,37 @@ func (i *impl) Write(ctx context.Context, req types.FileWriteRequest) (*types.Wr
 	}
 	f, err := c.client.Create(rel)
 	if err != nil {
-		return nil, fsErr("create", req.Path, err)
+		return nil, fsErr("create", p, err)
 	}
-	n, werr := f.Write(req.Data)
+	n, werr := f.Write([]byte(data))
 	cerr := f.Close()
 	if werr != nil {
-		return nil, fsErr("write", req.Path, werr)
+		return nil, fsErr("write", p, werr)
 	}
 	if cerr != nil {
-		return nil, fsErr("close", req.Path, cerr)
+		return nil, fsErr("close", p, cerr)
 	}
-	return &types.WriteResult{Affected: n}, nil
+	return map[string]any{"affected": n}, nil
 }
 
-// Delete 删除文件。
-func (i *impl) Delete(ctx context.Context, req types.DeleteRequest) (*types.EmptyResult, error) {
-	c, err := i.get(req.InstanceID)
+// del 删除文件。
+func (i *impl) del(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := c.rel(req.Path)
+	rel, err := c.rel(p)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.client.Remove(rel); err != nil {
-		return nil, fsErr("delete", req.Path, err)
+		return nil, fsErr("delete", p, err)
 	}
-	return &types.EmptyResult{}, nil
+	return map[string]any{}, nil
 }
 
 // Close 关闭 per-instance 会话。
@@ -365,6 +421,7 @@ func manifestJSON() manifest {
 				"required": ["path"],
 				"properties": {
 					"path":      { "type": "string", "description": "root 内文件路径" },
+					"offset":    { "type": "integer", "minimum": 0, "default": 0, "description": "起始字节偏移（0=从头；大文件靠 offset 翻页）" },
 					"max_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216, "default": 1048576 }
 				},
 				"additionalProperties": false
@@ -382,6 +439,45 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["path"],
 				"properties": { "path": { "type": "string" } },
+				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"file.list": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"entries": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"name":     { "type": "string" },
+							"is_dir":   { "type": "boolean" },
+							"size":     { "type": "integer" },
+							"mod_time": { "type": "string" }
+						}
+					} }
+				},
+				"required": ["entries"]
+			}`),
+			"file.open": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"offset": { "type": "integer" },
+					"data":   { "type": "string", "description": "base64 编码的文件内容块" },
+					"trunc":  { "type": "boolean" }
+				},
+				"required": ["offset", "data", "trunc"]
+			}`),
+			"file.write": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"affected": { "type": "integer" }
+				},
+				"required": ["affected"]
+			}`),
+			"file.delete": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
 				"additionalProperties": false
 			}`),
 		},

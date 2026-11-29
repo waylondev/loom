@@ -33,20 +33,16 @@ type Manifest struct {
 	// 宿主 `loom schema <service>` 据此合成 draft-07 properties（03 §4.2）。
 	// 向后兼容新增：旧插件不声明（nil）→ schema 省略 properties（仍输出 $schema/output）。
 	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+
+	// OutputSchemas（ADR-041）：capability → 出参 JSON Schema（draft-07）。
+	// 元驱动下，出参不再由宿主从 SDK 类型反射推导（旧 outschema.go），而是插件
+	// 自述——能力签名（入参+出参）完全归插件，宿主只搬运。`loom schema` 的
+	// `output` 字段直接取此 schema（缺省 → 省略 output）。
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"`
 }
 
-// Capability 名常量（04 §4/§5 权威）。
-const (
-	CapDBQuery   = "db.query"
-	CapDBWrite   = "db.write"
-	CapDBSchema  = "db.schema"
-	CapMQConsume = "mq.consume"
-	CapMQPublish = "mq.publish"
-	CapFileList  = "file.list"
-	CapFileOpen  = "file.open"
-	CapFileWrite = "file.write"
-	CapFileDel   = "file.delete"
-)
+// Capability 名不再枚举（ADR-041 元驱动）：能力名由插件 manifest 自述，
+// 宿主只做机制化格式校验（validCapability：<kind>.<name>）。见 Manifest.Validate。
 
 // BinaryName 返回插件二进制名（06 §3 权威，Windows 加 .exe）。
 func BinaryName(kind, driver string) string {
@@ -156,6 +152,22 @@ func (m *Manifest) Validate() error {
 			var probe map[string]any
 			if err := json.Unmarshal(raw, &probe); err != nil {
 				return fmt.Errorf("manifest config_schemas[%q] is not valid JSON: %v (ADR-016)", capName, err)
+			}
+		}
+	}
+	// ADR-041：output_schemas 与 config_schemas 同规校验——声明的能力必须也在
+	// capabilities 里，值必须是合法 JSON 对象（draft-07 schema 本体不执行校验）。
+	if len(m.OutputSchemas) > 0 {
+		for capName, raw := range m.OutputSchemas {
+			if !hasCapStr(m.Capabilities, capName) {
+				return fmt.Errorf("manifest output_schemas declares %q but capabilities does not (ADR-041)", capName)
+			}
+			if len(bytes.TrimSpace(raw)) == 0 {
+				return fmt.Errorf("manifest output_schemas[%q] must be a JSON object (ADR-041)", capName)
+			}
+			var probe map[string]any
+			if err := json.Unmarshal(raw, &probe); err != nil {
+				return fmt.Errorf("manifest output_schemas[%q] is not valid JSON: %v (ADR-041)", capName, err)
 			}
 		}
 	}
