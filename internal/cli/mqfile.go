@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
+	"github.com/loom-cli/loom/internal/audit"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/pathroot"
 	"github.com/loom-cli/loom/internal/runtime"
@@ -114,7 +116,7 @@ func runMQPublish(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.runWrite("topic="+topic+" len="+strconv.Itoa(len(value)), func(cl *runtime.Client) (any, error) {
 		return cl.RPC().Publish(s.ctx, types.PublishRequest{
 			InstanceRequest: s.instReq(),
 			Topic:           topic,
@@ -155,6 +157,8 @@ func newFileCmd() *cobra.Command {
 func (s *session) resolvePath(p string) (string, *envelope.Envelope) {
 	norm, err := pathroot.Within(s.inst.Root, p)
 	if err != nil {
+		// 边界拒绝审计（05 §4 触发点③→声明式边界）：detail 记录目标路径（不含 root）。
+		s.auditLog(audit.EventBoundaryDeny, "path="+p+" "+typesMsg(err))
 		return "", s.fail(typesCode(err), typesMsg(err))
 	}
 	return norm, nil
@@ -248,7 +252,7 @@ func runFileWrite(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.runWrite("path="+norm+" len="+strconv.Itoa(len(data)), func(cl *runtime.Client) (any, error) {
 		return cl.RPC().FileWrite(s.ctx, types.FileWriteRequest{
 			InstanceRequest: s.instReq(), Path: norm, Data: []byte(data),
 		})
@@ -275,7 +279,7 @@ func runFileDelete(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
+	envelope.Emit(s.runWrite("path="+norm, func(cl *runtime.Client) (any, error) {
 		if _, err := cl.RPC().Delete(s.ctx, types.DeleteRequest{
 			InstanceRequest: s.instReq(), Path: norm,
 		}); err != nil {

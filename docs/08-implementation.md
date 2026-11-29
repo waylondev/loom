@@ -225,10 +225,10 @@ const (
   - [x] 凭据值只进本次 RPC 报文，**不进插件 cmd.Env**（T9，单测断言）
   - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索
   - [x] 脱敏：DSN 中密码在信封/stderr/审计中替换为 `***`
-  - [ ] **审计接线**：`boundary_deny` / `write_invoke` / `write_result` / `credential_load` 从执行路径写入（当前只有 store + 读侧命令）
+  - [x] **审计接线**：`boundary_deny`（`resolvePath` 越界）/ `write_invoke` + `write_result`（四写命令统一走 `runWrite`）/ `credential_load`（`connConfig` 凭据解析成功，只记键名）从执行路径写入；detail 统一脱敏（200 字符 + secret 形态，`audit.sanitize`）；审计写失败只降级 `Healthy`，不阻断调用（05 §4）
   - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`QueryRequest.Limit` 已按 ADR-032 删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
   - [x] 出参契约：`output` 由 SDK 结果类型反射推导，命令面直接返回 SDK 类型（一份事实，ADR-031）
-  - [ ] 三平台 CI：golden + 体积 + CGO=0 全绿
+  - [x] 三平台 CI：matrix 三平台（ubuntu/macos/windows）+ golden + 体积 + CGO=0，build/vet/module-test 覆盖全部 9 插件（含 M3 的 db-mysql/db-oracle/mq-mqtt）；本地等价门禁全绿（真实 GitHub Actions 需远端环境，见 09 §7）
 
 ## 6. 实现顺序与依赖
 

@@ -100,6 +100,34 @@ func TestFailClosedOnWriteError(t *testing.T) {
 	}
 }
 
+// TestSanitize 脱敏：secret 形态替换 + 200 字符截断。
+func TestSanitize(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"plain short", "affected=1", "affected=1"},
+		{"password=", `dsn=postgres://u:password=secret123@h/db`, `dsn=postgres://u:***`},
+		{"bearer", "Authorization: Bearer abc123xyz", "Authorization: ***"},
+		{"sk-key", "token sk-abcdefghijklmnop", "token ***"},
+		{"jwt", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sg", "jwt ***"},
+	}
+	for _, c := range cases {
+		if got := sanitize(c.in); got != c.want {
+			t.Errorf("%s: sanitize(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+	// 200 字符截断
+	long := ""
+	for i := 0; i < 250; i++ {
+		long += "x"
+	}
+	if got := sanitize(long); len(got) != 200 {
+		t.Errorf("sanitize(long) len = %d, want 200", len(got))
+	}
+}
+
 func splitLines(s string) []string {
 	var out []string
 	start := 0

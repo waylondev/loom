@@ -145,10 +145,12 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 
 ## 4. 审计日志
 
-- **触发点**：① 每次凭据加载（不含明文）；② 每次写调用与其结果（成功/失败，含驱动原始错误文本）；
-  ③ 每次协议级失败（`PLUGIN_CRASHED` / `CONNECT_FAILED`）。
-- **落点**：`~/.loom/audit.jsonl`（仅宿主可写；0600）；`loom audit [--since ...] [--filter ...]` 检索。
-- **字段**：`ts`（RFC3339Nano）、`event`、`service`、`instance`、`plugin`、`detail`（脱敏摘要）、`prev_hash`。
+- **触发点**：① 每次凭据加载（`credential_load`，只记键名不含明文）；② 每次写调用与其结果
+  （`write_invoke` / `write_result`，成功记 `ok`，失败含驱动原始错误文本）；③ 声明式边界拒绝
+  （`boundary_deny`，如 `PATH_VIOLATION`）。
+- **落点**：`~/.loom/audit.jsonl`（仅宿主可写；0600）；`loom audit [--limit ...]` 检索。
+- **字段**：`version`、`time`（RFC3339Nano）、`event`、`instance`、`plugin`、`command`、`detail`（脱敏摘要）、`prev_hash`、`hash`。
+- **脱敏**：`detail` 由审计层统一脱敏——200 字符截断 + 常见 secret 形态（`sk-*`、`password=`、`Bearer`、JWT）替换为 `***`。
 - 普通日志（slog）不承载审计；审计独立文件。
 
 ### 4.2 完整性
