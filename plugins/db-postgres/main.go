@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/loom-cli/loom-sdk/plugin"
 	"github.com/loom-cli/loom-sdk/types"
 )
@@ -258,8 +259,15 @@ func norm(v any) any {
 		return t.UTC().Format(time.RFC3339Nano)
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool, string:
 		return t
+	case pgtype.Numeric:
+		// NUMERIC 用 Value() 取十进制文本，避免 fmt.Sprint 把内部 big.Int/Exp 结构
+		// 泄漏成 "{13500000 -2 false finite true}" 这类不可读表示。
+		if s, err := t.Value(); err == nil && s != nil {
+			return s
+		}
+		return nil
 	default:
-		// pgtype.Numeric / UUID / JSONB 等：JSON 侧退化为字符串，保证信封可序列化
+		// pgtype.UUID / JSONB 等：JSON 侧退化为字符串，保证信封可序列化
 		return fmt.Sprint(t)
 	}
 }

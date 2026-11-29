@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"math/big"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/loom-cli/loom-sdk/types"
 )
 
@@ -102,5 +104,16 @@ func TestNormJSONSafe(t *testing.T) {
 	}
 	if got := norm(int64(7)); got != int64(7) {
 		t.Errorf("int64 passthrough, got %v", got)
+	}
+}
+
+// TestNormNumeric 断言 NUMERIC 归一化为十进制文本，而非泄漏 pgtype.Numeric
+// 的内部 big.Int/Exp 结构（回归：曾输出 "{13500000 -2 false finite true}"）。
+func TestNormNumeric(t *testing.T) {
+	// 120000.50 = 12000050 * 10^-2
+	n := pgtype.Numeric{Int: big.NewInt(12000050), Exp: -2, Valid: true}
+	got := norm(n)
+	if got != "120000.50" {
+		t.Fatalf("Numeric → 十进制文本，got %v", got)
 	}
 }
