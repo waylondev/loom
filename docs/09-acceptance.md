@@ -42,7 +42,7 @@
 | 1 | `loom version` 输出信封，空载 <10 MB | ✅ 当前 6.85 MiB（7,179,264 B；M1 时为 6.0 MB，见 §1 体积行） |
 | 2 | `loom schema` 列出能力并合成 draft-07（`$schema`/`properties`/`required`/`output`/`instances`，**无授权字段**） | ✅ |
 | 3 | `loom status` 生命周期 discovered→ready | ✅ |
-| 4 | 信封字段集恒定、`exit_code` 恒等 | ✅（含 cobra 兜底路径） |
+| 4 | 信封字段集恒定、`exit_code` 恒等 | ✅（含 cobra 兜底路径）；`envelope_version` 恒为 1（ADR-050，`TestEnvelopeVersion` + golden） |
 | 5 | stdout 混沌（插件写 stdout / slog 直出）不破坏握手 | ✅ 非 JSON stdout → `PLUGIN_CRASHED` |
 | 6 | 豁免命令 `instance`/`plugin` 为空串 | ✅ |
 | 7 | Taskfile / Makefile / CI 目标可跑 | ✅ |
@@ -69,7 +69,7 @@
 实测信封原文：
 
 ```json
-{"ok":true,"command":"db.write","instance":"app","plugin":"db-file","result":{"affected":1},"warnings":[],"error":null,"metrics":{"duration_ms":1316},"exit_code":0}
+{"envelope_version":1,"ok":true,"command":"db.write","instance":"app","plugin":"db-file","result":{"affected":1},"warnings":[],"error":null,"metrics":{"duration_ms":1316},"exit_code":0}
 ```
 
 ## 5. M3 第一方插件
@@ -102,7 +102,7 @@
 **错误原文保真（ADR-028）**——无插件名前缀、无 `<CODE>: ` 前缀：
 
 ```json
-{"ok":false,"command":"db.query","instance":"app","plugin":"db-file","result":null,"warnings":[],"error":{"code":"GENERIC","message":"SQL logic error: no such table: nope (1)"},"metrics":{"duration_ms":480},"exit_code":1}
+{"envelope_version":1,"ok":false,"command":"db.query","instance":"app","plugin":"db-file","result":null,"warnings":[],"error":{"code":"GENERIC","message":"SQL logic error: no such table: nope (1)"},"metrics":{"duration_ms":480},"exit_code":1}
 ```
 ```json
 "message": "constraint failed: UNIQUE constraint failed: notes.id (1555)"
@@ -322,5 +322,35 @@
 | 复原 yaml 后重装 | `{"ok":true,...,"result":{"plugin":"file:sk","version":"0.1.0",...}}` | 0 |
 
 对账项：`kind`+`driver`（产物名与路由键）、`version`（index 登记值）、`sdkVersion`（握手）、`capabilities` 集合（顺序无关，报告单侧差集）。单测 `TestReconcileManifest` 6 组，含"顺序不同仍一致"。
+
+### 8.13 `status` 对账 index.json ↔ 插件目录（ADR-049）
+
+`status` 新增 `registry` 段：登记事实（index.json）与物理事实（插件目录）的偏差可见，偏差同进 `warnings`，不改 exit code。
+
+**本机真实基线就暴露了遗留缺口**：
+
+```json
+"registry": {"registered":2,"on_disk":12,"consistent":false,
+             "missing":[],"sha256_mismatch":[],
+             "orphan":["loom-plugin-cache-memory.exe","loom-plugin-db-file.exe",
+                        "loom-plugin-db-mysql.exe","loom-plugin-db-oracle.exe",
+                        "loom-plugin-db-postgres.exe","loom-plugin-db-redis.exe",
+                        "loom-plugin-echo-echo.exe","loom-plugin-file-sftp.exe",
+                        "loom-plugin-mq-kafka.exe","loom-plugin-mq-mqtt.exe"]}
+```
+
+即 12 个 exe 中只有 `demo:mem`、`file:sk` 走过 `plugin install`；其余 10 个是历史手工部署，**未经 spawn 前哈希校验**（06 §3 对它们不生效）。这条在此轮之前没有任何命令能看见。
+
+三类偏差实测（扰动全部事后复原）：
+
+| 扰动 | `registry` 关键字段 | warnings |
+|---|---|---|
+| 拷入 `loom-plugin-zz-orphan.exe` | `orphan` 11 项 | "磁盘上有 11 个插件二进制未登记在 index…（走 plugin install 让宿主登记哈希）" |
+| 移走 `loom-plugin-file-sk.exe` | `missing:["file:sk loom-plugin-file-sk.exe"]` | "index 登记了 1 个插件但磁盘上没有文件…（重新 plugin install，或 plugin uninstall 清登记）" |
+| 用 echo 覆盖 `file-sk.exe` | `sha256_mismatch:["loom-plugin-file-sk.exe index=d1713602a513 disk=a3a782531ddf"]` | "1 个插件二进制的 sha256 与安装时登记不符（被重编译覆盖？）…（重新 plugin install 刷新登记）" |
+| 全部复原 | `missing=0`、`sha256_mismatch=0`（orphan 仍 10，真实状态） | 1 条（真实遗留） |
+
+边界：不认 `PATH` 里的插件（`on_disk` 只统计插件目录）；未登记哈希（`sha256:""`）跳过不误报；孤儿只按文件名识别、不为它 spawn 进程（12 个进程的 status 不可接受）。单测 `TestReconcile` 7 组 + `TestPluginFilePattern`。
+
 
 

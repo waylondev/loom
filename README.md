@@ -4,7 +4,7 @@
 编织成 agent 可直接消费的**单一 JSON 信封**。
 
 ```json
-{"ok":true,"command":"db.query","instance":"app","plugin":"db-file",
+{"envelope_version":1,"ok":true,"command":"db.query","instance":"app","plugin":"db-file",
  "result":{"columns":["id","name"],"rows":[[1,"zara"]]},"warnings":[],
  "error":null,"metrics":{"duration_ms":3},"exit_code":0}
 ```
@@ -270,7 +270,7 @@ $env:KAFKA_PASSWORD='...'
 | `GENERIC` | 目标系统自身的错误（语法、约束、权限…），看 message 原文 | 1 |
 
 ```json
-{"ok":false,"command":"db.write","instance":"app","plugin":"db-file","result":null,
+{"envelope_version":1,"ok":false,"command":"db.write","instance":"app","plugin":"db-file","result":null,
  "warnings":[],"error":{"code":"GENERIC","message":"SQL logic error: no such table: nope (1)"},
  "metrics":{"duration_ms":5},"exit_code":1}
 ```

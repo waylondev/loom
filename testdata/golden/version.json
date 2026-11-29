@@ -1,11 +1,12 @@
 {
+  "envelope_version": 1,
   "ok": true,
   "command": "version",
   "instance": "",
   "plugin": "",
   "result": {
     "version": "0.1.0",
-    "go": "go1.26.4"
+    "go": "go1.26.11"
   },
   "metrics": {
     "duration_ms": 0

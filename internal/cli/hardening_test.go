@@ -51,7 +51,7 @@ func TestExitCodeIdentity(t *testing.T) {
 
 func TestEnvelopeFieldSetConstant(t *testing.T) {
 	home := newTestHome(t)
-	wantKeys := []string{"ok", "command", "instance", "plugin", "result", "warnings", "error", "metrics", "exit_code"}
+	wantKeys := []string{"envelope_version", "ok", "command", "instance", "plugin", "result", "warnings", "error", "metrics", "exit_code"}
 
 	// 成功（豁免命令）与失败（参数错误）两条路径字段集必须一致
 	for _, args := range [][]string{{"version"}, {"db", "query", "--instance", ""}} {
