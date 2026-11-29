@@ -117,7 +117,7 @@ loom schema <service>        # 该 service 的 JSON Schema（draft-07）
 loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema）
 ```
 
-- `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、合成 `output`（对应信封 `result`）、`instances` 列表。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜。
+- `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、`output`（对应信封 `result`，插件自述）、`instances` 列表、`audit_class`（`read`/`write`，审计分类）、`boundaries`（声明式边界参数）、`plugin`（能力来源插件）。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜；`audit_class` 只回答"这次调用会不会进 write 审计"。
 
 ### 4.2 输出结构（均为信封）
 
@@ -131,9 +131,10 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
       "title": "db.query",
       "type": "object",
       "capability": "db.query",
+      "plugin": "db:file",
+      "audit_class": "read",
       "properties": {
-        "sql":   { "type": "string" },
-        "limit": { "type": "integer" }
+        "sql": { "type": "string", "description": "SQL 语句" }
       },
       "required": ["sql"],
       "output": { "type": "object", "properties": {
@@ -141,17 +142,19 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
         "rows":      { "type": "array" },
         "row_count": { "type": "integer" }
       }},
+      "boundaries": [ { "param": "path", "source": "root" } ],
       "instances": [ { "id": "prod-pg", "plugin": "db:postgres" } ]
     }
   }
 }, "exit_code": 0 }
 ```
 
-`loom schema db.query` 返回**同一个 schema 对象**（`command` 为 `schema.db.query`）；`loom schema plugin db:postgres` 返回该插件的 manifest 视图（`kind`/`driver`/`version`/`sdk_version`/`capabilities`/`config_schemas`）。
+`loom schema db.query` 返回**同一个 schema 对象**（`command` 为 `schema.db.query`）；`loom schema plugin db:postgres` 返回该插件 manifest 视图（`kind`/`driver`/`version`/`sdk_version`/`capabilities`/`config_schemas`/`output_schemas`/`write_capabilities`/`boundaries`），与 `plugin show` 同源。
 
-- `properties`/`required` = **入参**契约，来自插件 manifest 的 `config_schemas`（ADR-016）；旧插件不声明 → 省略 `properties`（仍输出 `$schema`/`output`）。
-- `output` = **出参**契约，对应信封 `result` 结构，由宿主**从 SDK 结果类型反射推导**（ADR-031）：属性名即 json 字段名，`required` 即无 `omitempty` 的字段，`[]byte` 声明为 `string` + `contentEncoding:base64`。它与命令面真实返回的类型是同一份定义，因此不会与实际 `result` 不一致。
-- `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）。
+- `properties`/`required` = **入参**契约，来自插件 manifest 的 `config_schemas`（ADR-016/ADR-043/045：支持 `array`/`object`/`enum`/`default`）。旧插件不声明 → 省略 `properties`。
+- `output` = **出参**契约，来自 manifest 的 `output_schemas`（ADR-041）：插件自述，宿主在运行期对账（ADR-044），不一致进 `warnings`。
+- `audit_class` / `boundaries` / `plugin`（ADR-046）：审计分类、边界参数、能力来源。`boundaries` 里 `param` 是必须落在 instance `root` 内的路径参数。
+- `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）；内建兜底能力（如 `file.*`）在无对应实例时为 `[]`——命令存在、插件/实例缺失，调用会得到 `PLUGIN_UNAVAILABLE`。
 - **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
 
 ### 4.3 自省必须真实

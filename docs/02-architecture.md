@@ -532,6 +532,21 @@ instances:
   - `--paths a.txt --paths sub/b.txt --path ok.txt` → `paths` 两项都归一化为 root 内绝对路径，`warnings:[]`
   - `--paths ../../etc/passwd` → `PATH_VIOLATION`，整批拒绝，`exit_code:3`
 
+### ADR-046 自省与命令树同源：`loom schema` 承载完整声明面
+
+- **背景**：`loom schema` 与动态命令树各自扫了一遍 config + manifest（`serviceCatalog` 一份、`buildCatalog` 一份）。ADR-043/045 让声明面变厚之后立刻出现三处漂移：
+  1. `plugin show` 回读 `write_capabilities`/`boundaries`/`output_schemas`，`schema plugin <ref>` 没有——同一个 manifest 两种视图；
+  2. 内建兜底能力（`file.open/write/delete`）在命令树里存在，`loom schema file.open` 却报 `unknown capability`；
+  3. `schema` 里看不出某能力是不是写路径、有没有边界参数——agent 只能靠猜。
+- **决策**：
+  1. `serviceCatalog` **直接复用 `buildCatalog`**：命令树与自省是同一份目录的两种投影，不是两个扫描器。
+  2. `capabilitySpec` 记录来源插件 `plugin`，`catalog` 记录 `capInstances`（能力 → 可用实例），自省视图因此不再二次扫描。
+  3. `serviceSchema` 增三个字段：`audit_class`（`read`/`write`）、`boundaries`（`[{param,source}]`）、`plugin`（能力来源 `kind:driver`）。`schema plugin` 补齐 `output_schemas`/`write_capabilities`/`boundaries`，与 `plugin show` 字段集对齐。
+- **为什么叫 `audit_class` 而不是 `write`**：ADR-027 禁止在自省里出现授权字段，`write` 会被 agent 读成"我有权写"；`audit_class` 只回答"这次调用会不会进 write 审计"，那是宿主**确定知道**的事实。
+- **否决**：① 给 schema 加 `writable`/`readonly`——把审计分类伪装成权限，ADR-027 已下线；② 保留两份扫描、仅逐字段同步——同步靠人记，必然再次漂移（这次就是）；③ 让 `schema` 启动插件取真实能力——20s+ 且声明面本来就在 manifest 里。
+- **代价**：`schema` 现在会列出"插件未安装的兜底能力"（`instances: []`）。这比以前报 `unknown capability` 更准确：命令确实存在，缺失的只是插件/实例，调用会得到 `PLUGIN_UNAVAILABLE`。
+- **实测**：`loom schema file.write` → `audit_class:"write"`、`boundaries:[{"param":"path","source":"root"}]`、`instances:[]`；`loom schema db.query` → `audit_class:"read"`、`plugin:"db:file"`、`instances` 含 `local` 与 `neon`；`loom schema plugin file:sftp` 返回 `write_capabilities:["file.write","file.delete"]` + `boundaries:[{param:"path",source:"root"}]`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
