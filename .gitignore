@@ -1,6 +1,9 @@
 # ── 构建产物（宿主与插件二进制；体积断言对象，不入库） ──
 /loom.exe
 loom-plugin-*.exe
+*.dll
+*.so
+*.dylib
 *.test
 *.out
 # Taskfile/Makefile 的插件产物目录
@@ -10,6 +13,11 @@ loom-plugin-*.exe
 *.test
 *.out
 coverage.*
+coverage.html
+coverage.txt
+coverage.xml
+*.coverprofile
+profile.cov
 
 # ── 编辑器 / IDE ──
 .idea/
@@ -24,6 +32,9 @@ coverage.*
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# ── 本地环境 ──
+.env
 
 # ── 本地数据（不应入库的测试落盘） ──
 *.db
