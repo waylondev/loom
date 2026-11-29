@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **6,276,608 B ≈ 6.0 MB** < 10 MB（N3）✅ |
+| 宿主空载体积 | **6,279,168 B ≈ 6.0 MB** < 10 MB（N3）✅ |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -23,13 +23,13 @@
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ⚠️（8/10：真实 PG/Kafka E2E、mysql/oracle/mqtt 未完成）· M4 ❌ 未开工 · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
-| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力 ⚠️ 需动 5 处（§8.2）；已知能力天花板 4 处（§8.3） |
+| 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力 ⚠️ 需动 5 处（§8.2）；能力天花板由 4 处降至 **2 处**（§8.3） |
 
 ## 2. 环境与产物
 
 | 项 | 值 |
 |---|---|
-| 宿主二进制 | `dist/acceptance/loom.exe` = **6,276,608 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
+| 宿主二进制 | `dist/acceptance/loom.exe` = **6,279,168 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`） |
 | 体积门禁 | <10 MB ✅（余量约 4.0 MB） |
 | 插件 | `echo`（测试 kind）、`db-file`、`db-postgres`、`db-redis`、`mq-kafka`、`file-sftp`（各独立 module） |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
@@ -113,11 +113,11 @@
 | 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」 |
 | 2 | MySQL / Oracle / MQTT 插件 | 能力面不完整（F1/F2） | M3 剩余 |
 | 3 | 审计接线 | `boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入（仅 store + `audit verify/list`） | M5 剩余 |
-| 4 | 单次响应上限 | `--max-bytes` 硬上限 **16 MiB**（`>16<<20` → `BAD_ARGUMENT`）、`--max-messages` 硬上限 **1000**；两者均**无续读参数**，故大文件/长消息流存在能力天花板（详见 §8.3） | 待修（见 §8.3 #1/#2） |
+| 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读，大文件可翻页读完 → **不是天花板**（ADR-033 / §8.3 #1）；`--max-messages`（≤1000）仍无续读参数 → 长消息流受限（§8.3 #2） | 部分待修 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
-| 8 | Kafka SASL/TLS | `mq-kafka` 只建 PLAINTEXT `Dialer`，无 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls` 配置键 | 公网托管 Kafka 全要求 SASL_SSL → 免费云 Kafka 目前**连不上**；kafka-go 本身支持，属插件增量 |
+| 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖，**未接真实托管 broker** | 能力已具备，真实 E2E 待服务环境 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -145,13 +145,13 @@
 
 这 5 处是**同一份契约的五个落点**（`outschema.go` 已用反射从类型推导 `output`，故 schema 不会再单独漂移）。这是当前阶段的明确取舍：换来的是信封 `result` 结构对 agent 可预知、`loom schema` 能如实自述——若改成插件运行期自报任意方法 + 任意 JSON，契约就退化为不可预知。**新增 kind 属协议扩展，须走 ADR。**
 
-### 8.3 已知能力天花板（违反「不自限能力」，待修）
+### 8.3 能力天花板（持续跟踪）
 
-| # | 天花板 | 证据 | 对照成熟客户端 |
+| # | 项 | 状态 | 证据 / 对照 |
 |---|---|---|---|
-| 1 | **读不完 >16 MiB 的文件** | `OpenRequest` 只有 `path`/`max_bytes`，**无 offset**；`ReadResult.Offset` 恒为 0（字段存在但无用）；`--max-bytes` >16 MiB 直接 `BAD_ARGUMENT` | `sftp get` 可传任意大小文件 |
-| 2 | **长消息流无法推进** | `--max-messages` ≤1000 且 `mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步，无 offset/commit 续读 | `kafka-console-consumer` 持续消费、可指定 `--offset`/group |
-| 3 | **公网 Kafka 连不上** | `Dialer{Timeout}` 仅 PLAINTEXT，manifest 无 SASL/TLS 键（§7 #8） | `librdkafka` 支持 SASL_PLAINTEXT/SASL_SSL |
-| 4 | **企业代理环境插件无法出网** | `inheritEnvKeys` 白名单不含 `HTTP(S)_PROXY`/`NO_PROXY`（安全设计副作用，非有意限制） | 任意 CLI 均可读宿主代理环境 |
+| 1 | 大文件读不完 | ✅ **已消除**（ADR-033） | `OpenRequest.offset` + `ReadResult.offset`（恒出现）；sftp 走 `File.Seek`；`TestSFTPOffsetPagination` 按 4 字节翻页把 10 字节文件完整拼回。单块上限 16 MiB 降级为**吞吐参数**。对照 `sftp get` 已等价 |
+| 2 | 长消息流无法推进 | ❌ **仍在** | `--max-messages` ≤1000 且 `mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步，无 offset/commit 续读。对照 `kafka-console-consumer --offset` |
+| 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露 |
+| 4 | 企业代理环境插件无法出网 | ❌ **仍在** | `inheritEnvKeys` 白名单不含 `HTTP(S)_PROXY`/`NO_PROXY`（T9 安全设计的副作用，需在「安全」与「可达」间定方案） |
 
 补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量，不是宿主限制。

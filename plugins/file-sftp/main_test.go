@@ -229,6 +229,51 @@ func TestSFTPTruncate(t *testing.T) {
 	}
 }
 
+// TestSFTPOffsetPagination 分块续读：任意大小的文件都能靠 offset 读完（ADR-033）。
+//
+// 这是"能力天花板"的回归守卫——单块上限存在，但通过翻页能取到文件的每一字节。
+func TestSFTPOffsetPagination(t *testing.T) {
+	ts := startServer(t)
+	i := connect(t, ts, nil)
+	const content = "0123456789"
+	if _, err := i.Write(context.Background(), types.FileWriteRequest{
+		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+		Path:            "/srv/uploads/page.txt",
+		Data:            []byte(content),
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// 按 4 字节一块翻页，把整个文件拼回来
+	var got []byte
+	var off int64
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+		rd, err := i.Open(context.Background(), types.OpenRequest{
+			InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
+			Path:            "/srv/uploads/page.txt",
+			Offset:          off,
+			MaxBytes:        4,
+		})
+		if err != nil {
+			t.Fatalf("open(offset=%d): %v", off, err)
+		}
+		if rd.Offset != off {
+			t.Errorf("offset echo = %d, want %d", rd.Offset, off)
+		}
+		got = append(got, rd.Data...)
+		if !rd.Trunc {
+			break
+		}
+		off += int64(len(rd.Data))
+	}
+	if string(got) != content {
+		t.Fatalf("paged content = %q, want %q", got, content)
+	}
+}
+
 // TestSFTPRootEscapeRejected 插件侧纵深防御：绝对路径不得越过 root。
 func TestSFTPRootEscapeRejected(t *testing.T) {
 	ts := startServer(t)

@@ -173,7 +173,7 @@ instances:
 | SQLite | 无需服务，本地文件 | ✅ **完整验证** | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
 | PostgreSQL | Neon、Supabase、Aiven for PostgreSQL、Prisma Postgres | ✅ **可用** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS |
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
-| Kafka | Aiven Kafka Free、Confluent Cloud、Redpanda | ❌ **暂不可用** | 公网托管 Kafka 一律要求 SASL_SSL；`mq-kafka` 当前只实现了 PLAINTEXT |
+| Kafka | Aiven Kafka Free、Confluent Cloud、Redpanda | ✅ **可用** | 已支持 SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS，覆盖托管商的 SASL_SSL 要求 |
 | MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ❌ **未实现** | 插件尚未落地 |
 | Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ❌ **未实现** | 插件尚未落地 |
 | SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
@@ -206,9 +206,31 @@ $env:NEON_DSN='postgres://...'
 REDIS_DSN=rediss://... bash scripts/acceptance-db.sh redis
 ```
 
-> **Kafka 的真实阻塞点**：`mq-kafka` 的 `Connect` 只建了 PLAINTEXT `Dialer`，没有 SASL/TLS 配置键。
-> 这不是"托管商不支持"，而是插件少了一层（kafka-go 本身支持 SASL）。补齐需要给 manifest 加
-> `sasl_mechanism` / `sasl_user` / `sasl_password` / `tls` 四个键——属功能增量，未纳入当前里程碑。
+Kafka 的托管形态（SASL_SSL）配置示例：
+
+```yaml
+instances:
+  events:
+    plugin: "mq:kafka"
+    config:
+      brokers: "xxx.aivencloud.com:12345"
+      group: "loom-agent"
+      sasl_mechanism: "scram-sha-512"   # plain / scram-sha-256 / scram-sha-512
+      sasl_user: "avnadmin"
+      tls: "true"                        # true / skip-verify（自签联调）/ false
+      # tls_ca: "C:/certs/ca.pem"        # 私有 CA 时指定
+    credentials:
+      sasl_password: "env:KAFKA_PASSWORD"
+```
+
+```powershell
+$env:KAFKA_PASSWORD='...'
+.\loom.exe mq publish --instance events --topic demo --value '{"hello":"kafka"}'
+.\loom.exe mq consume --instance events --topic demo --max-messages 5
+```
+
+> **大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页即可读完任意大小文件。
+> 未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。
 
 ---
 
@@ -263,7 +285,7 @@ cd plugins/db-file; go test ./...; cd ..\..
 
 # 体积门禁（I9：<10MB）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,276,608 B）
+(Get-Item loom.exe).Length / 1MB      # 当前实测 6.0 MB（6,279,168 B）
 
 # 完整客户端验收
 bash scripts/acceptance-db.sh sqlite

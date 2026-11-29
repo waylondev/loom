@@ -123,7 +123,7 @@ type MQPublish interface {
 type FileRead interface {
     Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error  // cfg 含 root（见下）
     List(ctx context.Context, req types.ListRequest) (*types.ListResult, error)
-    Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error)  // 内容默认截断/限量
+    Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error)  // 从 req.Offset 起读一块（≤ req.MaxBytes）
     Close(ctx context.Context, instanceID string) error
 }
 
@@ -136,6 +136,10 @@ type FileWrite interface {
 ```
 
 - **二进制安全（ADR-031）**：`ReadResult.Data` / `Msg.Key` / `Msg.Value` 是 `[]byte`，进信封时按 Go 的 JSON 惯例编码为 **base64 字符串**。插件侧照原样返回字节，**不要**自行转成字符串——由 `[]byte` 到文本的转换会把二进制静默换成 U+FFFD。
+
+- **分块续读（ADR-033）**：`OpenRequest` 有 `offset`（起始字节偏移）与 `max_bytes`（**单块**上限）。插件须把 `offset` 交给三方库定位（如 `sftp.File.Seek`），再从该处读一块；未读完置 `trunc:true`，并回显 `ReadResult.offset` = 本次起始偏移。**单块上限是吞吐参数，不是能力上界**——任意大小的文件靠调用方以 `offset + len(data)` 翻页读完。默认 1 MiB，上界 16 MiB。
+
+- **SASL / TLS 归插件（ADR-034）**：连接安全层（Kafka SASL 机制、TLS 校验、CA）是插件知识，宿主源码不出现 `sasl`/`tls` 字样。机制实现取自三方库（`kafka-go/sasl`），插件不复刻；`sasl_password` 里的 `@name` 引用由宿主解析后以明文进入本次 `ConnConfig`。
 
 - **`root` 归属**：`root`（允许访问的根目录）是 **instance config 字段**（`~/.loom/config.yaml` 的 instance 级配置，与 dsn/brokers 同级），不是连接参数也不是能力入参。定义见 05 §1.7。
 - **路径安全**：宿主 `internal/pathroot` 对 List/Open/Write/Delete 的目标做根内归一化校验，越界 → `PATH_VIOLATION`(3)（05 §2）；远程符号链接不受本地校验约束，依赖服务端 chroot/jail。

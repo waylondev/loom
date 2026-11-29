@@ -34,13 +34,39 @@
 
 ## 2. 职责边界（不可越界）
 
-| 层 | 职责（只做这些） | 禁止 |
+### 2.1 四层，每层只拥有一类知识
+
+| 层 | 唯一职责 | 明确禁止 |
 |---|---|---|
-| 宿主 CLI/Config | 解析参数、加载配置（instances/plugins/credentials）、发现与拉起插件 | 直接调用任何协议库 |
-| 宿主 Boundary | 路径归一化到 instance root、凭据解析与可见性、参数形状校验 | 判断"这条语句该不该执行"；做授权（那是目标系统的事，ADR-027） |
-| 宿主 Envelope | 包装 stdout 信封、管理退出码、数组形态归一、脱敏 | 向 stdout 写非信封内容 |
-| 宿主 Registry/Runtime | 插件发现、manifest 与 sdkVersion 校验、子进程生命周期（崩溃退避/热重载/优雅关闭） | 信任插件自报告的安全状态 |
-| 插件 | 只做协议通信，返回结构化数据 | 写 stdout、判断权限、改配置、写审计 |
+| **宿主 loom** | agent 契约（信封 / 退出码 / schema）、参数与路径形状、凭据引用解析、插件生命周期 | 任何**目标系统知识**（SQL 方言、协议帧、SASL 机制、驱动 API）；任何授权判定 |
+| **插件** | 目标系统语义 → loom 能力语义的**翻译**（建连、原样下发、结果映射） | 接触信封 / 退出码；复刻驱动已有的协议实现；二次授权 |
+| **三方库** | 协议实现、方言、连接池、重试、TLS/SASL 机制 | —（宿主与插件都不得复刻其职责，Library-First） |
+| **目标系统** | 授权、事务语义、真实计数、并发控制 | —（loom 不实现、不模拟、不预判） |
+
+### 2.2 关注点归属裁决
+
+| 关注点 | 归谁 | 当前落点 |
+|---|---|---|
+| SQL / 命令文本的解析、切分、改写 | **目标系统**（宿主禁解析，插件禁切分） | 请求只有 `SQL string`；`db query/write` 原样下发 |
+| 多语句 `affected` 的真实值 | **目标系统**定语义 → **三方库**暴露 API → **插件**取数 | `total_changes()` 差值 / `CommandTag` 累加 |
+| 谁能读写、能跑哪些语句 | **目标系统**（DB 账号 / Redis ACL / Kafka ACL / SFTP jail） | 宿主与插件零判定（ADR-027） |
+| 连接建立、TLS、SASL 机制 | **三方库**提供 → **插件**按 config 构造 | `kafka.Dialer{SASLMechanism, TLS}` 等 |
+| 凭据原文 | **宿主**解析 `@name` 引用 → 放入本次 `ConnConfig` | 插件只见本次报文，绝不进 env（T9） |
+| 单次响应体积上限 | **宿主**（agent 契约：一个信封能装多大）→ **插件**执行截断 | `--max-bytes`；插件 `LimitReader` + `trunc` |
+| 分块续读的 offset 语义 | **宿主**定义 flag 与语义 → **插件**调库 `Seek` | `--offset` → `sftp.File.Seek` |
+| instance root 内的路径判定 | **宿主**声明式判定 → **插件**二次 `rel` 校验 | `internal/pathroot` + 插件 `rel()` |
+| 信封字段、`exit_code`、数组归一 | **宿主**唯一写出点 | `internal/envelope.Write()` |
+| 出参 schema | **宿主**从 SDK 结果类型反射 | `internal/cli/outschema.go` |
+| 重试 / 重连 / 池化 | **三方库**（驱动自带） | loom 只管命令级 deadline |
+| 超时与取消 | **宿主**（ctx + `Plugin.Cancel` 软取消）→ **插件**重建 ctx | `DeadlineUnixNano` |
+
+### 2.3 判据（新关注点归谁，三问）
+
+1. **这个知识是否只对某一类目标系统成立？**（方言、SASL、协议帧、驱动 API）→ 是 = 插件或三方库，**绝不是宿主**。
+2. **三方库是否已经提供这项能力？** → 是 = 直接调用，宿主与插件都不复刻。
+3. **这个约束来自「agent 一次能拿到多少」还是「目标系统允许什么」？** → 前者属**宿主**（agent 契约层），后者属**目标系统**。
+
+任一为否，才考虑自研。**在宿主里出现 `if driver == X` 或任何具体驱动名，即为越界。**
 
 ## 3. 数据流（一次调用）
 
@@ -156,7 +182,7 @@ instances:
   - 流序：依次 Open control / stdout / stderr；`Control.Ping` → `Dispenser.Dispense("loom")` 取 broker id → broker 新流写 id(LE32) 读 ack(==id)；
   - 业务 RPC 服务名 `"Plugin"`（`Plugin.Query` 等，不是 `loom.*`）；首个业务 RPC 为 `SdkVersion` 握手（0.x 全等）；
   - stdout 双信道监视（yamux 流 0 + fd1 管道尾部）→ 单 JSON 信封校验（ADR-006）。
-- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,276,608 B ≈ 6.0 MB**。
+- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**。
 - **退出条件**：上游出现不依赖 gRPC 的轻量客户端时，整个 `internal/runtime` 客户端删除，改用上游。
 - **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，裸 TCP 回环）。
 
@@ -312,6 +338,20 @@ instances:
 - **问题**：SDK 曾有 `QueryRequest.Limit`，但既没有 CLI flag，也没有任何插件读取——是纯预留字段。
 - **决策**：删除该字段。要限制行数，在 SQL 里写 `LIMIT`。
 - **理由**：留着它等于留了一个**陷阱**——将来要实现只能选两条路：宿主截断结果（违反「不静默截断」，且让"这个结果集完不完整"变成宿主说了算），或改写用户 SQL 加 `LIMIT`（违反「原样下发」，判定集再次与执行集分离）。AGENTS §6.2 的 YAGNI 条款在这里同时是架构约束。
+
+### ADR-033 `file.open` 支持 offset 续读：单块上限 ≠ 能力天花板
+
+- **问题**：`OpenRequest` 只有 `path`/`max_bytes`，没有 `offset`；`ReadResult.Offset` 字段存在但恒为 `0`（死字段）；`--max-bytes` 上界 16 MiB 且超限直接 `BAD_ARGUMENT`。三者叠加的后果是**大于 16 MiB 的文件永远读不完**——`sftp get` 能拿任意大小文件，loom 拿不了。这是能力天花板，不是参数收紧。
+- **决策**：`OpenRequest` 增 `Offset int64`；`ReadResult.Offset` 定为**本次读取的起始偏移**（回显，供调用方对账）；CLI 增 `--offset`。插件用三方库的 `Seek` 定位后按 `max_bytes` 读一块。单块上限保留（16 MiB）。
+- **理由**：按 §2.2，`offset` 语义属宿主（agent 契约：一次信封装多少），`Seek` 属插件（语义翻译），`sftp.File.Seek` 属三方库。有了续读，单块上限就降级为**吞吐参数**而非能力上界——判断标准是「任意大小的文件能否被读完」，答案变为能。`ReadResult.Offset` 也从死字段变为真实契约。
+- **代价**：调用方需自行为大文件循环翻页（`trunc:true` 时以 `offset + len(data)` 续读）。这比"一次返回整个文件"更贴合 agent 场景：base64 让体积膨胀 33%，单信封塞大文件对模型上下文没有意义。
+
+### ADR-034 Kafka SASL/TLS 由插件构造：宿主不感知安全层
+
+- **问题**：`mq-kafka` 只建 `kafka.Dialer{Timeout}`（PLAINTEXT），manifest 无 SASL/TLS 配置键。公网托管 Kafka（Aiven / Confluent / Redpanda / IBM）**一律要求 SASL_SSL**，故 loom 实际连不上任何托管 Kafka。
+- **决策**：插件新增四个 config 键——`sasl_mechanism`（`plain` / `scram-sha-256` / `scram-sha-512`）、`sasl_user`、`sasl_password`（支持 `@credName` 引用）、`tls`（`true` / `skip-verify`，可选 `tls_ca` 指定 CA 文件）。机制构造全部在插件内，`kafka.Dialer` / `ReaderConfig.Dialer` / `DialLeader` 共用同一个 dialer。
+- **理由**：按 §2.3 第 1 问，「SASL 是属于哪一家的知识」——它只对 Kafka 成立，因此是**插件**知识，宿主不感知（宿主源码里不出现 `sasl`/`tls` 字样）。机制实现由三方库提供（`kafka-go/sasl/plain`、`/scram`），插件不复刻。`sasl_password` 的 `@name` 引用仍由**宿主**解析（凭据是横切关注点，ADR-003/T9），插件收到的只是本次 `ConnConfig.Params` 明文。
+- **代价**：插件多一层 config 校验（机制名非法 → `BAD_ARGUMENT`，缺密码 → `CREDENTIAL_NOT_FOUND`）。
 
 
 ## 6. 架构对需求的覆盖自查

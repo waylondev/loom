@@ -129,8 +129,12 @@ type ListResult struct {
 
 type OpenRequest struct {
 	InstanceRequest
-	Path     string `json:"path"`
-	MaxBytes int    `json:"max_bytes,omitempty"` // 读取上限（05 §3.6）；插件按 LimitReader 截断并置 Trunc
+	Path string `json:"path"`
+	// Offset 是起始字节偏移（0 = 从头）。配合 Trunc 做分块续读（ADR-033）。
+	Offset int64 `json:"offset,omitempty"`
+	// MaxBytes 是**单块**上限；插件按 LimitReader 截断并置 Trunc。
+	// 它是吞吐参数，不是能力上界——任意大小的文件靠 Offset 翻页读完。
+	MaxBytes int `json:"max_bytes,omitempty"`
 }
 
 // ReadResult 是文件内容。
@@ -139,9 +143,12 @@ type OpenRequest struct {
 // 这不是为了方便，而是唯一不损坏数据的选择——把任意字节当 UTF-8 文本转出去，
 // 二进制文件会被静默替换成 U+FFFD，而 agent 无从察觉。
 type ReadResult struct {
-	Data   []byte `json:"data"`
-	Trunc  bool   `json:"trunc,omitempty"`
-	Offset int64  `json:"offset,omitempty"`
+	Data []byte `json:"data"`
+	// Trunc 表示本次没读完：应以 Offset+len(Data) 作为下一次的 Offset 续读。
+	Trunc bool `json:"trunc,omitempty"`
+	// Offset 是本次读取的**起始偏移**（回显，恒出现）。agent 据此推进翻页，
+	// 不需要 "字段缺失就假定 0" 的防御分支。
+	Offset int64 `json:"offset"`
 }
 
 // FileWriteRequest 是 file 写路径请求（Path 越界由宿主声明式边界拦截 → PATH_VIOLATION）。
