@@ -36,7 +36,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
-      - name: plugin isolation (04 §8: 插件不得依赖宿主/其他插件)
+      - name: "plugin isolation (04 §8: 插件不得依赖宿主/其他插件)"
         shell: bash
         run: |
           # 1) 插件 go.mod 不得 require 宿主 module github.com/loom-cli/loom（注意 trailing space，避免误匹配 loom-sdk）
@@ -57,7 +57,7 @@ jobs:
           fi
 
   fuzz-smoke:
-    name: fuzz smoke (guard 语料, 30-60s)
+    name: fuzz smoke (pathroot 边界不变量, 60s)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,9 +67,11 @@ jobs:
           go-version: '1.26.4'
           cache: true
 
-      - name: fuzz FuzzCheckDBSQL
+      # 目标必须是真实存在的包：internal/guard 已随 ADR-027 删除，
+      # 现在的宿主侧纯函数安全边界是 internal/pathroot（05 §1.1）。
+      - name: fuzz FuzzWithin
         shell: bash
-        run: go test ./internal/guard/ -fuzz=FuzzCheckDBSQL -fuzztime=60s -parallel=4
+        run: go test ./internal/pathroot/ -fuzz=FuzzWithin -fuzztime=60s -parallel=4
 
   build-vet-test:
     name: build / vet / test / size / golden
