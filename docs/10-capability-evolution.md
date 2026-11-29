@@ -106,7 +106,7 @@ agent 会拿到一个"要自己拼 JSON 字符串"的 CLI，等于把 schema 自
 缺的是**规范化的公共骨架**——信封里 `result` 恒为对象，其中 `data` 承载主数据、
 `meta` 承载形状无关的附加信息。这一条需要 ADR（改信封契约），收益是 agent 只需认一层结构。
 
-### 3.3 出参 schema 无自动校验 —— 已经撞过一次
+### 3.3 出参 schema 无自动校验 —— 已经撞过一次（**运行期对账已实现，ADR-044**）
 
 **现象**：ADR-041 删掉了 `outschema.go`（宿主从 SDK 类型反射推导出参 schema），
 改为插件自述。代价是**没有东西再保证声明与实现一致**。
@@ -118,6 +118,11 @@ agent 会拿到一个"要自己拼 JSON 字符串"的 CLI，等于把 schema 自
 **修法（最小，纯测试）**：每个插件加一个 golden 样例（能力 + 典型参数 → 期望 result 键集），
 `go test` 断言 **`output_schemas` 的 `properties`/`required` 与真实 result 键集一致**。
 不放宿主、不放运行时——放插件 module 自己的测试里，失败即契约漂移。这条属于门禁，不是架构改动。
+
+**状态（ADR-044，运行期对账已实现）**：宿主在每次成功 `Invoke` 后把真实 `result` 与
+`output_schemas` 比一遍，差异进 `warnings`（`internal/schemacheck`），不改 `exit_code`。
+这解决了「漂移会被看见」，对 7 个需要外部服务的插件是当前唯一可用的覆盖；插件侧 golden 门禁
+仍值得补，但只能覆盖能离线构造结果的驱动（如 SQLite）。
 
 ### 3.4 一次性有界调用 —— 结构性选择，不是缺陷
 
@@ -137,9 +142,9 @@ Kafka 用 `next_offset` 游标模拟续读，PG 用 `--timeout` 硬上限。
 | # | 约束 | 影响 | 何时处理 |
 |---|---|---|---|
 | 1 | 命令树只有一层 namespace（`loom <kind> <cap>`） | 第 6–8 个 kind 后顶层命令变长，`loom --help` 变噪音 | kind 数 > 6 时考虑分组或 `loom list` 索引 |
-| 2 | 审计写分类靠能力名后缀启发式（`.write/.set/.del/...`） | 新能力命名不规范（如 `mq.send`）会漏记 write 审计 | 首次出现命名不一致时改为 manifest 显式声明 `write: true` |
+| 2 | 审计写分类靠能力名后缀启发式（`.write/.set/.del/...`） | ~~新能力命名不规范（如 `mq.send`）会漏记 write 审计~~ | **已解决（ADR-043）**：manifest `write_capabilities` 声明，后缀仅作旧插件回退 |
 | 3 | 每请求一个进程 + 每次 `Connect` 新建连接 | 无连接复用；大结果集靠单次信封；`plugin list` 9 插件要 20s | 不接受（ADR-010 明确代价：崩溃隔离 + 会话无隐藏状态） |
-| 4 | `Params` 是扁平字符串表（ADR-018） | 嵌套结构靠 JSON 字符串，插件自己解 | 与 3.1 同源，改 3.1 时一并评估 |
+| 4 | `Params` 是扁平字符串表（ADR-018） | 嵌套结构靠 JSON 字符串，插件自己解 | **能力入参已解决（ADR-043）**：`array`/`object` 一等入参；instance config 侧仍扁平静态 |
 
 ---
 

@@ -71,6 +71,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 9. `write_capabilities`（ADR-043）：显式列出走写路径的能力（必须是 `capabilities` 的子集）。宿主据此记 `write_invoke`/`write_result` 审计。命名是插件自由，所以**不得**靠能力名后缀猜——`mq.send` 这种命名只有声明才不漏审计。未声明该字段的旧插件才回退后缀启发式（兼容期）。这是审计分类，不是授权层。
 10. `boundaries`（ADR-043）：声明式边界数组，每条 `{ "capability"?: "file.write", "param": "path", "source": "root" }`。`capability` 留空表示该 kind 全部能力；`param` 必须是该能力入参的键名；`source` 目前只支持 `"root"`（取 instance 的 `root`，`Validate` 已把 `config.root` 归一化）。宿主只做**机制**：`pathroot` 归一化 + 越界 `PATH_VIOLATION`(3) + `boundary_deny` 审计，参数名与范围完全归插件——宿主代码里不再出现 `if kind == "file"`。
 11. **`array`/`object` 入参（ADR-043）**：`config_schemas` 里 `{"type":"array","items":{"type":"string|integer|number|boolean"}}` 或 `{"type":"object"}` 会被宿主直接注册成一等 flag（`--k a --k b` 或 `--k '{"…"}'`），元素按 `items.type` 还原、对象由 JSON 解析；类型不符报 `BAD_ARGUMENT`，不静默降级。
+12. **出参对账（ADR-044）**：每次成功调用宿主都会把真实 `result` 与你的 `output_schemas` 比一遍，不一致写进信封 `warnings`（不改 `exit_code`）。所以 `output_schemas` 必须与 `Invoke` 的真实返回键集一致——`warnings` 里出现 `result 出现未声明键 "x"` 就是在提醒你声明漏了。
 
 ## 4. 接口：唯一 `Handler` + 通用 `Invoke`（ADR-041 元驱动）
 

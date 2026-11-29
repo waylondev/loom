@@ -492,6 +492,22 @@ instances:
   - 同一能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(exit 3)，判定来自 manifest 的 `boundaries` 声明，宿主代码里没有 `kind == "file"`。
 
 
+### ADR-044 出参对账：声明与实现的漂移在运行期自己暴露（进 `warnings`，不改 exit code）
+
+- **背景**（docs/10 §3.3）：ADR-041 删掉 `outschema.go` 后，出参契约完全由 manifest 的 `output_schemas` 声明，而真实返回由插件实现决定。声明与实现是**两份事实**，且没有校验——`limit` 死参数就是靠人工比对才发现的。离线也没法为每个驱动造真实后端，所以「每插件 golden 测试」这条路对 7 个需要外部服务的插件不成立。
+- **决策**：新增 `internal/schemacheck`，宿主在**每次成功 `Invoke` 之后**把真实 `result` 与 `output_schemas` 对账，差异追加进信封的 `warnings`：
+  1. schema 声明 `type:object` 而 result 不是对象 → 报；
+  2. `required` 键在 result 里缺失 → 报；
+  3. result 出现 `properties` 未声明的键 → 报（`additionalProperties:true` 除外）；
+  4. 共有键的顶层类型不符 → 报；
+  5. `properties` 为空视为「未声明形状」，跳过 3、4（不虚构约束）。
+  **只进 `warnings`，不改 `exit_code`、不拦截结果**：真实结果才是权威，声明错了要修声明。这是诊断信号，不是门禁。
+- **类型判断用反射**：插件返回值经 gob 解码可能是 `[]string`、`map[string]string` 等 Go 原生类型，类型断言 `.([]any)` 会误报（首版即被真实 `db.query` 的 `columns:[]string` 打出来，已留 `TestCheckGoNativeTypes` 回归）。
+- **否决**：① 对账不一致就失败——把「声明写错」升级成「业务失败」，违反「不替 agent 决策」；② 引入完整 draft-07 校验库——体积与依赖方向都不划算，且它同样要处理 Go 原生类型宽化，属于小缺口而非整套能力；③ 只在 `--debug` 开关下对账——「自动」必须默认生效，开销是 O(键数) 的 map 遍历。
+- **代价**：每次成功调用多解析一次 output schema（微秒级）；`warnings` 可能变长；schema 本身非法时也会报一条诊断（不 panic）。
+- **实测**：`db.query`/`db.schema`（SQLite）→ `warnings:[]`；故意从 `demo` 插件声明里删掉 `tags` 而实现仍返回 → `warnings:["result 出现未声明键 \"tags\""]`，`exit_code` 仍为 0；恢复声明后回到 `[]`。
+- **与 3.3 的关系**：这解决了「漂移会被看见」，但**不替代**插件侧 golden 测试（前者是运行期观察，后者是提交前门禁）。对需要外部服务的插件，运行期对账是目前唯一可用的覆盖。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

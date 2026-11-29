@@ -28,6 +28,7 @@ import (
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/loom-cli/loom/internal/pathroot"
 	"github.com/loom-cli/loom/internal/registry"
+	"github.com/loom-cli/loom/internal/schemacheck"
 	"github.com/spf13/cobra"
 )
 
@@ -419,7 +420,16 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 	}
 
 	write := spec.isWrite()
-	envelope.Emit(s.runInvoke(params, write, capabilityDetail(spec.capability, params)))
+	env := s.runInvoke(params, write, capabilityDetail(spec.capability, params))
+	// 出参对账（docs/10 §3.3）：成功时把真实 result 与 manifest 的 output_schemas
+	// 比一遍。不一致只进 warnings（不改 exit_code、不拦截结果）——真实结果才是权威，
+	// 声明漂移要修声明。这让「声明与实现不一致」在每次真实调用时自己暴露。
+	if env.OK {
+		if ws := schemacheck.Check(spec.output, env.Result); len(ws) > 0 {
+			env.Warnings = append(env.Warnings, ws...)
+		}
+	}
+	envelope.Emit(env)
 	return nil
 }
 
