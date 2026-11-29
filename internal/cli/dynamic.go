@@ -46,10 +46,10 @@ type capabilitySpec struct {
 	write      bool
 	writeKnown bool
 
-	// boundary 是插件声明的声明式边界（ADR-043，可空）。宿主只实现机制
-	// （pathroot 归一化 + 越界判定），边界参数名归插件——宿主不再出现
-	// `if kind == "file"`。
-	boundary *registry.Boundary
+	// boundaries 是插件声明的声明式边界列表（ADR-043，ADR-045 起支持一条能力
+	// 声明多个边界参数）。宿主只实现机制（pathroot 归一化 + 越界判定），边界
+	// 参数名归插件——宿主不再出现 `if kind == "file"`。
+	boundaries []*registry.Boundary
 }
 
 // catalog 是「配置实例 + manifest」扫描出的能力目录。
@@ -127,9 +127,9 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			}
 			for i := range m.Boundaries {
 				b := &m.Boundaries[i]
+				// 一条能力可声明多个边界参数（ADR-045：如 path + target）。
 				if b.Capability == "" || b.Capability == capName {
-					spec.boundary = b
-					break
+					spec.boundaries = append(spec.boundaries, b)
 				}
 			}
 			c.specs[kind][capName] = spec
@@ -169,8 +169,8 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 	"file": {
 		"file.list": {
 			capability: "file.list", name: "list", kind: "file",
-			props:    map[string]any{"path": map[string]any{"type": "string"}},
-			boundary: &registry.Boundary{Param: "path", Source: "root"},
+			props:      map[string]any{"path": map[string]any{"type": "string"}},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
 		},
 		"file.open": {
 			capability: "file.open", name: "open", kind: "file",
@@ -180,7 +180,7 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 				"offset":    map[string]any{"type": "integer"},
 				"max_bytes": map[string]any{"type": "integer"},
 			},
-			boundary: &registry.Boundary{Param: "path", Source: "root"},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
 		},
 		"file.write": {
 			capability: "file.write", name: "write", kind: "file",
@@ -189,16 +189,16 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 				"path": map[string]any{"type": "string"},
 				"data": map[string]any{"type": "string"},
 			},
-			boundary:   &registry.Boundary{Param: "path", Source: "root"},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
 			write:      true,
 			writeKnown: true,
 		},
 		"file.delete": {
 			capability: "file.delete", name: "delete", kind: "file",
-			required: []string{"path"},
-			props:    map[string]any{"path": map[string]any{"type": "string"}},
-			boundary: &registry.Boundary{Param: "path", Source: "root"},
-			write:    true, writeKnown: true,
+			required:   []string{"path"},
+			props:      map[string]any{"path": map[string]any{"type": "string"}},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
+			write:      true, writeKnown: true,
 		},
 	},
 }
@@ -263,9 +263,7 @@ func (spec *capabilitySpec) command() *cobra.Command {
 	sort.Strings(propNames)
 	for _, name := range propNames {
 		prop, _ := spec.props[name].(map[string]any)
-		flagType, _ := prop["type"].(string)
-		desc, _ := prop["description"].(string)
-		addFlag(cmd, flagName(name), flagType, desc)
+		addFlag(cmd, flagName(name), prop)
 	}
 	return cmd
 }
@@ -277,17 +275,25 @@ func flagName(schemaKey string) string {
 	return strings.ReplaceAll(schemaKey, "_", "-")
 }
 
-// addFlag 按 schema 类型注册 flag。
+//	addFlag 按 schema 类型注册 flag。
 //
-// 标量四种（string/integer/number/boolean）之外，array 与 object 也必须是
-// **一等入参类型**——否则结构化协议（S3 metadata、Mongo filter、Kafka headers、
-// 批量 paths）只能靠 agent 自己拼字符串，schema 自省的意义就没了。
+//	标量四种（string/integer/number/boolean）之外，array 与 object 也必须是
+//	**一等入参类型**——否则结构化协议（S3 metadata、Mongo filter、Kafka headers、
+//	批量 paths）只能靠 agent 自己拼字符串，schema 自省的意义就没了。
 //
 //	array  → StringSlice：`--k a --k b`，或 `--k a,b`（与 instance.config 的序列
-//	         约定一致）；元素类型由 items.type 还原（见 arrayValues）。
+//		         约定一致）；元素类型由 items.type 还原（见 arrayValues）。
 //	object → String 承载 JSON 文本，由宿主 json.Unmarshal 还原（不猜、不改写，
-//	         非法 JSON 直接 BAD_ARGUMENT）。
-func addFlag(cmd *cobra.Command, name, flagType, desc string) {
+//		         非法 JSON 直接 BAD_ARGUMENT）。
+//
+// 声明变厚（ADR-045）：`enum` 只影响 help 文本与运行期校验（集合由插件自述，
+// 不是宿主自造的白名单）；`default` 只写进 help，**不注入**——宿主不替调用方
+// 决定参数（§2.1「不静默降级」的另一面：也不静默补值）。
+func addFlag(cmd *cobra.Command, name string, prop map[string]any) {
+	flagType, _ := prop["type"].(string)
+	desc, _ := prop["description"].(string)
+	desc = withHint(desc, enumHint(prop))
+	desc = withHint(desc, defaultHint(prop))
 	switch flagType {
 	case "integer":
 		cmd.Flags().Int64(name, 0, desc)
@@ -301,6 +307,99 @@ func addFlag(cmd *cobra.Command, name, flagType, desc string) {
 		cmd.Flags().String(name, "", desc)
 	default: // string / 未声明类型 → 字符串透传
 		cmd.Flags().String(name, "", desc)
+	}
+}
+
+// enumValues 读 prop 的 enum 声明（[]any 或 []string），非字符串项忽略。
+func enumValues(prop map[string]any) []string {
+	list, ok := prop["enum"].([]any)
+	if !ok {
+		if ss, ok := prop["enum"].([]string); ok {
+			return ss
+		}
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func enumHint(prop map[string]any) string {
+	vals := enumValues(prop)
+	if len(vals) == 0 {
+		return ""
+	}
+	return "可选: " + strings.Join(vals, "|")
+}
+
+func defaultHint(prop map[string]any) string {
+	d, ok := prop["default"]
+	if !ok || d == nil {
+		return ""
+	}
+	return "default: " + fmt.Sprint(d)
+}
+
+// withHint 把提示拼进 help 描述（描述为空时不留前导空格）。
+func withHint(desc, hint string) string {
+	if hint == "" {
+		return desc
+	}
+	if desc == "" {
+		return hint
+	}
+	return desc + " (" + hint + ")"
+}
+
+// enumViolation 校验入参是否落在插件声明的 enum 集合内（ADR-045）。
+//
+// 空 enum（未声明）不动——未声明即无约束，宿主不虚构可选值。数组入参逐元素
+// 校验。返回第一条违规描述（空表示通过）。
+func enumViolation(props, params map[string]any) string {
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		vals := enumValues(prop)
+		if len(vals) == 0 {
+			continue
+		}
+		v, present := params[name]
+		if !present {
+			continue
+		}
+		for _, s := range stringsOf(v) {
+			if !hasCapStr(vals, s) {
+				return fmt.Sprintf("--%s 取值 %q 不在声明的 enum 集合 [%s]",
+					flagName(name), s, strings.Join(vals, " "))
+			}
+		}
+	}
+	return ""
+}
+
+// stringsOf 把入参标量/数组统一成字符串切片（元素级比较用）。
+func stringsOf(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			out = append(out, fmt.Sprint(e))
+		}
+		return out
+	case []string:
+		return x
+	default:
+		return []string{fmt.Sprint(v)}
 	}
 }
 
@@ -404,11 +503,18 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		}
 	}
 
-	// 声明式边界（ADR-043）：插件在 manifest.boundaries 声明"哪个能力、哪个参数、
+	// 入参枚举校验（ADR-045）：集合由插件在 config_schemas 里自述，宿主只做
+	// 成员判断（不解释语义、不设默认值）。违规即调用方契约错误，fail-closed。
+	if msg := enumViolation(spec.props, params); msg != "" {
+		envelope.Emit(s.fail("BAD_ARGUMENT", msg))
+		return nil
+	}
+
+	// 声明式边界（ADR-043/045）：插件在 manifest.boundaries 声明"哪个能力、哪个参数、
 	// 来源哪个 root"。宿主只做机制——pathroot 归一化 + 越界判定，不再有
 	// `if spec.kind == "file"`。file 只是当前唯一这么声明的插件。
-	if spec.boundary != nil {
-		if fail := spec.enforceBoundary(s, params); fail != nil {
+	for _, b := range spec.boundaries {
+		if fail := spec.enforceBoundary(s, b, params); fail != nil {
 			envelope.Emit(fail)
 			return nil
 		}
@@ -436,23 +542,75 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 // enforceBoundary 按插件声明的边界参数做 root 归一化（越界 → PATH_VIOLATION）。
 //
 // 参数缺失即不判定（该次调用没触碰路径，例如 file.list 的 path 可空）。
-func (spec *capabilitySpec) enforceBoundary(s *session, params map[string]any) *envelope.Envelope {
-	p, _ := params[spec.boundary.Param].(string)
-	if p == "" {
+//
+// 边界参数可以是**数组**（ADR-045）：批量路径（S3 多 key、批量上传/删除）逐元素
+// 归一化，任一越界即拒绝整次调用——边界语义是"整批都必须在 root 内"，不做部分放行。
+func (spec *capabilitySpec) enforceBoundary(s *session, b *registry.Boundary, params map[string]any) *envelope.Envelope {
+	v, present := params[b.Param]
+	if !present || v == nil {
 		// 边界参数是该能力的**必填入参**却缺失 → 调用方契约错误，fail-closed。
 		// 非必填（如 file.list 的 path 可空）才允许跳过判定。
-		if hasCapStr(spec.required, spec.boundary.Param) {
-			return s.fail("BAD_ARGUMENT", spec.boundary.Param+" 不能为空")
+		if hasCapStr(spec.required, b.Param) {
+			return s.fail("BAD_ARGUMENT", b.Param+" 不能为空")
 		}
 		return nil
 	}
-	norm, err := pathroot.Within(s.inst.Root, p)
-	if err != nil {
-		s.auditLog(audit.EventBoundaryDeny, spec.boundary.Param+"="+p+" "+typesMsg(err))
-		return s.fail(typesCode(err), typesMsg(err))
+	if p, isStr := v.(string); isStr && p == "" {
+		if hasCapStr(spec.required, b.Param) {
+			return s.fail("BAD_ARGUMENT", b.Param+" 不能为空")
+		}
+		return nil
 	}
-	params[spec.boundary.Param] = norm
+
+	normed, code, msg := normalizeBoundary(s.inst.Root, v)
+	if code != "" {
+		s.auditLog(audit.EventBoundaryDeny, b.Param+"="+fmt.Sprint(v)+" "+msg)
+		return s.fail(code, msg)
+	}
+	params[b.Param] = normed
 	return nil
+}
+
+// normalizeBoundary 归一化边界参数值并判定越界（ADR-043/045）。
+//
+// 字符串 → 归一化后的字符串；数组 → 逐元素归一化后的数组。code 为空表示通过。
+func normalizeBoundary(root string, v any) (norm any, code, msg string) {
+	one := func(s string) (string, error) { return pathroot.Within(root, s) }
+
+	switch x := v.(type) {
+	case string:
+		p, err := one(x)
+		if err != nil {
+			return nil, typesCode(err), typesMsg(err)
+		}
+		return p, "", ""
+	case []string:
+		out := make([]any, 0, len(x))
+		for _, e := range x {
+			p, err := one(e)
+			if err != nil {
+				return nil, typesCode(err), typesMsg(err)
+			}
+			out = append(out, p)
+		}
+		return out, "", ""
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, e := range x {
+			s, ok := e.(string)
+			if !ok {
+				return nil, "BAD_ARGUMENT", "数组元素必须是路径字符串，收到 " + fmt.Sprint(e)
+			}
+			p, err := one(s)
+			if err != nil {
+				return nil, typesCode(err), typesMsg(err)
+			}
+			out = append(out, p)
+		}
+		return out, "", ""
+	default:
+		return nil, "BAD_ARGUMENT", "必须是路径字符串或路径数组"
+	}
 }
 
 // isWrite 判定该能力是否记写审计（ADR-043）。

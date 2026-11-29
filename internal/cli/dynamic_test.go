@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/loom-cli/loom/internal/registry"
@@ -84,8 +85,8 @@ func TestBuiltinFallbacksAreData(t *testing.T) {
 		}
 	}
 	// 路径边界由数据声明，不是代码里的 kind 分支。
-	if b := fileSpecs["file.open"].boundary; b == nil || b.Param != "path" || b.Source != "root" {
-		t.Fatalf("file.open 的边界声明错: %#v", b)
+	if bs := fileSpecs["file.open"].boundaries; len(bs) != 1 || bs[0].Param != "path" || bs[0].Source != "root" {
+		t.Fatalf("file.open 的边界声明错: %#v", bs)
 	}
 	if !fileSpecs["file.write"].write || !fileSpecs["file.write"].writeKnown {
 		t.Fatal("file.write 应声明为写路径")
@@ -101,6 +102,91 @@ func TestBuiltinFallbacksAreData(t *testing.T) {
 		t.Fatal("builtinFallbacks 应允许任意 kind 追加")
 	}
 	delete(builtinFallbacks, "demo")
+}
+
+// TestEnumViolation 断言 enum 是插件自述的取值集合（ADR-045）：声明了才校验，
+// 未声明不虚构约束；数组逐元素校验；违规信息带上声明的集合本身。
+func TestEnumViolation(t *testing.T) {
+	props := map[string]any{
+		"mode": map[string]any{
+			"type": "string", "enum": []any{"fast", "safe"},
+		},
+		"tags": map[string]any{
+			"type": "array", "items": map[string]any{"type": "string"},
+			"enum": []any{"alpha", "beta"},
+		},
+		"note": map[string]any{"type": "string"}, // 无 enum → 无约束
+	}
+
+	if msg := enumViolation(props, map[string]any{"mode": "fast", "tags": []any{"alpha"}}); msg != "" {
+		t.Fatalf("合法取值不应报: %s", msg)
+	}
+	if msg := enumViolation(props, map[string]any{"mode": "turbo"}); msg == "" {
+		t.Fatal("非法取值必须报 BAD_ARGUMENT 依据")
+	} else if !strings.Contains(msg, "--mode") || !strings.Contains(msg, "fast safe") {
+		t.Fatalf("违规信息应含 flag 名与声明的集合: %s", msg)
+	}
+	if msg := enumViolation(props, map[string]any{"tags": []any{"alpha", "gamma"}}); msg == "" {
+		t.Fatal("数组元素违规必须报")
+	}
+	if msg := enumViolation(props, map[string]any{"note": "anything"}); msg != "" {
+		t.Fatal("未声明 enum 不得虚构约束")
+	}
+	// 未传该参数不校验（交 required 管）。
+	if msg := enumViolation(props, map[string]any{}); msg != "" {
+		t.Fatalf("未传参数不该报 enum 违规: %s", msg)
+	}
+}
+
+// TestEnumHints 断言 enum/default 只进 help 文本，不改变 flag 注册类型（ADR-045）。
+func TestEnumHints(t *testing.T) {
+	prop := map[string]any{
+		"type": "string", "description": "写入模式",
+		"enum":    []any{"fast", "safe"},
+		"default": "safe",
+	}
+	if h := withHint(withHint("写入模式", enumHint(prop)), defaultHint(prop)); h != "写入模式 (可选: fast|safe) (default: safe)" {
+		t.Fatalf("help 提示拼接错: %q", h)
+	}
+	// 描述为空时不留前导空格。
+	if h := withHint("", enumHint(prop)); h != "可选: fast|safe" {
+		t.Fatalf("空描述拼接错: %q", h)
+	}
+	// 无 enum/default → 不加噪音。
+	if h := withHint("x", enumHint(map[string]any{"type": "string"})); h != "x" {
+		t.Fatalf("未声明时不该加提示: %q", h)
+	}
+}
+
+// TestNormalizeBoundaryArray 断言边界参数可以是数组（ADR-045）：逐元素归一化，
+// 任一越界即整批拒绝；非字符串元素是调用方契约错误。
+func TestNormalizeBoundaryArray(t *testing.T) {
+	root := t.TempDir()
+
+	got, code, msg := normalizeBoundary(root, []any{"a.txt", "b.txt"})
+	if code != "" {
+		t.Fatalf("合法数组不该失败: %s %s", code, msg)
+	}
+	arr, ok := got.([]any)
+	if !ok || len(arr) != 2 {
+		t.Fatalf("应返回归一化数组: %#v", got)
+	}
+
+	// 一个越界 → 整批拒绝。
+	if _, code, _ = normalizeBoundary(root, []any{"ok.txt", "../../etc/passwd"}); code != "PATH_VIOLATION" {
+		t.Fatalf("任一元素越界应为 PATH_VIOLATION，得到 %q", code)
+	}
+	// 非字符串元素 → BAD_ARGUMENT。
+	if _, code, _ = normalizeBoundary(root, []any{"ok.txt", 42}); code != "BAD_ARGUMENT" {
+		t.Fatalf("非字符串元素应为 BAD_ARGUMENT，得到 %q", code)
+	}
+	// 标量维持 ADR-043 行为。
+	if _, code, _ = normalizeBoundary(root, "ok.txt"); code != "" {
+		t.Fatalf("标量合法路径不该失败: %s", code)
+	}
+	if _, code, _ = normalizeBoundary(root, 42); code != "BAD_ARGUMENT" {
+		t.Fatalf("标量非字符串应为 BAD_ARGUMENT，得到 %q", code)
+	}
 }
 
 // TestBoundaryDeclarationShape 断言 Boundary 的声明形状与 registry 校验同源（ADR-043）。

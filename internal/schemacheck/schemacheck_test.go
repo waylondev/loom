@@ -98,6 +98,35 @@ func TestCheckGoNativeTypes(t *testing.T) {
 	}
 }
 
+// TestCheckNullIsOmitted 断言 null 视为「可选字段未提供」，不算形状漂移。
+// 否则每个可选参数都会在每次调用里制造噪音（ADR-045 真机发现的）。
+func TestCheckNullIsOmitted(t *testing.T) {
+	sch := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"mode":  {"type": "string"},
+			"tags":  {"type": "array"},
+			"meta":  {"type": "object"},
+			"nul":   {"type": "null"}
+		}
+	}`)
+	if ws := Check(sch, map[string]any{"mode": nil, "tags": nil, "meta": nil, "nul": nil}); len(ws) != 0 {
+		t.Fatalf("null 不该报: %v", ws)
+	}
+	// 非 null 的错类型仍要报（不能因为放宽 null 而漏判）。
+	if ws := Check(sch, map[string]any{"mode": 1}); len(ws) != 1 {
+		t.Fatalf("integer 冒充 string 应报一条: %v", ws)
+	}
+	// required 的键给了 null：存在性满足，不算缺失（null ≠ 缺失的判定交插件语义）。
+	sch2 := json.RawMessage(`{"type":"object","required":["k"],"properties":{"k":{"type":"string"}}}`)
+	if ws := Check(sch2, map[string]any{"k": nil}); len(ws) != 0 {
+		t.Fatalf("required 键为 null 不该报缺失: %v", ws)
+	}
+	if ws := Check(sch2, map[string]any{}); len(ws) != 1 {
+		t.Fatalf("required 键缺失必须报一条: %v", ws)
+	}
+}
+
 // TestCheckNoSchemaOrNoProps 断言未声明不动约束（不虚构）。
 func TestCheckNoSchemaOrNoProps(t *testing.T) {
 	if ws := Check(nil, map[string]any{"anything": 1}); len(ws) != 0 {

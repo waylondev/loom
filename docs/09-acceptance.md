@@ -215,7 +215,7 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,485,528 B = 6.19 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,507,520 B = 6.21 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
 
 ### 8.7 出参对账（ADR-044，已实现）
 
@@ -232,3 +232,19 @@
 - `loom db schema --instance local` → `warnings:[]`
 - **故意制造漂移**（从 `demo` 插件声明里删掉 `tags`，实现仍返回）→
   `warnings:["result 出现未声明键 \"tags\""]`，`exit_code` 仍为 0；恢复声明后回到 `[]`
+
+### 8.8 声明变厚：enum / default / 多边界 / 数组边界（ADR-045）
+
+| 项 | 内容 |
+|---|---|
+| `enum` | `config_schemas` 声明取值集合（非空字符串数组，只挂 `string` / `array<string>`）；宿主做成员判断，违规 `BAD_ARGUMENT`，message 带集合 |
+| `default` | 只进 help 文本，**不注入参数**——宿主不替调用方补值 |
+| 多边界 | 一条能力可声明多条 `boundaries`；同一 `(capability, param)` 重复、或全 kind 与具体能力同参数 → manifest 校验失败 |
+| 数组边界 | 边界参数为数组时逐元素归一化，**任一越界整批拒绝** |
+
+实测（`demo:mem` 自定义 kind 插件）：
+
+- help：`--mode string  写入模式 (可选: fast|safe) (default: safe)`
+- `--mode turbo` → `{"ok":false,"error":{"code":"BAD_ARGUMENT","message":"--mode 取值 \"turbo\" 不在声明的 enum 集合 [fast safe]"},"exit_code":2}`
+- `--paths a.txt --paths sub/b.txt --path ok.txt` → 两项归一化为 root 内绝对路径，`warnings:[]`，`exit_code:0`
+- `--paths a.txt --paths ../../etc/passwd` → `PATH_VIOLATION`（整批拒绝），`exit_code:3`

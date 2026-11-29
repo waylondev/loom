@@ -508,6 +508,30 @@ instances:
 - **实测**：`db.query`/`db.schema`（SQLite）→ `warnings:[]`；故意从 `demo` 插件声明里删掉 `tags` 而实现仍返回 → `warnings:["result 出现未声明键 \"tags\""]`，`exit_code` 仍为 0；恢复声明后回到 `[]`。
 - **与 3.3 的关系**：这解决了「漂移会被看见」，但**不替代**插件侧 golden 测试（前者是运行期观察，后者是提交前门禁）。对需要外部服务的插件，运行期对账是目前唯一可用的覆盖。
 
+### ADR-045 声明变厚：`enum`/`default` 入参元数据 + 多边界参数 + 数组边界
+
+- **背景**：ADR-043 把写路径、边界、kind 全部退化为声明后，`config_schemas` 仍只能表达"类型 + required"。三处表达不了：
+  1. **取值集合**——`db.query` 的输出格式、MQ 的确认模式、S3 的 ACL，驱动本身只接受有限几值，声明里写不出来，agent 只能靠试错；
+  2. **一条能力只有一条边界参数**——批量能力（`file.copy` 的 source+target、S3 的 src/dst bucket path）需要两条；
+  3. **边界参数只能是标量**——批量路径（多 key 批量删除/上传）无法逐元素判定。
+- **决策**：
+  1. `config_schemas[k]` 支持 `enum`（非空字符串数组）与 `default`（标量）。`enum` 由宿主在 `run` 里做**成员判断**，违规 → `BAD_ARGUMENT`，message 带上声明的集合本身；`default` **只写进 help，不注入参数**——`default` 是文档，不是行为，宿主不替调用方补值（§2.1）。
+  2. `registry.Boundary` 从单条变列表：`capabilitySpec.boundaries`，宿主逐条 `enforceBoundary`。同一 `(capability, param)` 重复、或"全 kind + 具体能力同参数"→ manifest 校验失败（生效顺序不得由声明顺序决定）。
+  3. 边界参数可以是数组：`[]string`/`[]any` 逐元素 `pathroot.Within`，**任一越界即整批拒绝**（边界语义是"整批都在 root 内"，不做部分放行）；非字符串元素 → `BAD_ARGUMENT`。
+  4. manifest 自洽校验（`registry.Validate`）：`enum` 非空、元素为字符串、只挂 `type:string` 或 `array<string>`；`default` 必须是标量，且声明 enum 时必须是字符串（会参与集合校验）。
+- **为什么 enum 不算"替用户把关"（§1.1）**：集合是**插件自述的目标系统约束**，不是宿主发明的白名单。宿主只做成员比较，与"驱动支持什么就支持什么"同一条逻辑——声明里没写 enum 的能力，宿主一个判断都不加。
+- **否决**：
+  - ① 完整 draft-07 校验器——体积与依赖方向不划算，且对 `enum` 之外的约束（`pattern`/`minLength`）目前没有真实驱动在要求；
+  - ② `default` 自动注入——等于宿主替调用方决定参数，与"不静默补值"冲突，而且会让"传没传"变得不可观测；
+  - ③ 边界数组"部分放行"（合法元素照做、越界元素跳过）——那会把声明式边界变成过滤器，越界不再是错误。
+- **顺带修的真实噪音**（ADR-044 的补充规则）：ADR-044 对账把 `null` 当类型不符，导致每个未提供的可选参数在每次调用里都产生一条 warning。现改为：`null` 视为「未提供」（schema 显式 `type:null` 时除外），`required` 键给 `null` 仍算存在。
+- **代价**：`enum` 校验多一次 map 遍历（微秒级）；边界由 1 条变 n 条，审计 `boundary_deny` 事件可能多条（每条都是真实拒绝理由）；`null` 放宽意味着"插件真的返回 null 冒充 array"不会被抓到——这属于插件语义错误，归插件测试，不归对账。
+- **实测**（`demo:mem` 插件，自定义 kind）：
+  - `--help` → `--mode string  写入模式 (可选: fast|safe) (default: safe)`
+  - `--mode turbo` → `{"ok":false,"error":{"code":"BAD_ARGUMENT","message":"--mode 取值 \"turbo\" 不在声明的 enum 集合 [fast safe]"},"exit_code":2}`
+  - `--paths a.txt --paths sub/b.txt --path ok.txt` → `paths` 两项都归一化为 root 内绝对路径，`warnings:[]`
+  - `--paths ../../etc/passwd` → `PATH_VIOLATION`，整批拒绝，`exit_code:3`
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

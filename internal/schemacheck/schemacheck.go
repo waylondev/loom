@@ -25,7 +25,7 @@ import (
 //  1. schema 声明 `type:object` 而 result 不是对象 → 报。
 //  2. `required` 中的键在 result 里缺失 → 报。
 //  3. result 出现 `properties` 未声明的键 → 报（除非 schema 显式 `additionalProperties:true`）。
-//  4. 两边都声明了的键，顶层类型不符 → 报。
+//  4. 两边都声明了的键，顶层类型不符 → 报（`null` 视为未提供，不算不符）。
 //
 // 声明里 `properties` 为空视为「未声明形状」，跳过 3、4（不虚构约束）。
 func Check(schema json.RawMessage, result any) []string {
@@ -101,6 +101,12 @@ func checkObject(sch, obj map[string]any) []string {
 		v, has := obj[k]
 		if !has {
 			continue // 缺键由 required 负责报，非 required 的缺键是合法省略
+		}
+		// null 视为「该可选字段未提供」（JSON 里缺值与 null 常等价），不算形状漂移——
+		// 否则每个可选参数都会在每次调用里制造一条噪音 warning。schema 显式声明
+		// type:null 时才把 null 当值比对。
+		if v == nil && want != "null" {
+			continue
 		}
 		if !typeMatches(want, v) {
 			out = append(out, fmt.Sprintf("result.%s 类型是 %s，output_schemas 声明为 %s", k, jsonTypeOf(v), want))
