@@ -24,7 +24,7 @@
 | **SOLID** | 接口只出现在**边界**上（请求/结果类型 + 能力名）。实现可整块替换；宿主面向"能力名 + manifest"，永不面向具体插件类型。 | 万能 `Result` 长出插件专属字段；宿主 import 插件包；为单个插件加特例分支 |
 | **高内聚** | 一个包名能用一句话说清职责，且不含第二个职责。 | `util` / `common` / `helper` / `base` 包；config 包里出现网络代码；一个文件里两种无关职责 |
 | **低耦合** | 依赖单向且窄：宿主 → SDK；插件 → SDK。宿主不认识任何具体插件，插件之间互不认识。 | 宿主 import `plugins/*`；插件 import 另一个插件；共享可变全局状态 |
-| **高扩展** | 新增**驱动**（同 kind 换个引擎）= 新增独立 module + 一份 manifest，**宿主与 SDK 零改动**；新增 **kind**（宿主还不认识的协议族）= 加一组 SDK 接口 + RPC 方法 + 命令面 + 出参类型，走 ADR。 | 新增驱动要去改宿主 switch / 映射表 / SDK 类型；为单个插件加特例分支 |
+| **高扩展** | 能力是**数据不是代码**（ADR-041 元驱动）：新增**驱动**（同 kind 换个引擎）= 新增独立 module + 一份 manifest，宿主与 SDK 零改动；新增 **能力** = 插件在 manifest `capabilities` 声明 + `config_schemas`/`output_schemas` 自述 + `types.Handler.Invoke` 里加一个 case，宿主与 SDK 零改动；新增 **kind**（宿主还不认识的协议族）= 新增独立 plugin module + manifest，宿主仍零改动。宿主面向「能力名 + manifest」，命令树与出参 schema 全部由 manifest 动态生成，永不面向具体插件类型。 | 新增能力/驱动要去改宿主 switch / 映射表 / SDK 类型 / RPC 方法 / 命令面 / 出参类型；为单个插件加特例分支 |
 | **组合优于自研** | 先用成熟库；库确实不满足硬约束时，才用**最小代码组合**出缺口，并写明退出条件。 | 手写 RESP / 数据库握手 / YAML 解析 / 重试池 / 连接池 |
 
 **冲突裁决顺序：正确 > 简单 > 一致 > 完备。**
@@ -115,7 +115,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | 宿主 `cmd/loom` + `internal/*` | 编排、转发、凭据、信封、配置、路径边界 | 认识具体协议方言；import 插件；import 协议库（go-plugin / gRPC / protobuf）；判断某类语句该不该执行 |
 | `sdk/client` | 宿主侧的调用面 | 任何业务语义、任何方言知识 |
 | `sdk/plugin` | 插件侧服务端，**唯一**链接 go-plugin 的地方 | 被宿主 import |
-| `sdk/types` | 纯类型、错误码、常量 | 任何 I/O、任何第三方依赖 |
+| `sdk/types` | 纯类型、错误码、常量。唯一能力接口是 `Handler`（`Connect` / `Invoke(ctx, instanceID, capability, params)` / `Close`），能力以 `capability` 字符串 + `params map[string]any` 运行时承载 | 任何 I/O、任何第三方依赖 |
 | `plugins/*` | 独立 module，只依赖 SDK + 成熟驱动库 | 互相依赖；依赖宿主 `internal/*` |
 
 依赖方向只有两条：**宿主 → SDK**，**插件 → SDK**。出现第三条就是设计事故。
@@ -190,7 +190,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | **I7** | 插件不继承宿主环境：只给白名单 + 握手 cookie。解析后的凭据值**绝不出现在插件 env**。 | 插件侧 dump env 断言 |
 | **I8** | 凭据 fail-closed：取不到就报错，**绝不**静默降级到空值或明文。 | 缺失/坏权限/后端不可用三组反例 |
 | **I9** | 每 instance 独立进程；请求携带实例标识与截止时间，SDK 重建可取消上下文。空载宿主二进制 **< 10MB**。 | 崩溃隔离 + 超时用例 + CI 体积断言 |
-| **I10** | 边界是**声明式**的：instance 的 root/DSN 决定可达范围；manifest 自述能力与入参 schema。缺声明 → fail-closed。 | 越界路径 → `PATH_VIOLATION`；缺 manifest 字段 → 加载失败 |
+| **I10** | 边界是**声明式**的：instance 的 root/DSN 决定可达范围；manifest 自述能力、入参 schema（`config_schemas`）与出参 schema（`output_schemas`）。缺声明 → fail-closed。 | 越界路径 → `PATH_VIOLATION`；缺 manifest 字段 → 加载失败 |
 
 ---
 
@@ -266,7 +266,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | 体积 | `CGO_ENABLED=0 go build -ldflags="-s -w"` 后 < 10MB，并记录实测值 |
 | 依赖审查 | 宿主 `go.mod` 出现 go-plugin / gRPC / protobuf 即失败；插件出现自研协议痕迹需人工复核 |
 | 端到端 | `bash scripts/acceptance-db.sh sqlite` 全通过（建连 / DDL / DML / 查询 / 多语句 / 复合语句 / 错误保真 / 协议） |
-| 出参契约 | `loom schema <cap>` 的 `output` 与真实 `result` 逐键一致（`go test ./internal/cli -run OutputSchema\|SchemaDeclared`） |
+| 出参契约 | `loom schema <cap>` 的 `output`（来自插件 manifest `output_schemas`）与真实 `result` 逐键一致（`go test ./internal/cli -run Schema`） |
 
 提交纪律：文档与代码一起攒在工作区，**门禁全绿后一次性提交**；不提交"半绿"状态。
 

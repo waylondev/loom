@@ -47,7 +47,7 @@
 
 | 关注点 | 归谁 | 当前落点 |
 |---|---|---|
-| SQL / 命令文本的解析、切分、改写 | **目标系统**（宿主禁解析，插件禁切分） | 请求只有 `SQL string`；`db query/write` 原样下发 |
+| SQL / 命令文本的解析、切分、改写 | **目标系统**（宿主禁解析，插件禁切分） | 请求只有 `sql` 入参；`db query/write` 原样下发 |
 | 多语句 `affected` 的真实值 | **目标系统**定语义 → **三方库**暴露 API → **插件**取数 | `total_changes()` 差值 / `CommandTag` 累加 |
 | 谁能读写、能跑哪些语句 | **目标系统**（DB 账号 / Redis ACL / Kafka ACL / SFTP jail） | 宿主与插件零判定（ADR-027） |
 | 连接建立、TLS、SASL 机制 | **三方库**提供 → **插件**按 config 构造 | `kafka.Dialer{SASLMechanism, TLS}` 等 |
@@ -56,7 +56,7 @@
 | 分块续读的 offset 语义 | **宿主**定义 flag 与语义 → **插件**调库 `Seek` | `--offset` → `sftp.File.Seek` |
 | instance root 内的路径判定 | **宿主**声明式判定 → **插件**二次 `rel` 校验 | `internal/pathroot` + 插件 `rel()` |
 | 信封字段、`exit_code`、数组归一 | **宿主**唯一写出点 | `internal/envelope.Write()` |
-| 出参 schema | **宿主**从 SDK 结果类型反射 | `internal/cli/outschema.go` |
+| 出参 schema | **插件**自述（manifest `output_schemas`，ADR-041） | `internal/cli/schema.go` 直接取插件自述 |
 | 重试 / 重连 / 池化 | **三方库**（驱动自带） | loom 只管命令级 deadline |
 | 超时与取消 | **宿主**（ctx + `Plugin.Cancel` 软取消）→ **插件**重建 ctx | `DeadlineUnixNano` |
 
@@ -124,8 +124,7 @@ instances:
 
 - **决策**：插件基座用 hashicorp/go-plugin；传输层用其**默认 net/rpc 模式**（非 gRPC）。
 - **理由**：net/rpc 模式不引入 `google.golang.org/grpc` + protobuf 依赖树——该依赖树会把空载二进制推到 12–16MB，破坏 N3。go-plugin 子进程 RPC 在 Linux/macOS/Windows 行为一致（localhost TCP，非 Unix socket 专属）。
-- **代价**：net/rpc 序列化为 gob，跨语言互操作受限——插件必须是 Go。
-- **未来**：若需非 Go 插件，以 feature-flag 引入 `GRPCPlugin`，默认不变。
+- **前提**：插件语言锁定 Go（ADR-038）。gob 序列化因此不是「跨语言受限」而是**特性**——它让请求/响应类型由编译器保证、参数形状不会在运行时漂（ADR-031 的类型安全根基）。跨语言互操作不是目标，不存在「非 Go 插件」这条演进线。
 
 ### ADR-003 凭据引用：env / file / keyring，fail-closed
 
@@ -168,7 +167,7 @@ instances:
 
 - **问题**：一个插件进程可服务多个 instance（04 §1），但 net/rpc 传输无 context；stdlib `rpc.Client.Call` 无 ctx 参数，连接无法跨界携带 Go context。
 - **决策**：
-  1. **每 instance 一个独立 go-plugin 服务对象**：SDK 的 `Serve(meta, impls map[string]any)` 按 instance 名挂载各自 `DBQuery`/`MQConsume`/`FileRead` 实现，RPC 方法第一个参数携带 instance 路由键（请求结构含 `InstanceID`）。每一 instance 持有独立连接与独立 `ConnConfig`。
+  1. **每 instance 一个独立 Handler 实现**：SDK 的 `Serve(meta, impls map[string]types.Handler)` 按 instance 名挂载各自 `types.Handler` 实现，通用 `Invoke` 请求携带 instance 路由键（请求结构含 `InstanceID`）。每一 instance 持有独立连接与独立 `ConnConfig`。
   2. **请求内携带宿主 deadline**：报文含 `DeadlineUnixNano int64`；SDK 服务端用 `context.WithDeadline` 重建 ctx 传入插件方法——取消是**软取消**（SDK 端 ctx 取消，宿主不杀进程）。
   3. **宿主侧强取消 = 进程粒度**：命令超时后宿主先发 `Cancel{InstanceID}`，若插件未在宽限期（默认 2s）内返回则关闭该插件进程连接——同进程其他 instance 的在途调用会一并中断（影响面有界于该进程；插件可自行决定每 instance 独立进程）。
 - **理由**：stdlib net/rpc 无 ctx 透传，"请求带 deadline + 进程粒度强杀"是物理可行路径；每 instance 独立服务对象使连接归属明确。
@@ -190,7 +189,7 @@ instances:
 
 - **决策**：用 `modernc.org/sqlite`（**纯 Go、CGO_ENABLED=0**）实现文件型 SQL 插件，单文件持久化、嵌入式、进程内。能力声明 `db.query` / `db.write` / `db.schema`；提供 `initdb` 子命令建库。
 - **引擎是插件内部细节**：SQLite 是纯 Go 生态最成熟的嵌入式单文件 SQL 引擎；宿主对它零感知——任意 db 驱动（PG / MySQL / Oracle / OceanBase…）按同一 manifest 流程扩展，宿主零改动。这是"一切皆插件、宿主零驱动"的实证，也让全链路可在**无外部服务**的机器上验证。
-- **通配实例注册**（ADR-010 细化）：`Serve(meta, impls)` 支持注册键 `"*"`——查表先精确匹配，未命中回退通配；插件内部按 `instanceID` 自管连接表。echo 等固定实例插件不受影响。
+- **通配实例注册**（ADR-010 细化）：`Serve(meta, impls map[string]types.Handler)` 支持注册键 `"*"`——查表先精确匹配，未命中回退通配；插件内部按 `instanceID` 自管连接表。echo 等固定实例插件不受影响。
 - **代价**：SQLite 方言与 PG/MySQL 有差异，测试用例避免方言专属语法。
 
 ### ADR-013 能力名机制化校验（而非枚举白名单）
@@ -323,6 +322,8 @@ instances:
 
 ### ADR-031 出参 schema 由 SDK 结果类型反射推导（一份事实）
 
+> ⚠️ **出参推导部分已被 ADR-041 取代**。本 ADR 的「能力 → 结果类型反射推导出参 schema」（`internal/cli/outschema.go`）在元驱动改造中被删除——出参现在由插件 manifest `output_schemas` 自述，与入参 `config_schemas` 成对。保留本 ADR 记录的是「契约三合一、类型是唯一事实源」的历史动机，以及 base64 二进制编码这一**仍然成立**的结论（ADR-041 下二进制字段仍按 base64 编码，见 04 §4.2）。
+
 - **问题**：`result` 的形状曾经有**三份**事实来源——SDK 结果类型、命令面手写 `map[string]any`、`loom schema` 手写 `outputSchema` switch。三份已经漂了：schema 对 agent 声明 `file.write → {ok:boolean}`、`file.delete → {ok:boolean}`，实际返回 `{affected}` / `{deleted}`；`file.open` 把 `[]byte` 转成 `string`，二进制文件被静默替换为 U+FFFD。手写映射同时还在**丢字段**（`db.schema` 丢 `schema`/`kind`/`extra`，`file.list` 丢 `mod_time`）。
 - **决策**：
   1. 能力 → 结果类型的映射**只留一张表**（`internal/cli/outschema.go` 的 `capabilityResultType`）；
@@ -333,7 +334,7 @@ instances:
 - **否决**：① 只修那三处手写 map——下一个能力照样漂；② 让插件自述出参 schema——与 ADR-016「入参自述、出参由 SDK 类型推导」重复，且无法强制校验；③ 在宿主截断/裁剪结果去迁就 schema——那是替用户改数据。
 - **守护**：`TestSchemaDeclaredResultMatchesEnvelope`（真实 sqlite 跑 `db.*`，比对信封 `result` 的实际键集与 `loom schema` 声明的 `properties`/`required`）+ `TestOutputSchemaContract`（字段集与二进制编码的契约断言）。
 
-### ADR-032 删除 `QueryRequest.Limit`：上限属于语句，不属于宿主
+### ADR-032 删除 `db.query` 的 `limit` 入参：上限属于语句，不属于宿主
 
 - **问题**：SDK 曾有 `QueryRequest.Limit`，但既没有 CLI flag，也没有任何插件读取——是纯预留字段。
 - **决策**：删除该字段。要限制行数，在 SQL 里写 `LIMIT`。
@@ -341,9 +342,9 @@ instances:
 
 ### ADR-033 `file.open` 支持 offset 续读：单块上限 ≠ 能力天花板
 
-- **问题**：`OpenRequest` 只有 `path`/`max_bytes`，没有 `offset`；`ReadResult.Offset` 字段存在但恒为 `0`（死字段）；`--max-bytes` 上界 16 MiB 且超限直接 `BAD_ARGUMENT`。三者叠加的后果是**大于 16 MiB 的文件永远读不完**——`sftp get` 能拿任意大小文件，loom 拿不了。这是能力天花板，不是参数收紧。
-- **决策**：`OpenRequest` 增 `Offset int64`；`ReadResult.Offset` 定为**本次读取的起始偏移**（回显，供调用方对账）；CLI 增 `--offset`。插件用三方库的 `Seek` 定位后按 `max_bytes` 读一块。单块上限保留（16 MiB）。
-- **理由**：按 §2.2，`offset` 语义属宿主（agent 契约：一次信封装多少），`Seek` 属插件（语义翻译），`sftp.File.Seek` 属三方库。有了续读，单块上限就降级为**吞吐参数**而非能力上界——判断标准是「任意大小的文件能否被读完」，答案变为能。`ReadResult.Offset` 也从死字段变为真实契约。
+- **问题**：`file.open` 只有 `path`/`max_bytes`，没有 `offset`；返回值的 `offset` 字段存在但恒为 `0`（死字段）；`--max-bytes` 上界 16 MiB 且超限直接 `BAD_ARGUMENT`。三者叠加的后果是**大于 16 MiB 的文件永远读不完**——`sftp get` 能拿任意大小文件，loom 拿不了。这是能力天花板，不是参数收紧。
+- **决策**：`file.open` 增 `offset` 入参；返回值的 `offset` 定为**本次读取的起始偏移**（回显，供调用方对账）；CLI 增 `--offset`。插件用三方库的 `Seek` 定位后按 `max_bytes` 读一块。单块上限保留（16 MiB）。
+- **理由**：按 §2.2，`offset` 语义属宿主（agent 契约：一次信封装多少），`Seek` 属插件（语义翻译），`sftp.File.Seek` 属三方库。有了续读，单块上限就降级为**吞吐参数**而非能力上界——判断标准是「任意大小的文件能否被读完」，答案变为能。返回值的 `offset` 也从死字段变为真实契约。
 - **代价**：调用方需自行为大文件循环翻页（`trunc:true` 时以 `offset + len(data)` 续读）。这比"一次返回整个文件"更贴合 agent 场景：base64 让体积膨胀 33%，单信封塞大文件对模型上下文没有意义。
 
 ### ADR-034 Kafka SASL/TLS 由插件构造：宿主不感知安全层
@@ -355,17 +356,103 @@ instances:
 
 ### ADR-035 消费位置由入参决定：宿主透传，不选 offset/group 路线
 
-- **问题**：`ConsumeRequest` 只有 `Group`（消费组），没有显式起点；`mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步。结果 `--max-messages`（≤1000）成了能力上界——超过 1000 条的流永远取不完（重复读同一批）。
-- **决策**：位置**完全由入参决定**，宿主只透传、不替调用方选路线：`--group` 走 broker 组位置（消费后 `CommitMessages`，at-least-once），`--offset` 走显式绝对起点（per-partition），两者都未给则 `kafka.FirstOffset`。`ConsumeResult.NextOffset` 回传**不透明游标**（本批末条 +1 / 空批回显起点 / 未指定 -1），调用方把它作为下一次 `--offset` 即可翻页取完长流。
-- **理由**：按 §2.2，位置语义（offset 存哪、commit 时机、rebalance、at-least-once）是 Kafka 独有的知识 → 归**插件/三方库**（`kafka-go` 的 `Seek`/`ReadOffset`/`CommitMessages` + broker coordinator），宿主不解释 offset 含义；而「一次信封装多少、结果里能不能拿到『读到哪』」是 **agent 契约** → 归宿主（`--offset` flag 与 `next_offset` 字段的形状）。这与 ADR-033 的 `file.open --offset` 完全同构：值对宿主无意义，宿主只保证能原样回传。
-- **代价**：`Offset` 用 `*int64` 而非 `int64`（`0` 是合法 offset，不能用零值当「未指定」）；`NextOffset` 在多分区组消费时仅供观测（位置由 broker 保管）。
+- **问题**：`mq.consume` 只有 `group`（消费组），没有显式起点；`mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步。结果 `max_messages`（≤1000）成了能力上界——超过 1000 条的流永远取不完（重复读同一批）。
+- **决策**：位置**完全由入参决定**，宿主只透传、不替调用方选路线：`group` 走 broker 组位置（消费后 `CommitMessages`，at-least-once），`offset` 走显式绝对起点（per-partition），两者都未给则 `kafka.FirstOffset`。返回值的 `next_offset` 回传**不透明游标**（本批末条 +1 / 空批回显起点 / 未指定 -1），调用方把它作为下一次 `offset` 即可翻页取完长流。
+- **理由**：按 §2.2，位置语义（offset 存哪、commit 时机、rebalance、at-least-once）是 Kafka 独有的知识 → 归**插件/三方库**（`kafka-go` 的 `Seek`/`ReadOffset`/`CommitMessages` + broker coordinator），宿主不解释 offset 含义；而「一次信封装多少、结果里能不能拿到『读到哪』」是 **agent 契约** → 归宿主（`offset` flag 与 `next_offset` 字段的形状）。这与 ADR-033 的 `file.open --offset` 完全同构：值对宿主无意义，宿主只保证能原样回传。
+- **代价**：`offset` 用「存在性」而非零值判断是否指定（`0` 是合法 offset，不能用零值当「未指定」）；`next_offset` 在多分区组消费时仅供观测（位置由 broker 保管）。
 
 ### ADR-036 db.schema 返回列定义：自省信息量对齐成熟客户端
 
 - **问题**：`db.schema` 只返回表名/视图名清单（`sqlite_master` / `information_schema.tables`），没有列定义。agent 拿 `db.schema` 只知道「有哪些表」，却不知道「每张表有哪些列、各是什么类型」——信息量远少于 `sqlite3` 的 `.schema` / `psql` 的 `\d`。后果是 agent 要么猜列名，要么再发一次 `SELECT * LIMIT 0` 探测，而后者对无行表、视图、有副作用列都不可靠。
-- **决策**：`Table` 增 `Columns []Column`（`Column{Name, Type}`）。`db-file` 用 `PRAGMA table_info` 逐表取列（视图同样返回列清单），`db-postgres` 用 `information_schema.columns` JOIN；`db-redis` 无列概念，`Columns` 留空。字段带 `omitempty`，故 `db.schema` 的顶层 result 键仍恒为 `tables`（契约不变）。
-- **理由**：按 §2.2 三问——「列名与类型是哪一家的知识」只对目标系统成立 → 归**插件**（它知道该查什么系统表）；「result 里能不能稳定拿到列定义」是 **agent 契约** → 归宿主（`Column` 结构的形状）。类型**不做跨引擎归一化**（SQLite `TEXT` 与 PG `character varying` 各是各的），语义归驱动，宿主只搬运字符串——归一化会制造一个需要跨引擎维护的类型字典，是宿主越界。
-- **代价**：`db.schema` 从 O(1) 查询变为 O(表数) 查询（每表一次 `PRAGMA table_info`）；大库可能变慢，但自省是低频操作，且换取的是 agent 无需二次探测的确定性。`Columns` 为空对 agent 是「该后端无列」而非「出错」。
+- **决策**：`db.schema` 返回的每张表增 `columns` 数组（`{name, type}`）。`db-file` 用 `PRAGMA table_info` 逐表取列（视图同样返回列清单），`db-postgres` 用 `information_schema.columns` JOIN；`db-redis` 无列概念，`columns` 留空。字段可省略，故 `db.schema` 的顶层 result 键仍恒为 `tables`（契约不变）。
+- **理由**：按 §2.2 三问——「列名与类型是哪一家的知识」只对目标系统成立 → 归**插件**（它知道该查什么系统表）；「result 里能不能稳定拿到列定义」是 **agent 契约** → 归宿主（`columns` 数组的形状）。类型**不做跨引擎归一化**（SQLite `TEXT` 与 PG `character varying` 各是各的），语义归驱动，宿主只搬运字符串——归一化会制造一个需要跨引擎维护的类型字典，是宿主越界。
+- **代价**：`db.schema` 从 O(1) 查询变为 O(表数) 查询（每表一次 `PRAGMA table_info`）；大库可能变慢，但自省是低频操作，且换取的是 agent 无需二次探测的确定性。`columns` 为空对 agent 是「该后端无列」而非「出错」。
+
+### ADR-037 新 kind 接入的真实成本：命令面静态、能力校验机制化（实测）
+
+> ⚠️ **已被 ADR-041 取代**。本 ADR 实测「接入新 kind 需改宿主/SDK 共 7 处」并据此结论「维持命令面静态」。ADR-041 推翻该结论，改为元驱动能力模型（通用 `Invoke` + 动态命令树 + 出参 schema 插件自述），新 kind/能力接入降为**零宿主改动**。保留本 ADR 作为历史实测记录（7 处清单是元驱动改造前的真实成本基线）。
+
+- **问题**：ADR-013 声称「扩展只改插件」——新 kind（`nosql.query`、`cache.get`…）格式合法即通过 manifest 校验。但这是否意味着「接入一个全新 kind 零宿主改动」？此前无人实证。为回答这个问题，本次**真实做了一个 `cache` kind 插件**（`plugins/cache-memory`，进程内 KV），记录接入一个非 db/mq/file 生态 kind 需要动的全部宿主/SDK 代码。
+- **实测结论**：**「扩展只改插件」在能力校验面成立，在命令路由面不成立**。接入新 kind 需动**宿主 + SDK 共 7 处**，散布在六个横切面：
+
+  | # | 位置 | 文件 | 改动 |
+  |---|---|---|---|
+  | 1 | 能力接口 + 类型 | `sdk/types/interfaces.go` + `types.go` | 加 `Cache` 接口 + `CacheGetRequest/Result` 等 |
+  | 2 | SDK 服务端注册 | `sdk/plugin/serve.go` | `register` 类型断言加 `case Cache` |
+  | 3 | SDK 服务端 RPC | `sdk/plugin/serve.go` | 加 `CacheGet/CacheSet/CacheDelete` RPC 方法 |
+  | 4 | RPC 客户端方法 | `sdk/client/client.go` | 加 `Get/Set/Del` 方法（RPC 名 `CacheGet/...`） |
+  | 5 | CLI 命令树 | `internal/cli/root.go` + 新 `cache.go` | 加 `newCacheCmd()` + 三个命令处理器 |
+  | 6 | 出参 schema 映射 | `internal/cli/outschema.go` | 加 3 行 `cache.*` → 结果类型 |
+  | 7 | kind 白名单 | `internal/config/config.go` | `isKnownKind` 加 `cache` |
+
+- **端到端验证通过**：`loom cache set/get/del` 走通完整链路（CLI → session → registry → spawn → SDK register → RPC → 插件实现 → 信封），`schema cache.get/set` 的入参 schema 插件自述、出参 schema 由 SDK 类型反射推导（ADR-016/031 在新 kind 上自动生效），空 key → `BAD_ARGUMENT`、缺失键 → `found:false` 均正确。
+- **决策：维持命令面静态，不机制化**。理由（权衡）：
+  1. **编译期类型安全 > 运行时动态**。7 处改动里，第 1/3/4/6 处正是「强类型 RPC 方法 + gob 编解码 + 出参反射」的价值所在——`Client.Get(types.CacheGetRequest)` 的请求/响应类型由编译器保证，参数形状不会在运行时漂。把 RPC 改成动态 `Invoke(kind, capability, map[string]any)` 会把这层安全交给运行时，与 ADR-031「契约三合一、类型是唯一事实源」哲学冲突。
+  2. **方法名冲突是真实边界**。`*Client` 承载 db/mq/file/cache/echo 五类能力的 RPC 方法，`Delete`（file）与 cache 的删除语义撞名，需用 `Del` 区分——这暴露了「一个 Client 承载所有能力」的张力。若机制化，这类冲突会从编译期暴露退化为运行时字符串拼错。
+  3. **成熟客户端的普遍做法**：psql/mysql 客户端接入新协议也要改客户端代码，协议层的「可插拔」不等于「客户端零改动」。
+  4. **成本可接受**：7 处改动全部是「加一行/加一个 case/加一个方法」的机械接线，无逻辑判断，且第 1/3/4/6 处本质是「为每个新能力写一次强类型契约」——这正是 DRY 想要的「一份事实源」而非「零代码」。
+  - **否决的替代**：把命令树从 manifest 动态生成 + RPC 改动态 map——放弃编译期安全换「零改动」，收益（少写 7 处机械接线）远小于代价（失去类型安全 + 运行时错误面扩大 + 与 ADR-031 冲突）。
+- **代价与约定**：新 kind 接入需照此 7 处清单逐项接线，缺一处即编译失败或 `SERVICE_NOT_AVAILABLE`。本 ADR 即为清单——后续接入新 kind（nosql / vector / graph…）以此为准，无需再逐个探索。
+
+### ADR-038 协议可扩展的精确边界：业务协议可插拔，IPC 协议固化（语言锁定 Go）
+
+- **问题**：「协议可扩展」是一个容易被误读的目标。若把它理解为「换掉插件通信协议（IPC）或支持跨语言插件」，就会引出 gRPC 通道、protobuf、动态 RPC 等一系列不必要的演进；若理解为「新增目标系统协议」，则当前架构早已达成。为收口这个模糊面，本 ADR 显性钉死「协议可扩展」的精确含义。
+- **决策**：把「协议」拆成两条正交的线，各自定死：
+  1. **业务协议（目标系统协议）——可插拔，已达成**。SQL 方言、RESP、Kafka 协议帧、SFTP、MQTT 等全部锁在插件内，宿主零协议依赖（ADR-024 强制断言）。新增一个业务协议 = 新增一个插件，宿主/SDK 零改动（ADR-012）。这是「协议可扩展」的真正含义，且已兑现。
+  2. **IPC 协议（插件通信协议）——固化，是终态不是短板**。net/rpc + gob + yamux（ADR-001 选型 + ADR-011 自研兼容客户端）是**稳定终态**，不提供「换 IPC 协议」或「跨语言插件」的演进线。理由：插件语言锁定 Go（见下），gob 的强类型序列化正是 ADR-031「编译期类型安全」的根基；换 gRPC/protobuf 会把 12–16MB 依赖树拉回宿主，破坏 N3，且解决的是「非 Go 插件」这个**不存在**的需求。
+- **插件语言锁定 Go**：这是本 ADR 的核心收敛。此前 ADR-001 曾留「非 Go 插件 → feature-flag gRPC」未来线，本 ADR **彻底删除**该线（同步修改 ADR-001 与 §7.3）。理由：
+  1. 项目定位是「纯 Go、单二进制、CGO=0、<10MB」的 CLI，插件语言锁定 Go 与宿主技术栈同源，无跨语言动机。
+  2. 「非 Go 插件」的价值主张（复用其他语言生态、降低接入门槛）对 loom 的目标用户（Go 生态内做 Agent-First CLI）不成立——协议驱动本身已经用成熟 Go 库覆盖了 DB/MQ/File 三大类。
+  3. 若未来真出现「必须用非 Go 实现某协议驱动」的场景，正确路径是**把它做成独立子进程服务 + 一个薄的 Go 适配插件**（适配插件照旧走 net/rpc），而不是给 loom 引入第二套 IPC——这保持「插件是 Go、IPC 固化」的不变量不被打破。
+- **「驱动可扩展」与「协议可扩展」的关系**：两者不是一回事，但共享同一机制。驱动可扩展（新 db/mq/file 驱动）是协议可扩展（新业务协议）的一个子集——前者是「同 kind 内换驱动」，后者是「换协议」；共同落点是 ADR-012「宿主零驱动」+ ADR-013「能力名校验机制化」。二者当前均已达成，无待补缺口。
+- **结论**：在「纯 Go + 只做 CLI + 协议/驱动可扩展」的定位下，架构目标**已全部满足**。本 ADR 不做任何实现变更，只做两件收敛：① 删除「非 Go 插件」这条过时未来线；② 显性划清「业务协议可插拔 / IPC 固化」的边界，防止将来误读「协议可扩展」为「要求换 IPC」。
+- **否决**：① 为「未来可能的跨语言」预埋 gRPC feature-flag——YAGNI，且与语言锁定 Go 冲突；② 把 IPC 抽象成「可插拔传输层接口」——宿主多一层抽象，换来一个永不被调用的替换点，违反 ADR-032 的 YAGNI 精神。
+
+### ADR-039 `db.query` 结果值归一化：JSON 原生形状 + 二进制 base64
+
+- **问题**：`rows.Values()` 返回的是 pgx 的解码值（`[16]byte`、`pgtype.Interval`、`map[string]any`、`[]any`、`[]byte`），而 `norm()` 此前只特判了 `nil / []byte / time.Time / 标量 / pgtype.Numeric`，其余一律 `fmt.Sprint`。实测（`scripts/acceptance-pg.ps1`，真实 Neon PG 17.12）后果是：
+
+  | 类型 | 实际输出 | 后果 |
+  |---|---|---|
+  | `jsonb` | `"map[b:中文 k:1]"` | 不可解析 |
+  | `uuid` | `"[17 17 17 17 34 34 51 51 68 68 85 85 85 85 85 85]"` | 不可用 |
+  | `interval` | `"{10800000000 2 0 true}"` | 内部结构泄漏 |
+  | `int[]` / `text[]` | `"[1 2 3]"` | 字符串，不可遍历 |
+  | `bytea` | `"\u0000\ufffd\u0010"` | 0xFF 被静默换成 U+FFFD，**数据损坏** |
+
+- **决策**：能无损还原的就还原成 JSON 原生形状（对象 → `map[string]any`、数组 → `[]any`、标量 → 原样），与 `03 §2` 的「数组恒为数组」一致；二进制一律 base64，与 `file.open.data` / `mq.consume.messages[].value` 同口径——把任意字节当文本直出必然损坏，这是唯一不损坏的选择。`uuid` 用 16 字节还原成标准文本，`interval` 走 `pgtype.Interval.Value()` 的文本编码，**都不在插件里复刻字体格式**。容器型值的兜底用 `reflect` 递归，后续出现的切片/映射类型不必再改 `norm`。
+- **连带收口（gob 注册）**：`result` 经 net/rpc + gob 跨进程传输，`interface{}` 里出现复合类型必须显式注册，否则报 `type not registered for interface: []interface {}`。在 `sdk/types` 的 `init()` 里注册 `map[string]any{}` 与 `[]any{}` 各一次——宿主与插件都 import 该包，两端类型名必然一致，避免两处重复注册（DRY）。
+- **代价**：`interval` 的文本来自 pgtype 自身的编码，与 psql 的复数形式差一处（`2 day 03:00:00` vs `2 days 03:00:00`），语义无损；`bytea` 从「看起来像文本」变成 base64，agent 必须自行解码——这是显式代价换无损，写在 `03` 契约里。
+- **否决**：① 让调用方在 SQL 里写 `::text` —— 把类型正确性推给用户，等于不提供该类型；② 在插件里手写 uuid/interval 格式化——复刻库已实现的能力（§4.1）。
+- **退出条件**：pgx 提供统一的 JSON 归一化 API 时删除 `norm`，本 ADR 随之作废。
+
+### ADR-040 `COPY` 的流式结果不属于 `db.query` 的信封契约
+
+- **问题**：`COPY (SELECT 1) TO STDOUT` 在 simple protocol 下由 pgx 把 CopyData 读空，结果表现为 `columns:[] rows:[] row_count:0` + `exit 0`——**静默降级**（`03 §2.1` 明确禁止：不静默截断、不静默降级）。调用方会以为"导出了 0 行"。
+- **决策**：`Query` 读完结果后，若 `RowCount==0 && len(Columns)==0` 且 `rows.CommandTag()` 前缀为 `COPY`，返回 `SERVICE_NOT_AVAILABLE`，消息指明改用 `SELECT`。判定只依赖驱动给出的 `CommandTag`，**不做 SQL 文本启发式**（按 §1.1，不按语句类型判断用户能不能做，只如实表达"这个结果形态不在信封里"）。
+- **边界**：`COPY … FROM STDIN` 需要持续输入流，当前表现为挂起直到 `--timeout` 软取消；同样不属于单次信封契约。
+- **否决**：把 CopyData 切行塞进 `rows` —— 无列名的字节流伪装成结果集，既破坏 `columns/rows` 语义，也让 agent 误判为普通查询。
+- **代价**：psql 的 `\copy` 能力在 loom 没有等价物；需要导出时，调用方得走 `SELECT` 自行落地，或等待独立的 file 能力组合。
+
+### ADR-041 元驱动能力模型：能力自述 + 通用 Invoke + 动态命令树（取代 ADR-037）
+
+- **问题**：ADR-037 实测「接入新 kind 需改宿主/SDK 共 7 处」，并据此结论「维持命令面静态」。但这是**能力架构设计问题，不是发生频率问题**——「加能力频率低所以现状够用」的结论错了。真正的问题是：强类型能力模型（每能力一个 `Request/Result` struct + 每能力一个 RPC 方法 + 每能力一个客户端方法 + 出参 schema 由宿主从 SDK 类型反射推导）把「能力」当成**编译期代码**而非**自述数据**，导致每加一个能力都必须改宿主/SDK。这与 §2.2 的归属裁决相悖——能力签名（入参/出参）本是**插件**的知识，却被宿主用类型硬编码持有。
+- **决策**：改为**元驱动能力模型**。能力从「编译期代码」变成「manifest 自述数据」：
+  1. **通用 `Invoke` 信封**：`InvokeRequest{InstanceRequest, Capability, Params map[string]any}` / `InvokeResult{Result any}`。宿主不再为每个能力写强类型 RPC 方法，而是把「能力名 + 参数」装进同一个信封，插件侧按 `capability` 分派。入参/出参运行时以 `map[string]any` 承载。
+  2. **插件唯一接口 `types.Handler`**：`Connect` / `Invoke(ctx, instanceID, capability, params)` / `Close`。取代旧的 `DBQuery/DBWrite/MQConsume/…/Cache` 一族接口（`sdk/types/interfaces.go` 全部删除）。能力从「编译期方法」变为「运行期字符串分派」——新增能力只需插件在 manifest 声明 + 在 `Invoke` 里加一个 case。
+  3. **能力签名完全自述**：manifest 新增 `output_schemas`（能力 → draft-07 出参 schema），与既有 `config_schemas`（入参）成对。出参不再由宿主从 SDK 类型反射推导（旧 `outschema.go` 删除），`loom schema` 的 `output` 直接取插件自述。
+  4. **动态命令树**：`loom <kind> <capability>` 命令从 config 实例 + 插件 manifest 动态生成（`internal/cli/dynamic.go`），flag 从入参 schema 的 properties 推导。新增 kind/能力零宿主改动。
+  5. **SDK 版本跃迁**：`SDKVersion` 从 `0.1.0` bump 到 `0.2.0`。旧强类型插件未迁移会在握手时报 `SDK_VERSION_MISMATCH`——**不保留迁移兼容代码**（协议跃迁，非渐变）。
+- **协议边界兜底（ADR-020 的 L2 先于 L3 延续）**：`file` 是唯一由宿主拥有协议级安全边界的 kind（pathroot 越界，宿主持有 `config.root`）。因此即便 file 插件未安装，宿主也生成 `file list/open/write/delete` 命令，使 L2 越界校验（`PATH_VIOLATION`）先于 L3 插件定位（`PLUGIN_UNAVAILABLE`）产生。其余 kind（db/mq/cache…）无宿主边界，插件未安装则命令不进树，由 `session.bind` 给出 `PLUGIN_UNAVAILABLE`。
+- **理由**：
+  1. **能力签名归插件，不归宿主**。§2.2 的归属裁决——「某能力的入参/出参是哪一家的知识」只对插件成立（它知道驱动要什么、返回什么）。强类型模型把这层知识用宿主类型硬编码，是宿主越界。元驱动把能力签名放进 manifest，宿主只搬运。
+  2. **扩展成本从 O(7 处接线) 降为 O(0 宿主改动)**。新 kind/能力 = 新插件 + manifest 声明，宿主/SDK 零改动。
+  3. **审计写分类用启发式而非枚举**：`isWriteCapability` 按能力名后缀（`.write/.delete/.set/.publish/.put/.del/.remove`）判定写路径——这是审计可观测性分类，不是授权层。
+- **代价**：
+  1. 失去编译期类型安全（ADR-037 曾视此为否决元驱动的理由）——入参/出参形状由 manifest schema 自述 + 运行时 `map[string]any` 承载，拼错键名是运行期错误而非编译期。这是「自述数据」换「零宿主改动」的显式取舍。
+  2. 插件需在 `Invoke` 里自校验入参（required/范围/语义），宿主不代劳（宿主不解释业务语义）——校验职责从宿主下放到插件。
+- **否决**：① 保留旧强类型迁移兼容代码——用户明确要求「不用保留迁移代码」，协议跃迁一次到位；② 为「能力签名」引入编译期代码生成——把自述数据又拽回代码，违背元驱动初衷。
+- **迁移面**：SDK（types/plugin/client/testing）+ 宿主（session/dynamic/schema/registry）+ 全部 9 个插件（db-file/db-postgres/db-mysql/db-oracle/db-redis/file-sftp/mq-kafka/mq-mqtt/echo/cache-memory）。插件迁移 = `sdkVersion 0.2.0` + 实现 `Handler` + 私有能力函数返回 `map[string]any` + manifest 加 `output_schemas` + 本地替换已删除的 `types.Table/Column/Entry/Msg` 等能力级类型。
 
 
 ## 6. 架构对需求的覆盖自查
@@ -382,3 +469,33 @@ instances:
 | N13 能力声明二分 | ADR-013 + manifest 能力声明 + 宿主按声明装配（04 §4）；已声明即进入执行 |
 | N16 错误原样保真 | ADR-028：`code` 表类别、`message` 原文透传 |
 | N17 Library-First | ADR-024 + ADR-011（唯一自研例外） |
+
+## 7. 协议可扩展方向盘点（架构优势的显性表达）
+
+> 本节的判断标准：**「扩展让宿主/SDK 改动多少」**。改动越少、越集中在插件侧，架构优势越强。
+
+### 7.1 已兑现的扩展优势（零宿主改动）
+
+这些方向**只需新增插件、宿主与 SDK 零改动**——是 ADR-012「宿主零驱动」的直接体现：
+
+| 方向 | 依据 | 改动面 |
+|---|---|---|
+| 新增 db 驱动（sqlite/pg/mysql/oracle 之外，如 OceanBase/TiDB/ClickHouse） | `kind:driver` 能力名机制化校验，宿主不枚举驱动 | 仅新插件 |
+| 新增 mq 驱动（kafka/mqtt 之外，如 RabbitMQ/Redis Stream） | `mq.consume/publish` 契约已定，offset 是不透明游标（ADR-035） | 仅新插件 |
+| 新增 file 驱动（sftp 之外，如 S3/GCS/本地） | `file.list/open/write/delete` 契约完整，root 边界宿主声明式判定 | 仅新插件 |
+| **db:redis 的第二个 kind** | 同一份 db-redis 实现，`kind` 字段换 `cache` 即可挂成 `cache:redis`（能力名前缀校验不拦） | 仅新插件 |
+
+### 7.2 新增 kind/能力：零宿主改动（ADR-041 元驱动）
+
+**新增一个全新 kind**（`nosql` / `vector` / `graph` …）或**给已有 kind 加一个新能力**，现在只需**新增插件 + manifest 声明**，宿主与 SDK 零改动。这是 ADR-041 元驱动模型对 ADR-037「7 处接线」的取代：能力从「编译期代码」变成「manifest 自述数据」，命令树动态生成、入参/出参 schema 插件自述、通用 `Invoke` 分派。唯一例外是 `file` kind 的 pathroot 边界（宿主协议级安全边界，L2 先于 L3）——新增 file 能力若涉及路径操作，需沿用 `path` 参数名以命中边界校验。
+
+### 7.3 已标注的未来扩展（需写 ADR，未实现）
+
+| 方向 | 依据 | 改动面 |
+|---|---|---|
+| embedded 插件（离线分发） | ADR-004「未来：embedded 插件用于离线分发」 | 编译期打包，不阻塞主线 |
+
+### 7.4 明确不做（会破坏优势，越界）
+
+- ❌ 宿主加「能力名枚举」「SQL 动词白名单」「结果截断/裁剪」——违反 ADR-013/027/031，把宿主拽回「每次扩展都要改」。
+- ❌ `ConnConfig` 加类型化字段（如 `Brokers []string`）——ADR-018 已定 `Params` 是开放弱类型表，宿主对键名零语义，这是优势不是缺陷。

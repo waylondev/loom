@@ -1,11 +1,15 @@
 // Package client 是宿主侧持有的插件业务客户端封装（零 go-plugin 依赖）。
 //
 // 宿主 internal/runtime 用自研 yamux+net/rpc 握手拿到 dispense 出的
-// *rpc.Client，本包把它包装成 04 §4 的全部能力方法（与 sdk/plugin 接口对齐）。
+// *rpc.Client，本包把它包装成通用能力方法（与 sdk/plugin 接口对齐）。
 //
 // 服务名说明（关键）：go-plugin 服务端把 dispense 出的实现注册为
 // "Plugin"（rpc_server.go serve()：RegisterName("Plugin", impl)），
-// 因此调用形如 "Plugin.Query" / "Plugin.Echo" —— 不是 "loom.*"。
+// 因此调用形如 "Plugin.Invoke" / "Plugin.Connect" —— 不是 "loom.*"。
+//
+// ADR-041（元驱动）：客户端从「每能力一个强类型方法」收敛为「通用 Invoke」。
+// 宿主命令面不再调用 cl.RPC().Query(...)/Write(...) 等 14 个方法，而是
+// cl.RPC().Invoke(ctx, capability, params) —— 能力名与参数形状由 manifest 自述。
 package client
 
 import (
@@ -100,121 +104,38 @@ func (c *Client) cancelSoft(instanceID string) {
 	}
 }
 
-// ---- DB 能力 ----
+// ---- 协议级方法（连接 / 通用能力 / 关闭 / 握手） ----
 
+// Connect 为 instance 建立连接句柄（连接型能力的前置）。
 func (c *Client) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
 	req := types.ConnectReq{InstanceRequest: types.InstanceRequest{InstanceID: instanceID}, Config: cfg}
 	return c.call(ctx, "Connect", &req, &types.EmptyResult{})
 }
 
-func (c *Client) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	var out types.QueryResult
-	if err := c.call(ctx, "Query", &req, &out); err != nil {
+// InvokeOn 是通用能力调用（ADR-041 核心）：能力名 + map 入参 → 任意 JSON 结果。
+//
+// inst 携带 instance 路由键与 deadline；params 只承载能力自身入参（如 SQL、key、
+// topic）。这保持「能力入参」与「路由协议」正交——instance 是协议，入参是能力。
+func (c *Client) InvokeOn(ctx context.Context, inst types.InstanceRequest, capability string, params map[string]any) (any, error) {
+	req := types.InvokeRequest{
+		InstanceRequest: inst,
+		Capability:      capability,
+		Params:          params,
+	}
+	var out types.InvokeResult
+	if err := c.call(ctx, "Invoke", &req, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return out.Result, nil
 }
 
-func (c *Client) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	var out types.SchemaResult
-	if err := c.call(ctx, "Schema", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	var out types.WriteResult
-	if err := c.call(ctx, "Write", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
+// Close 释放 instance 句柄。
 func (c *Client) Close(ctx context.Context, instanceID string) error {
 	req := types.InstanceRequest{InstanceID: instanceID}
 	return c.call(ctx, "Close", &req, &types.EmptyResult{})
-}
-
-// ---- MQ 能力 ----
-
-func (c *Client) Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error) {
-	var out types.ConsumeResult
-	if err := c.call(ctx, "Consume", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Publish(ctx context.Context, req types.PublishRequest) (*types.PublishResult, error) {
-	var out types.PublishResult
-	if err := c.call(ctx, "Publish", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ---- File 能力 ----
-
-func (c *Client) List(ctx context.Context, req types.ListRequest) (*types.ListResult, error) {
-	var out types.ListResult
-	if err := c.call(ctx, "List", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error) {
-	var out types.ReadResult
-	if err := c.call(ctx, "Open", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) FileWrite(ctx context.Context, req types.FileWriteRequest) (*types.WriteResult, error) {
-	var out types.WriteResult
-	if err := c.call(ctx, "FileWrite", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Delete(ctx context.Context, req types.DeleteRequest) (*types.EmptyResult, error) {
-	var out types.EmptyResult
-	if err := c.call(ctx, "Delete", &req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ---- echo（测试专用） ----
-
-// Echo 调用测试专用 echo 插件（plugins/echo 固定实例键 "main"）。
-func (c *Client) Echo(ctx context.Context, message string) (string, error) {
-	req := types.EchoReq{InstanceRequest: types.InstanceRequest{InstanceID: types.EchoInstance}, Message: message}
-	var out types.EchoResp
-	if err := c.call(ctx, "Echo", &req, &out); err != nil {
-		return "", err
-	}
-	return out.Message, nil
 }
 
 // SdkVersion 读插件声明的 SDK 版本（04 §3.3 握手；宿主比对）。
 func (c *Client) SdkVersion(ctx context.Context, out *string) error {
 	return c.call(ctx, "SdkVersion", &struct{}{}, out)
 }
-
-// ---- 断言 Client 实现全部能力接口（权威定义在 types，ADR-007） ----
-
-var (
-	_ types.DBQuery   = (*Client)(nil)
-	_ types.DBWrite   = (*Client)(nil)
-	_ types.MQConsume = (*Client)(nil)
-	_ types.MQPublish = (*Client)(nil)
-	_ types.FileRead  = (*Client)(nil)
-	_ types.Echo      = (*Client)(nil)
-	// 注：*Client 同时承载 DB 写(Write)与文件写(FileWrite)，方法名不同，
-	// 故不满足 types.FileWrite 接口（其方法名 Write 与 DBWrite 冲突）；
-	// 宿主侧直接调用 c.FileWrite 即可。能力名 file.write 对应 RPC "Plugin.FileWrite"。
-)

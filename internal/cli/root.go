@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/loom-cli/loom/internal/config"
 	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
 )
@@ -31,7 +32,7 @@ func Run(args []string) int {
 	rootCtx = sigCtx
 	envelope.Reset() // 同进程内重复执行（集成测试）时重置投递状态
 
-	root := newRootCmd()
+	root := newRootCmd(args)
 	root.SetArgs(args)
 	// 帮助与使用信息只进 stderr；stdout 只可能是信封
 	root.SetOut(os.Stderr)
@@ -108,7 +109,12 @@ func defaultHome() string {
 }
 
 // newRootCmd 构建命令树（03 §5：loom <kind> <capability> --instance <name>）。
-func newRootCmd() *cobra.Command {
+//
+// ADR-041（元驱动）：能力命令（loom <kind> <capability>）不再静态枚举，
+// 而是从 config 实例 + 插件 manifest **动态生成**（见 dynamic.go）。元命令
+// （version/init/config/doctor/status/schema/plugin/audit/echo）仍是静态的——
+// 它们是宿主自身的操作面，不是能力面。
+func newRootCmd(args []string) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "loom",
 		Short: "loom: Agent-First 插件化协议 CLI",
@@ -139,12 +145,59 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 		newSchemaCmd(),
 		newPluginCmd(),
 		newAuditCmd(),
-		newDBCmd(),
-		newMQCmd(),
-		newFileCmd(),
 		newEchoCmd(),
 	)
+
+	// 动态能力命令：读 config + manifest 生成 loom <kind> <capability>
+	for _, c := range dynamicCommands(args) {
+		root.AddCommand(c)
+	}
 	return root
+}
+
+// dynamicCommands 预解析 args 里的 --config/--home/--plugin-dir，读 config，
+// 扫描 manifest，返回动态生成的能力命令（读不到 config 则返回空——命令树
+// 仍可执行元命令与 schema）。
+func dynamicCommands(args []string) []*cobra.Command {
+	e := envFromArgs(args)
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil {
+		return nil
+	}
+	cat := buildCatalog(cfg, e)
+	return cat.dynamicKindCmds()
+}
+
+// envFromArgs 从 args 预解析 --config/--home/--plugin-dir（动态命令树生成前用）。
+// 不做完整 flag 解析（那是 cobra Execute 的事），只扫这三个宿主路径 flag。
+func envFromArgs(args []string) env {
+	e := env{}
+	home := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--config" && i+1 < len(args):
+			i++
+			e.cfgPath = args[i]
+		case a == "--plugin-dir" && i+1 < len(args):
+			i++
+			e.pluginDir = args[i]
+		case a == "--home" && i+1 < len(args):
+			i++
+			home = args[i]
+		}
+	}
+	if home == "" {
+		home = defaultHome()
+	}
+	e.home = home
+	if e.cfgPath == "" {
+		e.cfgPath = filepath.Join(home, "config.yaml")
+	}
+	if e.pluginDir == "" {
+		e.pluginDir = filepath.Join(home, "plugins")
+	}
+	return e
 }
 
 // parseTimeout 解析 --timeout（默认 30s，上限 300s，03 §5）。

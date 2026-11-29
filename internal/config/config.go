@@ -149,24 +149,31 @@ func ParsePluginRef(ref string) (kind, driver string, err error) {
 		return "", "", fmt.Errorf("plugin ref %q: missing driver", ref)
 	}
 	if kind == "" {
-		// ":echo" → kind 由 driver 推断（仅限 driver 本身就是 kind 名的测试写法）
-		if isKnownKind(driver) {
+		// ":echo" → kind 由 driver 推断（仅限 driver 本身就是合法 kind 段的写法）
+		if validKindSegment(driver) {
 			return driver, driver, nil
 		}
 		return "", "", fmt.Errorf("plugin ref %q: missing kind", ref)
 	}
-	if !isKnownKind(kind) {
-		return "", "", fmt.Errorf("plugin ref %q: unknown kind %q (want db|mq|file)", ref, kind)
+	if !validKindSegment(kind) {
+		return "", "", fmt.Errorf("plugin ref %q: invalid kind %q (need [a-z0-9._-], non-empty)", ref, kind)
 	}
 	return kind, driver, nil
 }
 
-// isKnownKind 判断 kind 是否属于宿主命令面（04 §2：db/mq/file + 测试 kind echo）。
-// 这是**命令面**的固定枚举（CLI 子树），不是能力/驱动枚举——driver 仍由插件自述。
-func isKnownKind(k string) bool {
-	switch k {
-	case "db", "mq", "file", "echo":
-		return true
+// validKindSegment 校验 kind 段合法：非空且仅 [a-z0-9._-]。
+//
+// ADR-041（元驱动）：kind 不再是宿主枚举的白名单（db/mq/file/cache/echo），
+// 而是插件自述的任意合法段名。宿主命令面从 manifest 动态生成，不再维护
+// 「已知 kind」清单——新 kind 只需插件声明，宿主零改动。
+func validKindSegment(k string) bool {
+	if k == "" {
+		return false
 	}
-	return false
+	for _, r := range k {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }

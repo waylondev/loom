@@ -44,15 +44,15 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 骨架默认是 **mock 后端**（内存），只为打通链路。真正的工作是把 `impl` 里的 mock
 逻辑换成官方/事实标准客户端（04 §10），并在 `Connect` 里用 `cfg.DSN` / `cfg.Params` 建连。
 
-## 3. 实现接口（按 kind 二选一）
+## 3. 实现接口（唯一的 `Handler`）
 
-骨架里的 `impl` 已经实现了对应 kind 的**读接口**。你只需要：
+骨架里的 `impl` 已经实现了 `types.Handler` 接口。你只需要：
 
 1. **替换 mock 连接**：`Connect` 里用 `cfg.DSN`（连接串）与 `cfg.Params`（开放键值表：
    `brokers`/`host`/`port`/`user`/`sslmode`… 全部来自 instance config 的平面化）建真实连接；
-2. **替换 mock 方法体**：把 `Query`/`Consume`/`List` 等换成真实驱动调用；
-3. **按需实现写接口**（可选）：实现了 `DBWrite`/`MQPublish`/`FileWrite` 接口，
-   SDK 就用类型断言探测并装配对应写能力（N13 读/写二分）。
+2. **替换 mock 方法体**：在 `Invoke` 的 `switch capability` 里把每个能力分派到真实驱动调用；
+3. **声明能力**：在 `plugin.yaml`（及 `main.go` 的 manifest）里声明 `capabilities` +
+   `config_schemas`（入参）+ `output_schemas`（出参）——能力签名完全自述，宿主据此生成命令树与 schema。
 
 接口签名见 [04-plugin-sdk.md §4](04-plugin-sdk.md)；权威类型在 `sdk/types`。
 
@@ -60,7 +60,7 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 
 - **错误文本原样**：`error.message` 用驱动的原始报错，不加前缀、不"友好化"（04 §9/§10）。
   类别用 `types.E(code, msg)` 表达（连接失败 `CONNECT_FAILED`，语句失败 `GENERIC`）。
-- **写语句整串一次下发**：`WriteRequest.SQL` 不切分、不改写、不自行包事务（04 §10）。
+- **`db.write` 的 `sql` 入参整串一次下发**：不切分、不改写、不自行包事务（04 §10）。
   `affected` 取真实变更行数（多语句为各句之和，不是最后一条）。
 - **禁止写 stdout**：日志走 SDK logger（自动前缀到 stderr）；stdout 只能是被 SDK 保护的那一行握手（04 §5/§9）。
 
@@ -81,15 +81,13 @@ func TestQuery(t *testing.T) {
     if err := h.Connect(ctx, "demo", types.ConnConfig{DSN: "test://local"}); err != nil {
         t.Fatal(err)
     }
-    res, err := h.Query(ctx, types.QueryRequest{
-        InstanceRequest: types.InstanceRequest{InstanceID: "demo"}, SQL: "SELECT 1",
-    })
-    // ... 断言 res / err
+    res, err := h.Invoke(ctx, "demo", "db.query", map[string]any{"sql": "SELECT 1"})
+    // ... 断言 res（map[string]any）/ err
 }
 ```
 
-mock host 的能力二分与真实宿主一致：只实现读接口时 `HasDBWrite()==false`，
-`Write` 调用返回 `SERVICE_NOT_AVAILABLE`——你可以在测试里断言自己的读/写边界。
+mock host 的分派与真实宿主一致：未实现的能力由插件自身的 `Invoke` default 分支返回
+`SERVICE_NOT_AVAILABLE`——你可以在测试里断言自己的能力分派边界。
 
 ## 5. 发布与完整性
 

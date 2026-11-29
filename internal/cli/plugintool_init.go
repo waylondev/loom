@@ -124,7 +124,8 @@ func scaffoldPlugin(dir, kind, driver string) ([]string, error) {
 // sdkVersionConst 返回骨架声明的 SDK 版本（单一事实源：types.SDKVersion）。
 func sdkVersionConst() string { return types.SDKVersion }
 
-// defaultCaps 返回该 kind 的默认能力集（与 schema.inferCaps 一致）。
+// defaultCaps 返回该 kind 的默认能力集（`loom plugin init` 生成模板的脚手架起点）。
+// 这是**模板默认值**，不是宿主的能力枚举——插件作者可自由增删能力（ADR-041 元驱动）。
 func defaultCaps(kind string) []string {
 	switch kind {
 	case "db":

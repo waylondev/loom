@@ -293,14 +293,22 @@ func resolveInlineRef(v string) (string, error) {
 	return val, nil
 }
 
-// run 执行流程后半段：拉起插件 → 连接 → 能力 RPC → stdout 校验 → 成功信封。
+// runInvoke 执行流程后半段（ADR-041 元驱动）：拉起插件 → 连接 → 通用 Invoke
+// → stdout 校验 → 成功信封。
+//
+// 能力调用统一走 `cl.RPC().InvokeOn`：capability + map 入参，插件侧 Handler.Invoke
+// 分派。命令面只需构造 params（键名与 manifest 入参 schema 一致），不再为每个
+// 能力写强类型请求。
 //
 // 错误码语义：
 //   - 凭据解析失败 → CREDENTIAL_NOT_FOUND(4)；
 //   - 插件拉起/握手失败 → PLUGIN_UNAVAILABLE(4)（runtime 自带 SDK 版本/超时映射）；
 //   - Connect 失败 → CONNECT_FAILED(5)（插件可返回更具体的码）；
 //   - 能力返回错误 → 插件错误码原样透传（含驱动自身的权限/语法错误）。
-func (s *session) run(call func(*runtime.Client) (any, error)) *envelope.Envelope {
+func (s *session) runInvoke(params map[string]any, write bool, detail string) *envelope.Envelope {
+	if write {
+		s.auditLog(audit.EventWriteInvoke, detail)
+	}
 	connCfg, cerr := s.connConfig()
 	if cerr != nil {
 		return s.fail("CREDENTIAL_NOT_FOUND", cerr.Error())
@@ -321,8 +329,11 @@ func (s *session) run(call func(*runtime.Client) (any, error)) *envelope.Envelop
 			return s.fail(connectCode(err), err.Error())
 		}
 	}
-	res, err := call(cl)
+	res, err := cl.RPC().InvokeOn(s.ctx, s.instReq(), s.capability, params)
 	if err != nil {
+		if write {
+			s.auditLog(audit.EventWriteResult, "failed: "+typesMsg(err))
+		}
 		return s.fail(typesCode(err), typesMsg(err))
 	}
 	// ADR-006：先回收进程（管道 EOF 排空全部输出）再判 stdout 污染，
@@ -331,24 +342,10 @@ func (s *session) run(call func(*runtime.Client) (any, error)) *envelope.Envelop
 	if ok, why := cl.StdoutOK(); !ok {
 		return s.fail("PLUGIN_CRASHED", why)
 	}
-	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
-}
-
-// runWrite 是写命令的执行路径（05 §4 触发点②）：调用前记 write_invoke，
-// 结果后记 write_result（成功记 ok / 失败记原始错误文本）。
-//
-// 与 run 的唯一差异是审计接线——写操作是审计重点，读操作不记。命令面无需
-// 各自复制"记 invoke → 调 → 记 result"的顺序，统一收敛到这里。
-func (s *session) runWrite(detail string, call func(*runtime.Client) (any, error)) *envelope.Envelope {
-	s.auditLog(audit.EventWriteInvoke, detail)
-	env := s.run(call)
-	if env.OK {
+	if write {
 		s.auditLog(audit.EventWriteResult, "ok")
-	} else {
-		// 失败：记录原始错误（envelope.error.message 已由 typesMsg 保真，不包装）
-		s.auditLog(audit.EventWriteResult, "failed: "+env.Error.Message)
 	}
-	return env
+	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
 }
 
 // connectCode 把连接阶段错误规整为 CONNECT_FAILED（插件未给出具体码时）。

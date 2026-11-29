@@ -34,7 +34,7 @@ const (
 	kind       = "db"
 	driver     = "oracle"
 	version    = "0.1.0"
-	sdkVersion = "0.1.0"
+	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 type manifest struct {
@@ -43,7 +43,8 @@ type manifest struct {
 	Version       string                     `json:"version"`
 	SDKVersion    string                     `json:"sdk_version"`
 	Capabilities  []string                   `json:"capabilities"`
-	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"` // ADR-016：能力 → draft-07 入参 schema
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"` // ADR-041：能力 → draft-07 出参 schema
 }
 
 type engine struct {
@@ -101,12 +102,33 @@ func norm(v any) any {
 	}
 }
 
-func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) {
-	e, err := i.connFor(req.InstanceID)
+// Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
+//
+// instanceID 是路由键（哪个实例）；params 键名与 manifest 入参 schema 一致（sql 等）。
+// 能力未实现 → SERVICE_NOT_AVAILABLE。
+func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	switch capability {
+	case "db.query":
+		return i.query(ctx, instanceID, params)
+	case "db.write":
+		return i.write(ctx, instanceID, params)
+	case "db.schema":
+		return i.schema(ctx, instanceID, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx, req.SQL)
+	rows, err := e.db.QueryContext(ctx, sqlText)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -116,7 +138,7 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	if err != nil {
 		return nil, err
 	}
-	out := &types.QueryResult{Columns: cols, Rows: [][]any{}}
+	out := map[string]any{"columns": cols, "rows": []any{}}
 	for rows.Next() {
 		raw := make([]any, len(cols))
 		dest := make([]any, len(cols))
@@ -130,19 +152,32 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 		for j, v := range raw {
 			row[j] = norm(v)
 		}
-		out.Rows = append(out.Rows, row)
+		out["rows"] = append(out["rows"].([]any), row)
 	}
-	out.RowCount = len(out.Rows)
+	out["row_count"] = len(out["rows"].([]any))
 	return out, rows.Err()
 }
 
-// Schema 返回当前用户可见的表/视图清单 + 列定义。
+// table 是 schema 结果里的一张表（本地结构，ADR-041 下不再用 types.Table）。
+type table struct {
+	Name    string
+	Kind    string
+	Columns []column
+}
+
+// column 是表的一列自省信息（本地结构，ADR-041 下不再用 types.Column）。
+type column struct {
+	Name string
+	Type string
+}
+
+// schema 返回当前用户可见的表/视图清单 + 列定义。
 //
 // Oracle 的自省视图是 user_tables（当前用户拥有的表）与 all_tab_columns（列）。
 // 只列当前用户拥有的表/视图，避免把整个实例的表都拖出来（与 sqlplus 的
 // `SELECT table_name FROM user_tables` 对齐）。
-func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
-	e, err := i.connFor(req.InstanceID)
+func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +192,7 @@ ORDER BY t.table_name, c.column_id`
 		return nil, queryErr(err)
 	}
 	defer rows.Close()
-	res := &types.SchemaResult{Tables: []types.Table{}}
+	tables := []table{}
 	idx := map[string]int{}
 	for rows.Next() {
 		var name, typ, colName, colType string
@@ -166,29 +201,44 @@ ORDER BY t.table_name, c.column_id`
 		}
 		ti, ok := idx[name]
 		if !ok {
-			ti = len(res.Tables)
+			ti = len(tables)
 			idx[name] = ti
-			res.Tables = append(res.Tables, types.Table{Name: name, Kind: strings.ToLower(typ)})
+			tables = append(tables, table{Name: name, Kind: strings.ToLower(typ)})
 		}
 		if colName != "" {
-			res.Tables[ti].Columns = append(res.Tables[ti].Columns, types.Column{Name: colName, Type: colType})
+			tables[ti].Columns = append(tables[ti].Columns, column{Name: colName, Type: colType})
 		}
 	}
-	return res, rows.Err()
+	// 转成 JSON 友好形态：tables → []any（每表 map + columns 数组）。
+	out := make([]any, 0, len(tables))
+	for _, t := range tables {
+		m := map[string]any{"name": t.Name, "kind": t.Kind}
+		cols := make([]any, 0, len(t.Columns))
+		for _, c := range t.Columns {
+			cols = append(cols, map[string]any{"name": c.Name, "type": c.Type})
+		}
+		m["columns"] = cols
+		out = append(out, m)
+	}
+	return map[string]any{"tables": out}, rows.Err()
 }
 
-// Write 执行写语句：SQL 原样交给 Oracle（DDL/DML/PL/SQL 块均支持）。
+// write 执行写语句：SQL 原样交给 Oracle（DDL/DML/PL/SQL 块均支持）。
 //
 // Oracle 没有"多语句字符串"概念（不靠分号拼接多条独立语句），批量/事务语义
 // 用 PL/SQL 块 `BEGIN … END;` 承载，由服务端执行。affected 取 ExecContext 的
 // RowsAffected（单语句口径；PL/SQL 块的 affected 由服务端返回，与 sqlplus 的
 // `n rows updated` 一致）。
-func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteResult, error) {
-	e, err := i.connFor(req.InstanceID)
+func (i *impl) write(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	sqlText, _ := params["sql"].(string)
+	if sqlText == "" {
+		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
+	}
+	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	result, err := e.db.ExecContext(ctx, req.SQL)
+	result, err := e.db.ExecContext(ctx, sqlText)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -198,7 +248,7 @@ func (i *impl) Write(ctx context.Context, req types.WriteRequest) (*types.WriteR
 			affected = n
 		}
 	}
-	return &types.WriteResult{Affected: int(affected)}, nil
+	return map[string]any{"affected": int(affected)}, nil
 }
 
 func (i *impl) Close(ctx context.Context, instanceID string) error {
@@ -269,6 +319,32 @@ func manifestJSON() manifest {
 				"type": "object",
 				"properties": {},
 				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"columns":   { "type": "array", "items": { "type": "string" } },
+					"rows":      { "type": "array", "items": { "type": "array" } },
+					"row_count": { "type": "integer" }
+				},
+				"required": ["columns", "rows", "row_count"]
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"affected": { "type": "integer" }
+				},
+				"required": ["affected"]
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"tables": { "type": "array", "items": { "type": "object" } }
+				},
+				"required": ["tables"]
 			}`),
 		},
 	}

@@ -218,10 +218,23 @@ instances:
 // ---- UNKNOWN_INSTANCE 语义（03 §3.1：exit 2） ----
 
 func TestUnknownInstance(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("需要插件构建")
+	}
 	home := newTestHome(t)
-	writeConfig(t, home, `version: 1
-instances: []
-`)
+	// 元驱动命令树由 config 实例 + manifest 生成：必须先有一个已安装插件的
+	// db instance，`db query` 命令才会出现；再用不存在的 instance 名触发 L1 解析。
+	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
+	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	dbPath := filepath.Join(home, "demo.db")
+	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
+	writeConfig(t, home, fmt.Sprintf(`version: 1
+instances:
+  - id: demo
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+`, dsn))
 	out, code := runCLI("--home", home, "db", "query", "--instance", "ghost", "--sql", "SELECT 1")
 	m := parseEnv(t, out)
 	errObj, _ := m["error"].(map[string]any)

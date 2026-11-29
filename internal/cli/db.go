@@ -1,34 +1,19 @@
 package cli
 
 import (
-	"strings"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
 	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
 )
 
-// newDBCmd: `loom db query|write|schema --instance <name> [--sql ...]`。
+// 本文件是命令面的**协议级辅助函数**（不绑定任何具体能力）。
 //
-// query / write 的区别是**结果形态**，不是权限：query 期望结果集（columns+rows），
-// write 期望受影响行数（affected）。两者都可执行驱动支持的任何语句——
-// 能否写由数据库账号权限决定，loom 不预判。
-func newDBCmd() *cobra.Command {
-	root := &cobra.Command{
-		Use:   "db",
-		Short: "数据库能力（query/write/schema）",
-	}
-	q := &cobra.Command{Use: "query", Short: "执行并返回结果集（SELECT 等）", RunE: runDBQuery}
-	w := &cobra.Command{Use: "write", Short: "执行并返回受影响行数（DML/DDL 等）", RunE: runDBWrite}
-	s := &cobra.Command{Use: "schema", Short: "读取库表结构", RunE: runDBSchema}
-	q.Flags().String("sql", "", "SQL 语句")
-	w.Flags().String("sql", "", "SQL 语句")
-	root.AddCommand(q, w, s)
-	return root
-}
+// ADR-041（元驱动）：能力命令（loom db query 等）已由 dynamic.go 从 manifest
+// 动态生成，本文件不再硬编码 newDBCmd/runDBQuery 等。这里只保留被 session、
+// dynamic、echo 等共用的「协议级」小工具：实例查找、超时解析、能力名成员判断、
+// 实例路由键构造。
 
 // findInstance 按 ID 查找实例。
 func findInstance(cfg *config.File, id string) *config.Instance {
@@ -40,100 +25,7 @@ func findInstance(cfg *config.File, id string) *config.Instance {
 	return nil
 }
 
-// requireSQLText 是参数形状校验：SQL 文本必须非空。
-// 先于 bind，故空 --sql 直接 BAD_ARGUMENT，不因插件缺失被掩盖成 PLUGIN_UNAVAILABLE。
-func (s *session) requireSQLText(sqlText string) *envelope.Envelope {
-	if strings.TrimSpace(sqlText) == "" {
-		return s.fail("BAD_ARGUMENT", "--sql 必须提供非空语句")
-	}
-	return nil
-}
-
-// runDBQuery: `loom db query --instance <x> --sql "..."`。
-func runDBQuery(cmd *cobra.Command, args []string) error {
-	sqlText, _ := cmd.Flags().GetString("sql")
-	s, fail := newSession(cmd, "db", "db.query", instanceFlag(cmd))
-	if fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	defer s.cancel()
-
-	if fail := s.requireSQLText(sqlText); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	if fail := s.bind(); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		// result 直接是 SDK 类型：schema 由同一类型反射推导（outschema.go），
-		// 这里再手写一份 map 就会变成第二份事实来源。
-		return cl.RPC().Query(s.ctx, types.QueryRequest{
-			InstanceRequest: s.instReq(), SQL: sqlText,
-		})
-	}))
-	return nil
-}
-
-// runDBWrite: `loom db write --instance <x> --sql "..."`。
-// SQL 原样下发：多语句/复合语句由驱动原生执行，宿主不切分。
-func runDBWrite(cmd *cobra.Command, args []string) error {
-	sqlText, _ := cmd.Flags().GetString("sql")
-	s, fail := newSession(cmd, "db", "db.write", instanceFlag(cmd))
-	if fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	defer s.cancel()
-
-	if fail := s.requireSQLText(sqlText); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	if fail := s.bind(); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	envelope.Emit(s.runWrite(sqlText, func(cl *runtime.Client) (any, error) {
-		return cl.RPC().Write(s.ctx, types.WriteRequest{
-			InstanceRequest: s.instReq(),
-			SQL:             sqlText,
-		})
-	}))
-	return nil
-}
-
-// runDBSchema: `loom db schema --instance <x>`。
-func runDBSchema(cmd *cobra.Command, args []string) error {
-	s, fail := newSession(cmd, "db", "db.schema", instanceFlag(cmd))
-	if fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	defer s.cancel()
-
-	if fail := s.bind(); fail != nil {
-		envelope.Emit(fail)
-		return nil
-	}
-	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
-		return cl.RPC().Schema(s.ctx, types.SchemaRequest{InstanceRequest: s.instReq()})
-	}))
-	return nil
-}
-
-// ---- 辅助 ----
-
-// instReq 构造公共请求头（instance 路由键 + 宿主 deadline）。
-func (s *session) instReq() types.InstanceRequest {
-	return types.InstanceRequest{
-		InstanceID:       s.instance,
-		DeadlineUnixNano: deadline(s.ctx),
-	}
-}
-
+// mustTimeout 解析 --timeout（缺省 30s）。
 func mustTimeout(cmd *cobra.Command) (d time.Duration) {
 	v, _ := cmd.Flags().GetString("timeout")
 	d, err := parseTimeout(v)
@@ -143,6 +35,7 @@ func mustTimeout(cmd *cobra.Command) (d time.Duration) {
 	return d
 }
 
+// hasCap 判断能力名是否在插件声明列表里（线性扫描，能力数少）。
 func hasCap(caps []string, capability string) bool {
 	for _, c := range caps {
 		if c == capability {
@@ -150,4 +43,12 @@ func hasCap(caps []string, capability string) bool {
 		}
 	}
 	return false
+}
+
+// instReq 构造公共请求头（instance 路由键 + 宿主 deadline）。
+func (s *session) instReq() types.InstanceRequest {
+	return types.InstanceRequest{
+		InstanceID:       s.instance,
+		DeadlineUnixNano: deadline(s.ctx),
+	}
 }

@@ -192,11 +192,11 @@ instances:
 	}
 }
 
-// TestSchemaLegacyNoConfigSchema 旧插件不声明 config_schemas（或二进制缺失走 inferCaps
-// 兜底）→ schema 仍输出 $schema/output，properties 省略（ADR-016 向后兼容）。
-func TestSchemaLegacyNoConfigSchema(t *testing.T) {
+// TestSchemaMissingPlugin 插件二进制缺失 → 能力不进 schema（ADR-041 自省必须真实，
+// 不虚构不存在的服务）。schema db.query 返回 SERVICE_NOT_AVAILABLE。
+func TestSchemaMissingPlugin(t *testing.T) {
 	home := newTestHome(t)
-	// 二进制不存在 → serviceCatalog 走 inferCaps 兜底，无 config_schemas
+	// 二进制不存在 → serviceCatalog 跳过该实例，能力不进 services
 	writeConfig(t, home, `version: 1
 instances:
   - id: demo
@@ -204,22 +204,16 @@ instances:
     config: {}
 `)
 	out, code := runCLI("--home", home, "schema", "db.query")
-	if code != 0 {
-		t.Fatalf("schema db.query exit=%d out=%s", code, out)
+	if code == 0 {
+		t.Fatalf("schema db.query should fail (plugin missing), got exit=%d out=%s", code, out)
 	}
 	m := parseEnv(t, out)
-	res, _ := m["result"].(map[string]any)
-	if res["$schema"] != "http://json-schema.org/draft-07/schema#" {
-		t.Errorf("$schema=%v", res["$schema"])
+	if m["ok"] != false {
+		t.Fatalf("schema db.query must fail when plugin missing: %v", m)
 	}
-	if _, has := res["properties"]; has {
-		t.Errorf("legacy schema without config_schemas must omit properties: %v", res)
-	}
-	if res["output"] == nil {
-		t.Errorf("output must be synthesized: %v", res)
-	}
-	if _, has := res["readonly"]; has {
-		t.Errorf("legacy schema must not claim readonly: %v", res)
+	errObj, _ := m["error"].(map[string]any)
+	if errObj["code"] != "SERVICE_NOT_AVAILABLE" {
+		t.Errorf("error.code=%v (want SERVICE_NOT_AVAILABLE)", errObj["code"])
 	}
 }
 

@@ -148,16 +148,15 @@ func TestSFTPRoundTrip(t *testing.T) {
 	i := connect(t, ts, nil)
 
 	// 写（服务端 jail 内相对路径）
-	wres, err := i.Write(context.Background(), types.FileWriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/sub/hello.txt",
-		Data:            []byte("hello sftp"),
+	wres, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": "/srv/uploads/sub/hello.txt",
+		"data": "hello sftp",
 	})
 	if err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if wres.Affected != len("hello sftp") {
-		t.Errorf("affected=%d", wres.Affected)
+	if wres.(map[string]any)["affected"] != len("hello sftp") {
+		t.Errorf("affected=%v", wres.(map[string]any)["affected"])
 	}
 	// 真的落到服务端工作目录
 	onDisk := filepath.Join(ts.dir, "sub", "hello.txt")
@@ -166,37 +165,37 @@ func TestSFTPRoundTrip(t *testing.T) {
 	}
 
 	// 读
-	rd, err := i.Open(context.Background(), types.OpenRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/sub/hello.txt",
-		MaxBytes:        1024,
+	rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
+		"path":      "/srv/uploads/sub/hello.txt",
+		"max_bytes": int64(1024),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if string(rd.Data) != "hello sftp" {
-		t.Errorf("data=%q", rd.Data)
+	rd := rdres.(map[string]any)
+	data, _ := base64.StdEncoding.DecodeString(rd["data"].(string))
+	if string(data) != "hello sftp" {
+		t.Errorf("data=%q", data)
 	}
-	if rd.Trunc {
+	if rd["trunc"].(bool) {
 		t.Error("must not truncate")
 	}
 
 	// 列
-	ls, err := i.List(context.Background(), types.ListRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/sub",
+	lsres, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{
+		"path": "/srv/uploads/sub",
 	})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if len(ls.Entries) != 1 || ls.Entries[0].Name != "hello.txt" || ls.Entries[0].IsDir {
-		t.Fatalf("entries=%+v", ls.Entries)
+	entries := lsres.(map[string]any)["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["name"] != "hello.txt" || entries[0].(map[string]any)["is_dir"].(bool) {
+		t.Fatalf("entries=%+v", entries)
 	}
 
 	// 删
-	if _, err := i.Delete(context.Background(), types.DeleteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/sub/hello.txt",
+	if _, err := i.Invoke(context.Background(), "demo", "file.delete", map[string]any{
+		"path": "/srv/uploads/sub/hello.txt",
 	}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
@@ -209,23 +208,23 @@ func TestSFTPRoundTrip(t *testing.T) {
 func TestSFTPTruncate(t *testing.T) {
 	ts := startServer(t)
 	i := connect(t, ts, nil)
-	if _, err := i.Write(context.Background(), types.FileWriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/big.txt",
-		Data:            []byte("0123456789"),
+	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": "/srv/uploads/big.txt",
+		"data": "0123456789",
 	}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	rd, err := i.Open(context.Background(), types.OpenRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/big.txt",
-		MaxBytes:        4,
+	rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
+		"path":      "/srv/uploads/big.txt",
+		"max_bytes": int64(4),
 	})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if string(rd.Data) != "0123" || !rd.Trunc {
-		t.Fatalf("data=%q trunc=%v", rd.Data, rd.Trunc)
+	rd := rdres.(map[string]any)
+	data, _ := base64.StdEncoding.DecodeString(rd["data"].(string))
+	if string(data) != "0123" || !rd["trunc"].(bool) {
+		t.Fatalf("data=%q trunc=%v", data, rd["trunc"])
 	}
 }
 
@@ -236,10 +235,9 @@ func TestSFTPOffsetPagination(t *testing.T) {
 	ts := startServer(t)
 	i := connect(t, ts, nil)
 	const content = "0123456789"
-	if _, err := i.Write(context.Background(), types.FileWriteRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads/page.txt",
-		Data:            []byte(content),
+	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": "/srv/uploads/page.txt",
+		"data": content,
 	}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -251,23 +249,24 @@ func TestSFTPOffsetPagination(t *testing.T) {
 		if pages > 10 {
 			t.Fatal("pagination did not terminate")
 		}
-		rd, err := i.Open(context.Background(), types.OpenRequest{
-			InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-			Path:            "/srv/uploads/page.txt",
-			Offset:          off,
-			MaxBytes:        4,
+		rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
+			"path":      "/srv/uploads/page.txt",
+			"offset":    off,
+			"max_bytes": int64(4),
 		})
 		if err != nil {
 			t.Fatalf("open(offset=%d): %v", off, err)
 		}
-		if rd.Offset != off {
-			t.Errorf("offset echo = %d, want %d", rd.Offset, off)
+		rd := rdres.(map[string]any)
+		if rd["offset"] != off {
+			t.Errorf("offset echo = %v, want %d", rd["offset"], off)
 		}
-		got = append(got, rd.Data...)
-		if !rd.Trunc {
+		data, _ := base64.StdEncoding.DecodeString(rd["data"].(string))
+		got = append(got, data...)
+		if !rd["trunc"].(bool) {
 			break
 		}
-		off += int64(len(rd.Data))
+		off += int64(len(data))
 	}
 	if string(got) != content {
 		t.Fatalf("paged content = %q, want %q", got, content)
@@ -279,10 +278,9 @@ func TestSFTPRootEscapeRejected(t *testing.T) {
 	ts := startServer(t)
 	// 即便宿主被绕过（这里直接调插件），插件也必须拒绝 root 外路径
 	i := connect(t, ts, nil)
-	_, err := i.Open(context.Background(), types.OpenRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/etc/passwd",
-		MaxBytes:        128,
+	_, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
+		"path":      "/etc/passwd",
+		"max_bytes": int64(128),
 	})
 	pe, ok := err.(*types.PluginError)
 	if !ok || pe.Code != types.ErrPathViolation {
@@ -295,9 +293,8 @@ func TestSFTPHostKeyPinning(t *testing.T) {
 	ts := startServer(t)
 	// 正确主机密钥 → 连接成功
 	i := connect(t, ts, map[string]string{"host_key": ts.hostKeyB64})
-	if _, err := i.List(context.Background(), types.ListRequest{
-		InstanceRequest: types.InstanceRequest{InstanceID: "demo"},
-		Path:            "/srv/uploads",
+	if _, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{
+		"path": "/srv/uploads",
 	}); err != nil {
 		t.Fatalf("list with pinned host key: %v", err)
 	}
@@ -344,6 +341,9 @@ func TestManifestContract(t *testing.T) {
 	for _, c := range m.Capabilities {
 		if _, ok := m.ConfigSchemas[c]; !ok {
 			t.Errorf("%q missing config_schemas (ADR-016)", c)
+		}
+		if _, ok := m.OutputSchemas[c]; !ok {
+			t.Errorf("%q missing output_schemas (ADR-041)", c)
 		}
 	}
 }
