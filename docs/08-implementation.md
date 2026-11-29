@@ -161,7 +161,7 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,276,608 B ≈ 6.0MB**，ADR-011）
+  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（实测 **6,279,168 B ≈ 6.0MB**，ADR-011）
   - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07（$schema/properties/required/output/instances，ADR-016）
   - [x] `loom status` 显示插件 discovered/ready（生命周期状态机）
   - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）
@@ -191,7 +191,8 @@ const (
   - [x] **db-postgres**：pgx v5；`pgx.QueryExecModeSimpleProtocol`（整串 SQL 原样给 PG，与 psql 一致）；无任何只读参数注入（`TestBuildConnConfigSimpleProtocol` 断言）；连接失败 → `CONNECT_FAILED`(5)，语句失败 → `GENERIC`(1) 且 message 为 PG 原文
   - [x] **db-redis**：`redis/go-redis/v9` 真连 `ConnConfig.DSN`（无本地替代后端，ADR-024）；命令按行（redis-cli 批模式）；`affected` = 成功命令条数；权限归 Redis ACL；错误原文透传
   - [x] **mq-kafka**：kafka-go；`Consume` 一次性有界（`MaxMessages`≤1000 + `Wait` 语义时限，ADR-009）；`Publish` 无插件侧授权拒绝（权限归 Kafka ACL）
-  - [x] **file-sftp**：pkg/sftp + x/crypto/ssh；插件单测起真实 SSH 服务端验证 write→list→open→delete、`MaxBytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning、缺凭据 fail-closed；宿主 `pathroot.Within` 在插件未安装时即拒越界（ADR-020）
+  - [x] **mq-kafka 安全层（ADR-034）**：SASL（`plain` / `scram-sha-256` / `scram-sha-512`）与 TLS（`true` / `skip-verify` / `tls_ca`）由**插件**按 config 构造，宿主源码零 `sasl`/`tls` 字样；探测与收发共用同一 `Dialer`（配错密码在 Connect 即暴露）；`buildDialer` 纯函数 6 项单测
+  - [x] **file-sftp**：pkg/sftp + x/crypto/ssh；插件单测起真实 SSH 服务端验证 write→list→open→delete、`MaxBytes` 截断、**`offset` 分块续读**（`TestSFTPOffsetPagination` 翻页拼回完整文件，ADR-033）、root 越界 `PATH_VIOLATION`、host key pinning、缺凭据 fail-closed；宿主 `pathroot.Within` 在插件未安装时即拒越界（ADR-020）
   - [x] 插件独立 module + import 审查：6 个插件 module 均不 require 宿主、不互 require，源码不 import `internal|cmd`（CI grep 门禁）
   - [x] 新增驱动零宿主改动：db-postgres / mq-kafka / file-sftp 三个 module 从零接入，宿主仅复用既有 L1–L5，无 driver 分支
   - [x] **`db query` / `db write` 只是结果形态**：CLI E2E 用 `db.query` 执行写命令（Redis `SET`）成功 → 证明通道不承载权限
@@ -219,7 +220,7 @@ const (
   - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索
   - [x] 脱敏：DSN 中密码在信封/stderr/审计中替换为 `***`
   - [ ] **审计接线**：`boundary_deny` / `write_invoke` / `write_result` / `credential_load` 从执行路径写入（当前只有 store + 读侧命令）
-  - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`）、`--max-messages`（1..1000）已生效；行数上限不设（`QueryRequest.Limit` 已按 ADR-032 删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
+  - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`QueryRequest.Limit` 已按 ADR-032 删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）
   - [x] 出参契约：`output` 由 SDK 结果类型反射推导，命令面直接返回 SDK 类型（一份事实，ADR-031）
   - [ ] 三平台 CI：golden + 体积 + CGO=0 全绿
 

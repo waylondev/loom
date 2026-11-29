@@ -227,7 +227,7 @@ func (i *impl) List(ctx context.Context, req types.ListRequest) (*types.ListResu
 	return out, nil
 }
 
-// Open 读文件（内容截断到 MaxBytes，05 §3.6）。
+// Open 从 Offset 起读一块（≤ MaxBytes）。大文件靠 Offset 翻页读完（ADR-033）。
 func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResult, error) {
 	c, err := i.get(req.InstanceID)
 	if err != nil {
@@ -243,6 +243,13 @@ func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResu
 	}
 	defer f.Close()
 
+	// 定位交给三方库（ADR-033：Seek 归 pkg/sftp，插件只做语义翻译）
+	if req.Offset > 0 {
+		if _, serr := f.Seek(req.Offset, io.SeekStart); serr != nil {
+			return nil, fsErr("seek", req.Path, serr)
+		}
+	}
+
 	limit := int64(req.MaxBytes)
 	if limit <= 0 {
 		limit = 1 << 20 // 05 §3.6 默认 1MB
@@ -252,7 +259,7 @@ func (i *impl) Open(ctx context.Context, req types.OpenRequest) (*types.ReadResu
 	if rerr != nil {
 		return nil, fsErr("read", req.Path, rerr)
 	}
-	res := &types.ReadResult{}
+	res := &types.ReadResult{Offset: req.Offset}
 	if int64(len(buf)) > limit {
 		res.Data = buf[:limit]
 		res.Trunc = true

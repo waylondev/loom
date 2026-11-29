@@ -123,10 +123,11 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 
 | 参数 | 上限 | 执行位置 |
 |---|---|---|
-| `db.query` 结果行数 | 驱动/调用方自决（`limit` 字段可传，0=不限） | 插件 |
-| `file open --max-bytes` | 1..16MB，默认 1MB | 宿主（参数形状）+ 插件（读取长度） |
+| `db.query` 结果行数 | **不设**——要限制行数就写进 SQL 的 `LIMIT`；宿主既不截断也不改写（ADR-032） | 目标系统 |
+| `file open --max-bytes` | 1..16 MiB，默认 1 MiB（**单块**上限，非能力上界） | 宿主（参数形状）+ 插件（读取长度） |
+| `file open --offset` | ≥0（配合 `trunc` 翻页读完任意大小文件，ADR-033） | 宿主（参数形状）+ 插件（交给库 `Seek`） |
 | `mq consume --max-messages` | 1..1000 | 宿主（参数形状） |
-| `mq publish --value` | ≤1MB | 宿主（参数形状）+ 插件 |
+| `mq publish --value` | ≤1 MiB | 宿主（参数形状）+ 插件 |
 | 命令超时 | 默认 30s（`--timeout`） | 宿主（ctx deadline）→ SDK 重建可取消 ctx |
 
 这些是**参数形状校验**（`BAD_ARGUMENT`），不是权限判定。

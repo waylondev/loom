@@ -12,6 +12,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,8 @@ import (
 	"github.com/loom-cli/loom-sdk/plugin"
 	"github.com/loom-cli/loom-sdk/types"
 	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/sasl/scram"
 )
 
 const (
@@ -52,6 +56,9 @@ type conn struct {
 	group       string
 	topicPrefix string
 	partition   int
+	// dialer 承载安全层（TLS / SASL）。Consume 与 Publish 共用它，
+	// 保证"能连上"和"能收发"走同一套凭据（ADR-034）。
+	dialer *kafka.Dialer
 }
 
 // impl 是 mq 能力实现（通配实例 "*"）。
@@ -79,7 +86,12 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		part = n
 	}
 	// 可达性探测：与第一个 broker 建连（失败 → CONNECT_FAILED，E 结尾的码由宿主映射 exit 5）
-	d := &kafka.Dialer{Timeout: cfg.Timeout}
+	// 探测走同一个 dialer，因此 TLS 握手与 SASL 鉴权也在这一步被真实验证——
+	// 配错密码不会拖到第一次收发才暴露。
+	d, err := buildDialer(cfg)
+	if err != nil {
+		return err
+	}
 	c, err := d.DialContext(ctx, "tcp", brokers[0])
 	if err != nil {
 		return types.E(types.ErrConnectFailed, err.Error())
@@ -93,8 +105,78 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		group:       cfg.Params["group"],
 		topicPrefix: cfg.Params["topic_prefix"],
 		partition:   part,
+		dialer:      d,
 	}
 	return nil
+}
+
+// buildDialer 按 instance config 构造带安全层的 dialer（ADR-034）。
+//
+// 归属裁决（02 §2.3 第 1 问）：SASL/TLS 只对 Kafka 成立 → 属**插件**知识，
+// 宿主源码不出现 sasl/tls 字样。机制实现由三方库提供（kafka-go/sasl），
+// 插件不复刻。sasl_password 里若写 `@name`，那是宿主已解析后的明文
+// （凭据引用解析属宿主，ADR-003/T9）。
+func buildDialer(cfg types.ConnConfig) (*kafka.Dialer, error) {
+	d := &kafka.Dialer{Timeout: cfg.Timeout}
+
+	// ---- TLS ----
+	switch mode := strings.ToLower(strings.TrimSpace(cfg.Params["tls"])); mode {
+	case "", "false", "0", "off":
+		// 明文（内网/本地 broker）
+	case "true", "on", "1", "require":
+		d.TLS = &tls.Config{}
+	case "skip-verify":
+		// 仅用于自签证书的联调环境；生产应配 tls_ca
+		d.TLS = &tls.Config{InsecureSkipVerify: true}
+	default:
+		return nil, types.E(types.ErrBadArgument,
+			"tls 必须是 true/false/skip-verify 之一，收到 "+mode)
+	}
+	if d.TLS != nil {
+		if caPath := strings.TrimSpace(cfg.Params["tls_ca"]); caPath != "" {
+			pem, rerr := os.ReadFile(caPath)
+			if rerr != nil {
+				return nil, types.E(types.ErrBadArgument, rerr.Error())
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, types.E(types.ErrBadArgument, "tls_ca 不含有效 PEM 证书: "+caPath)
+			}
+			d.TLS.RootCAs = pool
+		}
+	}
+
+	// ---- SASL ----
+	mech := strings.ToLower(strings.TrimSpace(cfg.Params["sasl_mechanism"]))
+	if mech == "" {
+		return d, nil // 无 SASL（PLAINTEXT / SSL）
+	}
+	user := cfg.Params["sasl_user"]
+	pass := cfg.Params["sasl_password"]
+	if user == "" || pass == "" {
+		return nil, types.E(types.ErrCredentialNotFound,
+			"sasl_mechanism="+mech+" 需要同时提供 sasl_user 与 sasl_password")
+	}
+	switch mech {
+	case "plain":
+		d.SASLMechanism = plain.Mechanism{Username: user, Password: pass}
+	case "scram-sha-256":
+		m, merr := scram.Mechanism(scram.SHA256, user, pass)
+		if merr != nil {
+			return nil, types.E(types.ErrBadArgument, merr.Error())
+		}
+		d.SASLMechanism = m
+	case "scram-sha-512":
+		m, merr := scram.Mechanism(scram.SHA512, user, pass)
+		if merr != nil {
+			return nil, types.E(types.ErrBadArgument, merr.Error())
+		}
+		d.SASLMechanism = m
+	default:
+		return nil, types.E(types.ErrBadArgument,
+			"sasl_mechanism 必须是 plain / scram-sha-256 / scram-sha-512 之一，收到 "+mech)
+	}
+	return d, nil
 }
 
 // parseBrokers 解析 brokers（逗号/分号分隔；容忍空项与空格）。
@@ -148,6 +230,7 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 		MaxBytes:    1 << 20,
 		MaxWait:     minDuration(wait, 500*time.Millisecond),
 		StartOffset: kafka.FirstOffset,
+		Dialer:      c.dialer, // 安全层与探测一致（ADR-034）
 	}
 	// 无 group 时用单分区读（partition 参数），有 group 时交给组协调
 	if c.group == "" {
@@ -198,7 +281,7 @@ func (i *impl) Publish(ctx context.Context, req types.PublishRequest) (*types.Pu
 	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
-	leader, err := kafka.DialLeader(ctx, "tcp", c.brokers[0], topic, c.partition)
+	leader, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, c.partition)
 	if err != nil {
 		return nil, types.E(types.ErrConnectFailed, err.Error())
 	}

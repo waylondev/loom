@@ -34,7 +34,9 @@ func TestOutputSchemaContract(t *testing.T) {
 		{"mq.consume", []string{"messages"}, nil},
 		{"mq.publish", []string{"partition", "offset"}, nil},
 		{"file.list", []string{"entries"}, nil},
-		{"file.open", []string{"data"}, []string{"trunc", "offset"}},
+		// file.open 的 offset 是续读凭据，恒出现（ADR-033）：agent 据此推进翻页，
+		// 不需要"字段缺失就假定 0"的防御分支。
+		{"file.open", []string{"data", "offset"}, []string{"trunc"}},
 		{"file.write", []string{"affected"}, nil},
 		{"file.delete", []string{"deleted"}, nil},
 		{"echo.echo", []string{"message"}, nil},

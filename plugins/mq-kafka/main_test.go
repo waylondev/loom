@@ -123,3 +123,109 @@ func TestManifestContract(t *testing.T) {
 		}
 	}
 }
+
+// ---- ADR-034：SASL/TLS 由插件构造 ----
+//
+// buildDialer 是纯函数（不拨号），因此能在无 broker 的环境里验证安全层构造：
+// 机制解析、凭据校验、TLS 模式。这是"公网托管 Kafka 能不能连"的最小证据。
+
+func TestBuildDialerPlaintext(t *testing.T) {
+	d, err := buildDialer(types.ConnConfig{Params: map[string]string{}})
+	if err != nil {
+		t.Fatalf("plaintext should not fail: %v", err)
+	}
+	if d.SASLMechanism != nil || d.TLS != nil {
+		t.Fatalf("plaintext must set no SASL/TLS: sasl=%v tls=%v", d.SASLMechanism, d.TLS)
+	}
+}
+
+func TestBuildDialerSASL(t *testing.T) {
+	cases := []struct {
+		mech string
+		want string // Mechanism.Name() 前缀
+	}{
+		{"plain", "PLAIN"},
+		{"PLAIN", "PLAIN"}, // 大小写不敏感
+		{"scram-sha-256", "SCRAM-SHA-256"},
+		{"scram-sha-512", "SCRAM-SHA-512"},
+	}
+	for _, c := range cases {
+		t.Run(c.mech, func(t *testing.T) {
+			d, err := buildDialer(types.ConnConfig{Params: map[string]string{
+				"sasl_mechanism": c.mech,
+				"sasl_user":      "u",
+				"sasl_password":  "p",
+			}})
+			if err != nil {
+				t.Fatalf("buildDialer(%s): %v", c.mech, err)
+			}
+			if d.SASLMechanism == nil {
+				t.Fatal("SASLMechanism is nil")
+			}
+			if got := d.SASLMechanism.Name(); got != c.want {
+				t.Errorf("mechanism = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestBuildDialerSASLMissingCredential(t *testing.T) {
+	_, err := buildDialer(types.ConnConfig{Params: map[string]string{
+		"sasl_mechanism": "plain",
+		"sasl_user":      "u", // 缺 password
+	}})
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrCredentialNotFound {
+		t.Fatalf("code=%v (want CREDENTIAL_NOT_FOUND)", err)
+	}
+}
+
+func TestBuildDialerInvalidMechanism(t *testing.T) {
+	_, err := buildDialer(types.ConnConfig{Params: map[string]string{
+		"sasl_mechanism": "gssapi",
+		"sasl_user":      "u",
+		"sasl_password":  "p",
+	}})
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("code=%v (want BAD_ARGUMENT)", err)
+	}
+}
+
+func TestBuildDialerTLS(t *testing.T) {
+	d, err := buildDialer(types.ConnConfig{Params: map[string]string{"tls": "true"}})
+	if err != nil {
+		t.Fatalf("tls=true: %v", err)
+	}
+	if d.TLS == nil || d.TLS.InsecureSkipVerify {
+		t.Fatalf("tls=true must verify: cfg=%+v", d.TLS)
+	}
+
+	d, err = buildDialer(types.ConnConfig{Params: map[string]string{"tls": "skip-verify"}})
+	if err != nil {
+		t.Fatalf("tls=skip-verify: %v", err)
+	}
+	if d.TLS == nil || !d.TLS.InsecureSkipVerify {
+		t.Fatalf("skip-verify must set InsecureSkipVerify: cfg=%+v", d.TLS)
+	}
+
+	if _, err = buildDialer(types.ConnConfig{Params: map[string]string{"tls": "yes"}}); err == nil {
+		t.Fatal("invalid tls mode must fail")
+	}
+}
+
+// TestBuildDialerSASLSSL 组合：托管 Kafka 的标准形态（SASL_SSL）。
+func TestBuildDialerSASLSSL(t *testing.T) {
+	d, err := buildDialer(types.ConnConfig{Params: map[string]string{
+		"tls":            "true",
+		"sasl_mechanism": "scram-sha-512",
+		"sasl_user":      "u",
+		"sasl_password":  "p",
+	}})
+	if err != nil {
+		t.Fatalf("SASL_SSL: %v", err)
+	}
+	if d.TLS == nil || d.SASLMechanism == nil {
+		t.Fatalf("SASL_SSL needs both: tls=%v sasl=%v", d.TLS, d.SASLMechanism)
+	}
+}

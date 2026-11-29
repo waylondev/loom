@@ -119,7 +119,8 @@ func newFileCmd() *cobra.Command {
 	list.Flags().String("path", "", "目录路径（相对 root）")
 	open := &cobra.Command{Use: "open", Short: "读取文件", RunE: runFileOpen}
 	open.Flags().String("path", "", "文件路径（相对 root）")
-	open.Flags().Int("max-bytes", 1<<20, "最大读取字节（≤16MB）")
+	open.Flags().Int("max-bytes", 1<<20, "单块最大字节（≤16MB；大文件用 --offset 翻页）")
+	open.Flags().Int64("offset", 0, "起始字节偏移（0=从头）")
 	write := &cobra.Command{Use: "write", Short: "写入文件", RunE: runFileWrite}
 	write.Flags().String("path", "", "文件路径（相对 root）")
 	write.Flags().String("data", "", "文件内容")
@@ -166,10 +167,11 @@ func runFileList(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// runFileOpen 读取文件（上限 16MB）。
+// runFileOpen 读取文件（单块 ≤16MB，可用 --offset 翻页读完任意大小文件，ADR-033）。
 func runFileOpen(cmd *cobra.Command, args []string) error {
 	path, _ := cmd.Flags().GetString("path")
 	maxBytes, _ := cmd.Flags().GetInt("max-bytes")
+	offset, _ := cmd.Flags().GetInt64("offset")
 	s, fail := newSession(cmd, "file", "file.open", instanceFlag(cmd))
 	if fail != nil {
 		envelope.Emit(fail)
@@ -182,8 +184,14 @@ func runFileOpen(cmd *cobra.Command, args []string) error {
 		envelope.Emit(fail)
 		return nil
 	}
+	// 单块上限属 agent 契约（§2.2）：一个信封装不下无限内容。
+	// 它不是能力上界——文件再大也能靠 --offset 翻页读完。
 	if maxBytes <= 0 || maxBytes > 16<<20 {
 		envelope.Emit(s.fail("BAD_ARGUMENT", "--max-bytes 必须在 1..16777216"))
+		return nil
+	}
+	if offset < 0 {
+		envelope.Emit(s.fail("BAD_ARGUMENT", "--offset 不能为负"))
 		return nil
 	}
 	if fail := s.bind(); fail != nil {
@@ -192,7 +200,7 @@ func runFileOpen(cmd *cobra.Command, args []string) error {
 	}
 	envelope.Emit(s.run(func(cl *runtime.Client) (any, error) {
 		return cl.RPC().Open(s.ctx, types.OpenRequest{
-			InstanceRequest: s.instReq(), Path: norm, MaxBytes: maxBytes,
+			InstanceRequest: s.instReq(), Path: norm, Offset: offset, MaxBytes: maxBytes,
 		})
 	}))
 	return nil
