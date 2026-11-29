@@ -116,6 +116,11 @@ type MQPublish interface {
 }
 ```
 
+- **消费位置由入参决定（ADR-035）**：`ConsumeRequest.Group`（消费组，走 broker 组位置）与
+  `Offset`（`*int64` 显式绝对起点）由调用方给、插件透传，插件**不替调用方选 offset/group 路线**；
+  两者都未给则用驱动默认最早。`ConsumeResult.NextOffset` 回传**不透明游标**（本批末条 +1 / 空批回显
+  起点 / 未指定 -1），供调用方作为下一次 `Offset` 续读——宿主不解释该值含义（同 `file.open --offset`）。
+
 ### 4.3 文件插件
 
 ```go

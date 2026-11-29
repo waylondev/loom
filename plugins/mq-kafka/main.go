@@ -203,6 +203,52 @@ func (i *impl) get(instanceID string) (*conn, error) {
 	return c, nil
 }
 
+// readerConfig 组装单次消费的 Reader 配置。
+//
+// 位置**完全由入参决定**，插件不替调用方选路线：
+//   - 给了 group（入参优先于 instance 默认组）→ 走 broker 组位置，StartOffset 只是
+//     组内无 committed 时的 fallback（kafka-go 的既有语义，不在这里改写）；
+//   - 给了 offset → 显式绝对值起点（per-partition）；
+//   - 都没给 → kafka.FirstOffset（分区最早可用）。
+//
+// 抽成纯函数是为了能单测这层"谁覆盖谁"，不必起真实 broker。
+func readerConfig(c *conn, topic, groupOverride string, offset *int64, wait time.Duration) kafka.ReaderConfig {
+	group := c.group
+	if groupOverride != "" {
+		group = groupOverride
+	}
+	start := kafka.FirstOffset
+	if offset != nil {
+		start = *offset
+	}
+	cfg := kafka.ReaderConfig{
+		Brokers:     c.brokers,
+		GroupID:     group,
+		Topic:       topic,
+		MinBytes:    1,
+		MaxBytes:    1 << 20,
+		MaxWait:     minDuration(wait, 500*time.Millisecond),
+		StartOffset: start,
+		Dialer:      c.dialer, // 安全层与探测一致（ADR-034）
+	}
+	if group == "" {
+		cfg.Partition = c.partition // 无组 = 单分区直读
+	}
+	return cfg
+}
+
+// nextCursor 计算回给调用方的不透明游标：有消息取最后一条 +1，
+// 空批回显请求起点，起点未指定则 -1（无明确位置）。宿主不解释这个值。
+func nextCursor(reqOffset *int64, lastOffset int64, got int) int64 {
+	if got > 0 {
+		return lastOffset + 1
+	}
+	if reqOffset != nil {
+		return *reqOffset
+	}
+	return -1
+}
+
 // Consume 在 wait 窗口内最多取 MaxMessages 条（ADR-009 一次性有界）。
 func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.ConsumeResult, error) {
 	c, err := i.get(req.InstanceID)
@@ -222,27 +268,15 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 		wait = 5 * time.Second
 	}
 
-	cfg := kafka.ReaderConfig{
-		Brokers:     c.brokers,
-		GroupID:     c.group,
-		Topic:       topic,
-		MinBytes:    1,
-		MaxBytes:    1 << 20,
-		MaxWait:     minDuration(wait, 500*time.Millisecond),
-		StartOffset: kafka.FirstOffset,
-		Dialer:      c.dialer, // 安全层与探测一致（ADR-034）
-	}
-	// 无 group 时用单分区读（partition 参数），有 group 时交给组协调
-	if c.group == "" {
-		cfg.GroupID = ""
-		cfg.Partition = c.partition
-	}
+	cfg := readerConfig(c, topic, req.Group, req.Offset, wait)
 	r := kafka.NewReader(cfg)
 	defer r.Close()
 
 	readCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
+	// next 是回给调用方的不透明游标：本批最后一条 +1；空批回显起点，未指定则 -1。
+	var lastOffset int64
 	out := &types.ConsumeResult{Messages: []types.Msg{}}
 	consumed := []kafka.Message{}
 	for len(out.Messages) < max {
@@ -261,13 +295,15 @@ func (i *impl) Consume(ctx context.Context, req types.ConsumeRequest) (*types.Co
 			Offset:    m.Offset,
 			Timestamp: m.Time,
 		})
+		lastOffset = m.Offset
 	}
 	// 组消费：提交已返回的 offset（at-least-once；一次性语义下的唯一合理选择）
-	if c.group != "" && len(consumed) > 0 {
+	if cfg.GroupID != "" && len(consumed) > 0 {
 		commitCtx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = r.CommitMessages(commitCtx, consumed...)
 		ccancel()
 	}
+	out.NextOffset = nextCursor(req.Offset, lastOffset, len(out.Messages))
 	return out, nil
 }
 

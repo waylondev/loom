@@ -229,6 +229,9 @@ $env:KAFKA_PASSWORD='...'
 .\loom.exe mq consume --instance events --topic demo --max-messages 5
 ```
 
+> **消息流续读**：`mq consume` 单次 `--max-messages`（≤1000）不是能力上界——位置由你入参决定、loom 透传。
+> 给 `--group g` 走 broker 组位置（消费后提交），给 `--offset n` 走显式绝对起点；信封回 `"next_offset"`，
+> 把上一批的 `next_offset` 作为下一次的 `--offset` 即可把长流翻页取完。
 > **大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页即可读完任意大小文件。
 > 未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。
 

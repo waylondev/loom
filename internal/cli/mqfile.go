@@ -20,6 +20,8 @@ func newMQCmd() *cobra.Command {
 	}
 	consume := &cobra.Command{Use: "consume", Short: "消费消息", RunE: runMQConsume}
 	consume.Flags().String("topic", "", "topic")
+	consume.Flags().String("group", "", "消费组（给了就按 broker 的组位置续读）")
+	consume.Flags().Int64("offset", 0, "显式起点（省略=由驱动/组位置决定；用返回的 next_offset 续读）")
 	consume.Flags().Int("max-messages", 10, "最多条数（1..1000）")
 	consume.Flags().Duration("wait", 5*time.Second, "消费等待窗（能力语义时限）")
 	publish := &cobra.Command{Use: "publish", Short: "发布消息", RunE: runMQPublish}
@@ -30,9 +32,13 @@ func newMQCmd() *cobra.Command {
 	return root
 }
 
-// runMQConsume: `loom mq consume --instance <x> --topic t [--max-messages N] [--wait 5s]`。
+// runMQConsume: `loom mq consume --instance <x> --topic t [--group g] [--offset n] [--max-messages N] [--wait 5s]`。
+//
+// 位置从哪来由调用方决定，宿主只透传：给 --offset 就是显式起点，给 --group 就是
+// broker 组位置，两者都给则交给驱动（组已有 committed 时以 committed 为准）。
 func runMQConsume(cmd *cobra.Command, args []string) error {
 	topic, _ := cmd.Flags().GetString("topic")
+	group, _ := cmd.Flags().GetString("group")
 	maxMsg, _ := cmd.Flags().GetInt("max-messages")
 	wait, _ := cmd.Flags().GetDuration("wait")
 
@@ -46,6 +52,16 @@ func runMQConsume(cmd *cobra.Command, args []string) error {
 	if maxMsg <= 0 || maxMsg > 1000 {
 		envelope.Emit(s.fail("BAD_ARGUMENT", "--max-messages 必须在 1..1000"))
 		return nil
+	}
+	// 只有显式给了 --offset 才设起点：0 是合法 offset，不能拿默认值当"未指定"。
+	var offset *int64
+	if cmd.Flags().Changed("offset") {
+		v, _ := cmd.Flags().GetInt64("offset")
+		if v < 0 {
+			envelope.Emit(s.fail("BAD_ARGUMENT", "--offset 不能为负（省略即由驱动/组位置决定）"))
+			return nil
+		}
+		offset = &v
 	}
 	if fail := s.bind(); fail != nil {
 		envelope.Emit(fail)
@@ -63,6 +79,8 @@ func runMQConsume(cmd *cobra.Command, args []string) error {
 		return cl.RPC().Consume(s.ctx, types.ConsumeRequest{
 			InstanceRequest: s.instReq(),
 			Topic:           topic,
+			Group:           group,
+			Offset:          offset,
 			MaxMessages:     maxMsg,
 			Wait:            wait,
 		})

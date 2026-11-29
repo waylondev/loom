@@ -78,8 +78,13 @@ type SchemaResult struct {
 
 type ConsumeRequest struct {
 	InstanceRequest
-	Topic       string        `json:"topic"`
-	Group       string        `json:"group,omitempty"`
+	Topic string `json:"topic"`
+	// Group 是消费组。给了就走 broker 的组位置（committed offset），
+	// 插件只透传、不选 commit 时机——那是驱动与组协调器的语义。
+	Group string `json:"group,omitempty"`
+	// Offset 是显式起点（per-partition 绝对值）。nil = 未指定，交由驱动/组位置决定。
+	// 用指针而非 int64：0 是合法 offset，不能拿零值当"未指定"。
+	Offset      *int64        `json:"offset,omitempty"`
 	MaxMessages int           `json:"max_messages"`
 	Wait        time.Duration `json:"wait"` // 能力语义时限（ADR-009）；宿主 --timeout 是另一回事
 }
@@ -95,6 +100,11 @@ type Msg struct {
 
 type ConsumeResult struct {
 	Messages []Msg `json:"messages"`
+	// NextOffset 是"下一条该从哪读"：本批最后一条的 offset + 1。
+	// 本批为空时回显请求起点；起点未指定则为 -1（无明确位置）。
+	// 它是**不透明游标**——宿主不解释含义，只保证能原样回传成下一次的 Offset。
+	// 多分区混读（配 Group）时位置由 broker 保管，该值仅供观测。
+	NextOffset int64 `json:"next_offset"`
 }
 
 type PublishRequest struct {

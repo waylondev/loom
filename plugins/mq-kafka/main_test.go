@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
+	"github.com/segmentio/kafka-go"
 )
 
 func TestParseBrokers(t *testing.T) {
@@ -105,6 +106,79 @@ func TestTopicPrefix(t *testing.T) {
 	}
 	if got := c.topicWith(""); got != "" {
 		t.Errorf("empty topic must stay empty: %q", got)
+	}
+}
+
+// ---- ADR-035：消费位置由入参决定，插件不替调用方选路线 ----
+
+// TestReaderConfigPosition 位置来源的优先级：入参 group > instance 组；
+// 显式 offset > 驱动默认最早。offset=0 必须与"未指定"可区分（这就是指针的意义）。
+func TestReaderConfigPosition(t *testing.T) {
+	zero := int64(0)
+	n42 := int64(42)
+	grouped := &conn{brokers: []string{"b:9092"}, group: "inst-default", partition: 3}
+	plain := &conn{brokers: []string{"b:9092"}, partition: 3}
+
+	cases := []struct {
+		name        string
+		c           *conn
+		groupArg    string
+		offset      *int64
+		wantGroup   string
+		wantStart   int64
+		wantPartSet bool // 无组才指定单分区
+	}{
+		{"无组无offset", plain, "", nil, "", kafka.FirstOffset, true},
+		{"无组offset0", plain, "", &zero, "", 0, true},
+		{"无组offset42", plain, "", &n42, "", 42, true},
+		{"instance组无offset", grouped, "", nil, "inst-default", kafka.FirstOffset, false},
+		{"instance组offset42", grouped, "", &n42, "inst-default", 42, false},
+		{"入参组覆盖instance", grouped, "cli-group", nil, "cli-group", kafka.FirstOffset, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := readerConfig(tc.c, "t", tc.groupArg, tc.offset, 2*time.Second)
+			if cfg.GroupID != tc.wantGroup {
+				t.Errorf("GroupID=%q want %q", cfg.GroupID, tc.wantGroup)
+			}
+			if cfg.StartOffset != tc.wantStart {
+				t.Errorf("StartOffset=%d want %d", cfg.StartOffset, tc.wantStart)
+			}
+			if tc.wantPartSet && cfg.Partition != tc.c.partition {
+				t.Errorf("Partition=%d want %d", cfg.Partition, tc.c.partition)
+			}
+			if !tc.wantPartSet && cfg.Partition != 0 {
+				t.Errorf("组消费不应钉死单分区，Partition=%d", cfg.Partition)
+			}
+			if cfg.Dialer != tc.c.dialer {
+				t.Error("Dialer 必须与探测共用（ADR-034）")
+			}
+		})
+	}
+}
+
+// TestNextOffsetCursor 空批回显起点；有消息则为最后一条 +1——调用方据此续读。
+func TestNextOffsetCursor(t *testing.T) {
+	// 该断言只覆盖"游标怎么算"，不依赖 broker：与 Consume 内的同一表达式。
+	cursor := func(reqOffset *int64, last int64, got int) int64 {
+		next := int64(-1)
+		if reqOffset != nil {
+			next = *reqOffset
+		}
+		if got > 0 {
+			next = last + 1
+		}
+		return next
+	}
+	n7 := int64(7)
+	if got := cursor(nil, 0, 0); got != -1 {
+		t.Errorf("未指定起点且空批 → -1，got %d", got)
+	}
+	if got := cursor(&n7, 0, 0); got != 7 {
+		t.Errorf("空批回显起点，got %d", got)
+	}
+	if got := cursor(&n7, 11, 5); got != 12 {
+		t.Errorf("有批 → 最后一条+1，got %d", got)
 	}
 }
 

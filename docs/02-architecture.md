@@ -353,6 +353,13 @@ instances:
 - **理由**：按 §2.3 第 1 问，「SASL 是属于哪一家的知识」——它只对 Kafka 成立，因此是**插件**知识，宿主不感知（宿主源码里不出现 `sasl`/`tls` 字样）。机制实现由三方库提供（`kafka-go/sasl/plain`、`/scram`），插件不复刻。`sasl_password` 的 `@name` 引用仍由**宿主**解析（凭据是横切关注点，ADR-003/T9），插件收到的只是本次 `ConnConfig.Params` 明文。
 - **代价**：插件多一层 config 校验（机制名非法 → `BAD_ARGUMENT`，缺密码 → `CREDENTIAL_NOT_FOUND`）。
 
+### ADR-035 消费位置由入参决定：宿主透传，不选 offset/group 路线
+
+- **问题**：`ConsumeRequest` 只有 `Group`（消费组），没有显式起点；`mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步。结果 `--max-messages`（≤1000）成了能力上界——超过 1000 条的流永远取不完（重复读同一批）。
+- **决策**：位置**完全由入参决定**，宿主只透传、不替调用方选路线：`--group` 走 broker 组位置（消费后 `CommitMessages`，at-least-once），`--offset` 走显式绝对起点（per-partition），两者都未给则 `kafka.FirstOffset`。`ConsumeResult.NextOffset` 回传**不透明游标**（本批末条 +1 / 空批回显起点 / 未指定 -1），调用方把它作为下一次 `--offset` 即可翻页取完长流。
+- **理由**：按 §2.2，位置语义（offset 存哪、commit 时机、rebalance、at-least-once）是 Kafka 独有的知识 → 归**插件/三方库**（`kafka-go` 的 `Seek`/`ReadOffset`/`CommitMessages` + broker coordinator），宿主不解释 offset 含义；而「一次信封装多少、结果里能不能拿到『读到哪』」是 **agent 契约** → 归宿主（`--offset` flag 与 `next_offset` 字段的形状）。这与 ADR-033 的 `file.open --offset` 完全同构：值对宿主无意义，宿主只保证能原样回传。
+- **代价**：`Offset` 用 `*int64` 而非 `int64`（`0` 是合法 offset，不能用零值当「未指定」）；`NextOffset` 在多分区组消费时仅供观测（位置由 broker 保管）。
+
 
 ## 6. 架构对需求的覆盖自查
 
