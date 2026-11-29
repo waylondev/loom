@@ -74,6 +74,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 12. **出参对账（ADR-044）**：每次成功调用宿主都会把真实 `result` 与你的 `output_schemas` 比一遍，不一致写进信封 `warnings`（不改 `exit_code`）。所以 `output_schemas` 必须与 `Invoke` 的真实返回键集一致——`warnings` 里出现 `result 出现未声明键 "x"` 就是在提醒你声明漏了。`null` 视为"未提供"，不会报类型不符。
 13. **`enum`/`default`（ADR-045）**：`config_schemas` 里可声明 `"enum": ["a","b"]`（非空字符串数组，只挂 `type:string` 或 `array<string>` 入参）与 `"default": <标量>`。`enum` 由宿主做成员判断，违规 → `BAD_ARGUMENT` 并把集合写进 message；`default` **只进 help，不注入**——别指望宿主帮你补默认值。`enum` 表达的是"驱动只接受这几值"，不是"宿主认为你不该传别的"。
 14. **多边界与数组边界（ADR-045）**：`boundaries` 可声明多条（同一 `capability,param` 不得重复），宿主逐条做 root 归一化。边界参数可以是数组：逐元素判定，**任一越界整批拒绝**。批量能力（`file.copy` 的 source+target、S3 的批量 key）正是为这两条准备的。
+15. **自省会照出你的声明（ADR-046）**：`loom schema <cap>` 直接由你 manifest 里的 `write_capabilities` / `boundaries` / `config_schemas` / `output_schemas` 投影出 `audit_class`、`boundaries`、`plugin`。声明漏了，agent 看到的就是漏的——没有宿主猜测补齐的兜底。
 
 ## 4. 接口：唯一 `Handler` + 通用 `Invoke`（ADR-041 元驱动）
 

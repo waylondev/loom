@@ -215,7 +215,7 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,507,520 B = 6.21 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150s）；12 个 module（sdk + 10 插件）全绿；宿主 **6,507,008 B = 6.21 MiB**（<10MB，`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
 
 ### 8.7 出参对账（ADR-044，已实现）
 
@@ -248,3 +248,18 @@
 - `--mode turbo` → `{"ok":false,"error":{"code":"BAD_ARGUMENT","message":"--mode 取值 \"turbo\" 不在声明的 enum 集合 [fast safe]"},"exit_code":2}`
 - `--paths a.txt --paths sub/b.txt --path ok.txt` → 两项归一化为 root 内绝对路径，`warnings:[]`，`exit_code:0`
 - `--paths a.txt --paths ../../etc/passwd` → `PATH_VIOLATION`（整批拒绝），`exit_code:3`
+
+### 8.9 自省与命令树同源（ADR-046）
+
+| 项 | 内容 |
+|---|---|
+| 同源 | `serviceCatalog` 复用 `buildCatalog`——命令树有的能力，自省一定有 |
+| 新字段 | `audit_class`（read/write）、`boundaries`（`[{param,source}]`）、`plugin`（能力来源） |
+| 对齐 | `schema plugin <ref>` 补齐 `output_schemas`/`write_capabilities`/`boundaries`，与 `plugin show` 字段集一致 |
+| 不变 | 仍无 `readonly`/`writable`/`policy`——授权归目标系统（ADR-027）；`audit_class` 不是权限 |
+
+实测（本机 7 个能力：`db.query`/`db.schema`/`db.write`/`file.list`/`file.open`/`file.write`/`file.delete`）：
+
+- `loom schema file.write` → `"audit_class":"write"`、`"boundaries":[{"param":"path","source":"root"}]`、`"instances":[]`（插件/实例缺失但命令存在）
+- `loom schema db.query` → `"audit_class":"read"`、`"plugin":"db:file"`、`instances` 含 `local` 与 `neon`
+- `loom schema plugin file:sftp` → `write_capabilities:["file.write","file.delete"]` + `boundaries:[{param:"path",source:"root"}]`

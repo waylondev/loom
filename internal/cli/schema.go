@@ -71,11 +71,63 @@ func newSchemaCmd() *cobra.Command {
 	}
 }
 
-// capSchema 是能力的入参+出参 schema 信息（来自插件 manifest，ADR-016/ADR-041）。
+// capSchema 是能力的入参+出参 schema 信息（来自插件 manifest，ADR-016/ADR-041），
+// 加上 ADR-046 补齐的声明面：来源插件、审计分类、声明式边界。
 type capSchema struct {
-	props  map[string]any  // 入参 draft-07 properties（config_schemas）
-	req    []string        // 入参 required 数组
-	output json.RawMessage // 出参 schema（output_schemas，可空）
+	props      map[string]any  // 入参 draft-07 properties（config_schemas）
+	req        []string        // 入参 required 数组
+	output     json.RawMessage // 出参 schema（output_schemas，可空）
+	plugin     string          // 该能力的来源插件 ref（kind:driver）
+	auditClass string          // read|write：审计分类，不是权限（ADR-043/046）
+	boundaries []*registry.Boundary
+}
+
+// parseParamSchema 拆 config_schemas 的 properties / required。
+//
+// 一处解析两处用（buildCatalog 生成命令树、serviceCatalog 生成自省视图）——
+// 同一份声明解读只出现一次。
+func parseParamSchema(raw json.RawMessage) (props map[string]any, required []string) {
+	var sch map[string]any
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		return nil, nil
+	}
+	props, _ = sch["properties"].(map[string]any)
+	if r, ok := sch["required"].([]any); ok {
+		for _, rr := range r {
+			if s, ok := rr.(string); ok {
+				required = append(required, s)
+			}
+		}
+	}
+	return props, required
+}
+
+// auditClassOf 把写能力声明翻译成审计分类（ADR-043）：插件声明显式优先，
+// 未声明时回退能力名后缀启发式（兼容旧插件）。
+//
+// 这是**审计可观测性**分类，不是权限判定——能不能写由目标系统决定（ADR-027）。
+func auditClassOf(m *registry.Manifest, capName string) string {
+	if len(m.WriteCapabilities) > 0 {
+		if hasCapStr(m.WriteCapabilities, capName) {
+			return "write"
+		}
+		return "read"
+	}
+	if isWriteCapability(capName) {
+		return "write"
+	}
+	return "read"
+}
+
+// boundariesOf 取该能力适用的边界声明（capability 留空 = 全 kind）。
+func boundariesOf(m *registry.Manifest, capName string) []registry.Boundary {
+	var out []registry.Boundary
+	for _, b := range m.Boundaries {
+		if b.Capability == "" || b.Capability == capName {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // serviceCatalog 汇总配置中实例声明的能力（不启动插件进程；纯配置+manifest 静态信息）。
@@ -85,64 +137,35 @@ type capSchema struct {
 // output_schemas。不再有「宿主按 kind 推断能力集」的兜底（旧 inferCaps 删除）：
 // 插件未安装/读不到 manifest → 该能力不进入 schema（03 §4.3 自省必须真实，
 // 不虚构不存在的服务）。
+//
+// ADR-046：**直接复用 buildCatalog**，而不是再扫一遍 config+manifest。命令树与
+// 自省视图本来就该是同一份目录的两种投影——两个扫描器各自维护，就是两处漂移源
+// （内建兜底能力出现在命令树里、却不在 schema 里，即先前的真实症状）。
 func serviceCatalog(cfg *config.File, env env) map[string]any {
-	manifestCaps := map[string][]string{} // instanceID -> caps
-	capSchemas := map[string]capSchema{}  // capability -> 入参+出参 schema（首个声明者）
-	for _, inst := range cfg.Instances {
-		kind, driver, perr := parseRef(inst.Plugin)
-		if perr != nil {
-			continue
-		}
-		bin, ferr := registry.Find(kind, driver, env.pluginDir)
-		if ferr != nil {
-			continue // 插件未安装：能力不进入 schema（自省必须真实）
-		}
-		m, merr := registry.ReadManifest(bin, []string{})
-		if merr != nil {
-			continue
-		}
-		manifestCaps[inst.ID] = m.Capabilities
-		for _, c := range m.Capabilities {
-			if _, seen := capSchemas[c]; seen {
-				continue // 同能力多插件：取首个声明者
-			}
-			cs := capSchema{}
-			if raw, ok := m.ConfigSchemas[c]; ok {
-				var sch map[string]any
-				if err := json.Unmarshal(raw, &sch); err == nil {
-					cs.props, _ = sch["properties"].(map[string]any)
-					if r, ok := sch["required"].([]any); ok {
-						for _, rr := range r {
-							if s, ok := rr.(string); ok {
-								cs.req = append(cs.req, s)
-							}
-						}
-					}
-				}
-			}
-			if raw, ok := m.OutputSchemas[c]; ok {
-				cs.output = raw
-			}
-			capSchemas[c] = cs
-		}
-	}
-
-	// 按能力名聚合 instance 列表
-	capInstances := map[string][]map[string]any{}
-	for _, inst := range cfg.Instances {
-		for _, c := range manifestCaps[inst.ID] {
-			capInstances[c] = append(capInstances[c], map[string]any{
-				"id":     inst.ID,
-				"plugin": inst.Plugin,
-			})
-		}
-	}
-
+	cat := buildCatalog(cfg, env)
 	svc := map[string]any{}
-	for name, insts := range capInstances {
-		svc[name] = serviceSchema(name, insts, capSchemas[name])
+	for _, kind := range cat.kinds {
+		for name, spec := range cat.specs[kind] {
+			svc[name] = serviceSchema(name, cat.capInstances[name], spec.capSchema())
+		}
 	}
 	return svc
+}
+
+// capSchema 把 capabilitySpec 转成自省视图需要的形状（ADR-046）。
+func (spec *capabilitySpec) capSchema() capSchema {
+	class := "read"
+	if spec.isWrite() {
+		class = "write"
+	}
+	return capSchema{
+		props:      spec.props,
+		req:        spec.required,
+		output:     spec.output,
+		plugin:     spec.plugin,
+		auditClass: class,
+		boundaries: spec.boundaries,
+	}
 }
 
 // serviceSchema 构造单个服务的 draft-07 schema（03 §4.2 权威）。
@@ -172,6 +195,25 @@ func serviceSchema(name string, insts []map[string]any, ci capSchema) map[string
 		}
 	}
 	// 不输出任何授权字段——能否写得看目标系统账号权限，宿主无从得知也不猜（ADR-027）。
+	//
+	// 但**审计分类**与**声明式边界**是 agent 需要知道的事实（ADR-046）：前者决定
+	// 这次调用会不会进 write 审计，后者决定路径参数必须在哪个 root 内。两者都不是
+	// 授权判定，故不以 readonly/writable 命名，字段名叫 audit_class / boundaries。
+	sch["audit_class"] = ci.auditClass
+	if ci.plugin != "" {
+		sch["plugin"] = ci.plugin
+	}
+	if len(ci.boundaries) > 0 {
+		list := make([]map[string]any, 0, len(ci.boundaries))
+		for _, b := range ci.boundaries {
+			item := map[string]any{"param": b.Param, "source": b.Source}
+			if b.Capability != "" {
+				item["capability"] = b.Capability
+			}
+			list = append(list, item)
+		}
+		sch["boundaries"] = list
+	}
 	sch["instances"] = insts
 	return sch
 }
@@ -191,12 +233,14 @@ func pluginSchema(env env, pluginRef string) (map[string]any, bool) {
 		return nil, false
 	}
 	return map[string]any{
-		"kind":           m.Kind,
-		"driver":         m.Driver,
-		"version":        m.Version,
-		"sdk_version":    m.SDKVersion,
-		"capabilities":   m.Capabilities,
-		"config_schemas": m.ConfigSchemas,
-		"output_schemas": m.OutputSchemas,
+		"kind":               m.Kind,
+		"driver":             m.Driver,
+		"version":            m.Version,
+		"sdk_version":        m.SDKVersion,
+		"capabilities":       m.Capabilities,
+		"config_schemas":     m.ConfigSchemas,
+		"output_schemas":     m.OutputSchemas,
+		"write_capabilities": m.WriteCapabilities,
+		"boundaries":         m.Boundaries,
 	}, true
 }

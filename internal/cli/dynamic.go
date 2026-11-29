@@ -50,6 +50,9 @@ type capabilitySpec struct {
 	// 声明多个边界参数）。宿主只实现机制（pathroot 归一化 + 越界判定），边界
 	// 参数名归插件——宿主不再出现 `if kind == "file"`。
 	boundaries []*registry.Boundary
+	// boundary 列表之外，spec 还记录来源插件与实例归属——`loom schema` 直接复用
+	// 这份目录（ADR-046：自省与命令树同源，避免两份扫描各自漂移）。
+	plugin string
 }
 
 // catalog 是「配置实例 + manifest」扫描出的能力目录。
@@ -58,6 +61,8 @@ type catalog struct {
 	specs map[string]map[string]*capabilitySpec
 	// kind 列表（稳定排序，供命令树生成顺序确定）
 	kinds []string
+	// 能力名 → 可用实例列表（id + plugin），供自省视图（ADR-046）
+	capInstances map[string][]map[string]any
 }
 
 // buildCatalog 扫描 config 全部实例，读各自插件的 manifest，聚合能力目录。
@@ -70,7 +75,7 @@ type catalog struct {
 // L3 插件定位（PLUGIN_UNAVAILABLE）产生。其余 kind（db/mq/cache…）无宿主边界，
 // 插件未安装则能力不进命令树，调用时由 session.bind 给出 PLUGIN_UNAVAILABLE。
 func buildCatalog(cfg *config.File, env env) *catalog {
-	c := &catalog{specs: map[string]map[string]*capabilitySpec{}}
+	c := &catalog{specs: map[string]map[string]*capabilitySpec{}, capInstances: map[string][]map[string]any{}}
 	seenKind := map[string]bool{}
 
 	for _, inst := range cfg.Instances {
@@ -96,6 +101,11 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			c.specs[kind] = map[string]*capabilitySpec{}
 		}
 		for _, capName := range m.Capabilities {
+			// 实例归属先记：同能力多插件时，"哪些实例能用"仍要完整（自省视图用）。
+			c.capInstances[capName] = append(c.capInstances[capName], map[string]any{
+				"id":     inst.ID,
+				"plugin": inst.Plugin,
+			})
 			if _, exists := c.specs[kind][capName]; exists {
 				continue // 同能力多插件：取首个声明者
 			}
@@ -103,19 +113,9 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			if len(name) > len(kind)+1 && name[:len(kind)+1] == kind+"." {
 				name = name[len(kind)+1:]
 			}
-			spec := &capabilitySpec{capability: capName, name: name, kind: kind}
+			spec := &capabilitySpec{capability: capName, name: name, kind: kind, plugin: inst.Plugin}
 			if raw, ok := m.ConfigSchemas[capName]; ok {
-				var sch map[string]any
-				if err := json.Unmarshal(raw, &sch); err == nil {
-					spec.props, _ = sch["properties"].(map[string]any)
-					if r, ok := sch["required"].([]any); ok {
-						for _, rr := range r {
-							if s, ok := rr.(string); ok {
-								spec.required = append(spec.required, s)
-							}
-						}
-					}
-				}
+				spec.props, spec.required = parseParamSchema(raw)
 			}
 			if raw, ok := m.OutputSchemas[capName]; ok {
 				spec.output = raw
