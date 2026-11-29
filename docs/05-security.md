@@ -90,6 +90,14 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 - 插件收到的是**已解析的 DSN**，SDK 负责内存使用与 Close 后清零（best effort）。
 - **插件环境最小化**：`exec.Cmd.Env` 只含白名单 + 握手 cookie；宿主环境（含 `LOOM_*`、
   `env:VAR` 引用的变量名）**不透传**——`/proc/<pid>/environ` 读不到任何凭据线索。
+- **白名单只收"定位类"变量**（`PATH`/`TEMP`/`HOME`/`LANG`…）：缺了它们子进程找不到工具链与
+  临时目录；而 `env:VAR` 凭据、`LOOM_*`、代理/证书变量一律不继承。业务参数（brokers、
+  group、`tls_ca`、口令）只走 RPC 的 `ConnConfig`，**不借道环境变量**——否则同一份实例配置在
+  不同 shell 下行为不同，且无法被 schema 自述。
+- **代理为何不在白名单**：`HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；Kafka /
+  Redis / PG / SFTP 走裸 TCP（`net.Dialer`），驱动源码零处读取该变量。需要代理时由**插件**提供
+  显式 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc`、go-redis `Dialer`、pgx `DialFunc`），
+  属驱动能力，不是宿主 env 开关。
 
 ### 3.3 脱敏
 

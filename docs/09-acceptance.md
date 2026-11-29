@@ -113,7 +113,7 @@
 | 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」 |
 | 2 | MySQL / Oracle / MQTT 插件 | 能力面不完整（F1/F2） | M3 剩余 |
 | 3 | 审计接线 | `boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入（仅 store + `audit verify/list`） | M5 剩余 |
-| 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读，大文件可翻页读完 → **不是天花板**（ADR-033 / §8.3 #1）；`--max-messages`（≤1000）仍无续读参数 → 长消息流受限（§8.3 #2） | 部分待修 |
+| 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读，大文件可翻页读完 → **不是天花板**（ADR-033 / §8.3 #1）；`--max-messages`（≤1000）无游标字段 → 长流取不完（§8.3 #2，缺的是不透明游标，非消息语义） | 部分待修 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
@@ -150,8 +150,8 @@
 | # | 项 | 状态 | 证据 / 对照 |
 |---|---|---|---|
 | 1 | 大文件读不完 | ✅ **已消除**（ADR-033） | `OpenRequest.offset` + `ReadResult.offset`（恒出现）；sftp 走 `File.Seek`；`TestSFTPOffsetPagination` 按 4 字节翻页把 10 字节文件完整拼回。单块上限 16 MiB 降级为**吞吐参数**。对照 `sftp get` 已等价 |
-| 2 | 长消息流无法推进 | ❌ **仍在** | `--max-messages` ≤1000 且 `mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步，无 offset/commit 续读。对照 `kafka-console-consumer --offset` |
+| 2 | 消息流无游标续读 | ⚠️ **契约字段缺口，不是语义缺口** | `--max-messages`（≤1000）是单次调用上界，`mq-kafka` 每次以 `StartOffset: kafka.FirstOffset` 起步，故 >1000 条的流无法拼出完整结果。**位置语义不归 loom**：`kafka-go` 的 `Seek`/`ReadOffset`/`CommitMessages` 与 broker 的 group offset 都能定位，loom 不解释 offset 含义、不选 commit 时机、不管 rebalance——显式 offset（调用方保管位置）与 group commit（broker 保管位置）是**插件**二选一。loom 仅缺信封里一个**不透明游标**：与 `file.open --offset` 同构（ADR-033），值本身对宿主无意义 |
 | 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露 |
-| 4 | 企业代理环境插件无法出网 | ❌ **仍在** | `inheritEnvKeys` 白名单不含 `HTTP(S)_PROXY`/`NO_PROXY`（T9 安全设计的副作用，需在「安全」与「可达」间定方案） |
+| 4 | ~~企业代理环境插件无法出网~~ | ✅ **归因有误，撤销** | `HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；kafka-go / go-redis / pgx / pkg-sftp 走裸 TCP（`net.Dialer`），源码中零处读取该变量（`grep "HTTP_PROXY\|ProxyFromEnvironment"` 于两者模块缓存 = 0 命中），故加进 `inheritEnvKeys` 也不会让 Kafka 出网。真需代理时是**插件**给 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc` / go-redis `Dialer` / pgx `DialFunc`）的显式配置——同属"驱动能力"，与宿主 env 无关 |
 
 补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量，不是宿主限制。
