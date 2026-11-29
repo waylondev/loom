@@ -75,8 +75,8 @@ type QueryResult struct { Columns []string; Rows [][]any; RowCount int }
 type WriteResult struct { Affected int }
 type WriteRequest struct { InstanceRequest; SQL string }  // 整串原样下发（ADR-027）
 type PluginError struct { Code ErrorCode; Message string }
-type ConsumeRequest struct { Topic string; Group string; MaxMessages int; Wait time.Duration }
-type ConsumeResult struct { Messages []Msg }
+type ConsumeRequest struct { Topic string; Group string; Offset *int64; MaxMessages int; Wait time.Duration }
+type ConsumeResult struct { Messages []Msg; NextOffset int64 }
 type PublishRequest struct { Topic string; Key string; Value []byte }
 type PublishResult struct { Partition int32; Offset int64 }
 type ListRequest  struct { Path string }
@@ -190,7 +190,7 @@ const (
 - 验收：
   - [x] **db-postgres**：pgx v5；`pgx.QueryExecModeSimpleProtocol`（整串 SQL 原样给 PG，与 psql 一致）；无任何只读参数注入（`TestBuildConnConfigSimpleProtocol` 断言）；连接失败 → `CONNECT_FAILED`(5)，语句失败 → `GENERIC`(1) 且 message 为 PG 原文
   - [x] **db-redis**：`redis/go-redis/v9` 真连 `ConnConfig.DSN`（无本地替代后端，ADR-024）；命令按行（redis-cli 批模式）；`affected` = 成功命令条数；权限归 Redis ACL；错误原文透传
-  - [x] **mq-kafka**：kafka-go；`Consume` 一次性有界（`MaxMessages`≤1000 + `Wait` 语义时限，ADR-009）；`Publish` 无插件侧授权拒绝（权限归 Kafka ACL）
+  - [x] **mq-kafka**：kafka-go；`Consume` 一次性有界（`MaxMessages`≤1000 + `Wait` 语义时限，ADR-009）；位置**由入参决定、宿主透传**：`--group` 走 broker 组位置（消费后 `CommitMessages`，at-least-once）、`--offset` 走显式绝对起点，两者都未给则 `FirstOffset`；`ConsumeResult.NextOffset` 回传不透明游标（本批末条 +1 / 空批回显起点 / 未指定 -1）供续读；`readerConfig` + `nextCursor` 纯函数单测（`TestReaderConfigOverride` 覆盖 group/offset 优先级，`TestNextOffsetCursor` 覆盖游标三态）；`Publish` 无插件侧授权拒绝（权限归 Kafka ACL）
   - [x] **mq-kafka 安全层（ADR-034）**：SASL（`plain` / `scram-sha-256` / `scram-sha-512`）与 TLS（`true` / `skip-verify` / `tls_ca`）由**插件**按 config 构造，宿主源码零 `sasl`/`tls` 字样；探测与收发共用同一 `Dialer`（配错密码在 Connect 即暴露）；`buildDialer` 纯函数 6 项单测
   - [x] **file-sftp**：pkg/sftp + x/crypto/ssh；插件单测起真实 SSH 服务端验证 write→list→open→delete、`MaxBytes` 截断、**`offset` 分块续读**（`TestSFTPOffsetPagination` 翻页拼回完整文件，ADR-033）、root 越界 `PATH_VIOLATION`、host key pinning、缺凭据 fail-closed；宿主 `pathroot.Within` 在插件未安装时即拒越界（ADR-020）
   - [x] 插件独立 module + import 审查：6 个插件 module 均不 require 宿主、不互 require，源码不 import `internal|cmd`（CI grep 门禁）
