@@ -74,6 +74,9 @@ type ConnConfig struct {
 type QueryResult struct { Columns []string; Rows [][]any; RowCount int }
 type WriteResult struct { Affected int }
 type WriteRequest struct { InstanceRequest; SQL string }  // 整串原样下发（ADR-027）
+type Table struct { Name, Schema, Kind string; Columns []Column }  // Columns 列定义（ADR-036）
+type Column struct { Name, Type string }
+type SchemaResult struct { Tables []Table }
 type PluginError struct { Code ErrorCode; Message string }
 type ConsumeRequest struct { Topic string; Group string; Offset *int64; MaxMessages int; Wait time.Duration }
 type ConsumeResult struct { Messages []Msg; NextOffset int64 }
@@ -178,6 +181,7 @@ const (
   - [x] **复合语句**：`CREATE TRIGGER … BEGIN …; … END` 一次 `Exec` 交给驱动，触发器真实生效（`TestWriteCompoundTrigger`）
   - [x] **多语句**：`INSERT a; INSERT b` 整串下发不切分，`affected` 取**真实变更行数**（SQLite 用同连接 `total_changes()` 前后差值，PG 用 `PgConn().Exec().ReadAll()` 累加 `CommandTag`；`TestWriteMultiStatement` 断言 = 2）
   - [x] **显式事务**：`BEGIN; …; COMMIT` 原样下发
+  - [x] **列自省（ADR-036）**：`db.schema` 返回表/视图 + 列定义（SQLite `PRAGMA table_info`，含视图；`TestSchemaColumns` 断言列名+类型按声明顺序）
   - [x] **错误原文保真**：表不存在/主键冲突 → `GENERIC` + 驱动原文（不残留 `db-file: ` 前缀，N16）
   - [x] 宿主侧不存在 `guard.sqlParam` / `dialect` 声明、splitter、classifier 或任何语句判定语料（ADR-027：授权归目标系统）
   - [x] **结构断言**：宿主 `internal/` 无 SQL 解析/分类代码；`ConnConfig` 无授权字段

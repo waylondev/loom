@@ -93,7 +93,7 @@
 | F2 | 失败信封带 `instance`/`plugin` 定位 | ✅ |
 | F3 | cobra 兜底错误信封 `command` 正确 | ✅ `"command":"db.write"` |
 | C2 | 空结果集是 `[]` 不是 `null` | ✅ `"rows":[]`（ADR-030） |
-| C4 | `db.schema` 返回 `tables` | ✅ `{"tables":[{"name":"users"}]}` |
+| C4 | `db.schema` 返回 `tables`（含列定义） | ✅ `{"tables":[{"name":"users","kind":"table","columns":[{"name":"id","type":"INTEGER"},{"name":"name","type":"TEXT"}]}]}`（ADR-036） |
 | C5 | `loom schema <cap>` 的 `output` 与 `result` 逐键一致 | ✅ `TestSchemaDeclaredResultMatchesEnvelope`（真实 sqlite，db.query/write/schema） |
 | C6 | 二进制字段声明 `string` + `contentEncoding:base64` | ✅ `TestOutputSchemaBinaryIsBase64`（file.open.data / mq.consume.value） |
 

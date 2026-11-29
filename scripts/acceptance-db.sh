@@ -152,6 +152,7 @@ if [[ "$MODE" != "redis" ]]; then
   assert "C2 空结果集 rows 是 [] 不是 null" 0 '"rows":[]' -- L db query --instance app --sql "SELECT name FROM users WHERE 1=0"
   assert "C3 聚合 row_count" 0 '"row_count":1' -- L db query --instance app --sql "SELECT COUNT(*) FROM users"
   assert "C4 db.schema 返回 tables" 0 '"tables"' -- L db schema --instance app
+  assert "C4b db.schema 含列定义（ADR-036）" 0 '"name":"id"' -- L db schema --instance app
   assert "C5 DROP 后查询 → GENERIC(1) 原文" 1 "no such table" -- L db query --instance app --sql "SELECT * FROM notes"
 fi
 

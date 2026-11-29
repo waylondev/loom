@@ -148,6 +148,56 @@ func TestConnectNoDSN(t *testing.T) {
 	}
 }
 
+// TestSchemaColumns db.schema 返回列定义（PRAGMA table_info），列名与声明类型取自 SQLite 自身。
+func TestSchemaColumns(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "s", types.ConnConfig{DSN: filepath.Join(dir, "s.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer i.Close(ctx, "s")
+	req := func(sql string) types.WriteRequest {
+		return types.WriteRequest{InstanceRequest: types.InstanceRequest{InstanceID: "s"}, SQL: sql}
+	}
+	if _, err := i.Write(ctx, req("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL)")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := i.Write(ctx, req("CREATE VIEW v AS SELECT id, name FROM users")); err != nil {
+		t.Fatalf("create view: %v", err)
+	}
+
+	res, err := i.Schema(ctx, types.SchemaRequest{InstanceRequest: types.InstanceRequest{InstanceID: "s"}})
+	if err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	var users, view *types.Table
+	for idx := range res.Tables {
+		switch res.Tables[idx].Name {
+		case "users":
+			users = &res.Tables[idx]
+		case "v":
+			view = &res.Tables[idx]
+		}
+	}
+	if users == nil {
+		t.Fatalf("users table missing: %+v", res.Tables)
+	}
+	// 列定义按声明顺序：id/name/score，类型为 SQLite 原生名。
+	want := []types.Column{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "TEXT"}, {Name: "score", Type: "REAL"}}
+	if len(users.Columns) != len(want) {
+		t.Fatalf("users columns = %+v, want %+v", users.Columns, want)
+	}
+	for j := range want {
+		if users.Columns[j] != want[j] {
+			t.Fatalf("users column[%d] = %+v, want %+v", j, users.Columns[j], want[j])
+		}
+	}
+	// 视图也有列（PRAGMA table_info 对视图同样返回列清单）。
+	if view == nil || len(view.Columns) != 2 {
+		t.Fatalf("view v should expose 2 columns, got %+v", view)
+	}
+}
+
 // TestInitDB 文件存在且可查询（initdb 语义）。
 func TestInitDB(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "init.db")

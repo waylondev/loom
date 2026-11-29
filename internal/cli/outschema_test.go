@@ -31,7 +31,8 @@ func TestOutputSchemaContract(t *testing.T) {
 		{"db.query", []string{"columns", "rows", "row_count"}, nil},
 		{"db.write", []string{"affected"}, nil},
 		{"db.schema", []string{"tables"}, nil},
-		{"mq.consume", []string{"messages"}, nil},
+		// next_offset 是续读游标，恒出现（ADR-035）：空批回显起点，未指定则 -1。
+		{"mq.consume", []string{"messages", "next_offset"}, nil},
 		{"mq.publish", []string{"partition", "offset"}, nil},
 		{"file.list", []string{"entries"}, nil},
 		// file.open 的 offset 是续读凭据，恒出现（ADR-033）：agent 据此推进翻页，

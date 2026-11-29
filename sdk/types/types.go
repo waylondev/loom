@@ -67,7 +67,19 @@ type Table struct {
 	Name   string   `json:"name"`
 	Schema string   `json:"schema,omitempty"`
 	Kind   string   `json:"kind,omitempty"` // 表/视图/键空间/集合…
-	Extra  []string `json:"extra,omitempty"`
+	// Columns 是列定义（db.schema 自省）。为空表示该后端不提供列级信息
+	// （如 Redis 的 key 无列），agent 仍可用 name+kind 定位。列名与类型由
+	// 目标系统自身的元数据给出，宿主不解释、不归一化。
+	Columns []Column `json:"columns,omitempty"`
+	Extra   []string `json:"extra,omitempty"`
+}
+
+// Column 是一列的自省信息。Type 是目标系统的原生类型名（如 SQLite 的
+// "TEXT"、"INTEGER"，PG 的 "character varying"）——不做跨引擎归一化，
+// 语义归驱动，宿主只搬运。
+type Column struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 type SchemaResult struct {

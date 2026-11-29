@@ -360,6 +360,13 @@ instances:
 - **理由**：按 §2.2，位置语义（offset 存哪、commit 时机、rebalance、at-least-once）是 Kafka 独有的知识 → 归**插件/三方库**（`kafka-go` 的 `Seek`/`ReadOffset`/`CommitMessages` + broker coordinator），宿主不解释 offset 含义；而「一次信封装多少、结果里能不能拿到『读到哪』」是 **agent 契约** → 归宿主（`--offset` flag 与 `next_offset` 字段的形状）。这与 ADR-033 的 `file.open --offset` 完全同构：值对宿主无意义，宿主只保证能原样回传。
 - **代价**：`Offset` 用 `*int64` 而非 `int64`（`0` 是合法 offset，不能用零值当「未指定」）；`NextOffset` 在多分区组消费时仅供观测（位置由 broker 保管）。
 
+### ADR-036 db.schema 返回列定义：自省信息量对齐成熟客户端
+
+- **问题**：`db.schema` 只返回表名/视图名清单（`sqlite_master` / `information_schema.tables`），没有列定义。agent 拿 `db.schema` 只知道「有哪些表」，却不知道「每张表有哪些列、各是什么类型」——信息量远少于 `sqlite3` 的 `.schema` / `psql` 的 `\d`。后果是 agent 要么猜列名，要么再发一次 `SELECT * LIMIT 0` 探测，而后者对无行表、视图、有副作用列都不可靠。
+- **决策**：`Table` 增 `Columns []Column`（`Column{Name, Type}`）。`db-file` 用 `PRAGMA table_info` 逐表取列（视图同样返回列清单），`db-postgres` 用 `information_schema.columns` JOIN；`db-redis` 无列概念，`Columns` 留空。字段带 `omitempty`，故 `db.schema` 的顶层 result 键仍恒为 `tables`（契约不变）。
+- **理由**：按 §2.2 三问——「列名与类型是哪一家的知识」只对目标系统成立 → 归**插件**（它知道该查什么系统表）；「result 里能不能稳定拿到列定义」是 **agent 契约** → 归宿主（`Column` 结构的形状）。类型**不做跨引擎归一化**（SQLite `TEXT` 与 PG `character varying` 各是各的），语义归驱动，宿主只搬运字符串——归一化会制造一个需要跨引擎维护的类型字典，是宿主越界。
+- **代价**：`db.schema` 从 O(1) 查询变为 O(表数) 查询（每表一次 `PRAGMA table_info`）；大库可能变慢，但自省是低频操作，且换取的是 agent 无需二次探测的确定性。`Columns` 为空对 agent 是「该后端无列」而非「出错」。
+
 
 ## 6. 架构对需求的覆盖自查
 
