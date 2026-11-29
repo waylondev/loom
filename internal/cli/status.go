@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/loom-cli/loom-sdk/types"
@@ -113,6 +116,10 @@ func newStatusCmd() *cobra.Command {
 					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}
+			// index.json 缺失/损坏不是 status 的致命错误（首次运行就是没有），
+			// 但必须如实标注：此时 registry 段会显示 registered=0 + 全部 orphan。
+			idxPath := filepath.Join(env.home, "index.json")
+			idx, idxErr := registry.LoadIndex(idxPath)
 
 			instances := []map[string]any{}
 			for _, inst := range cfg.Instances {
@@ -171,11 +178,30 @@ func newStatusCmd() *cobra.Command {
 				}
 			}
 
-			envelope.Emit(envelope.OK("status", "", "", map[string]any{
+			// 登记事实 ↔ 物理事实（ADR-049）：index.json 说有哪些插件，目录里实际有什么，
+			// 两者对账。偏差不改变 exit code（status 是自省，如实报告即可），但要进 warnings
+			// 和 registry 字段——"手动删了 exe 但 index 还记着"必须能被 agent 看见。
+			rec := registry.Reconcile(env.pluginDir, idx)
+			recOut := map[string]any{
+				"registered":      rec.Registered,
+				"on_disk":         rec.OnDisk,
+				"consistent":      rec.Consistent(),
+				"missing":         rec.Missing,
+				"orphan":          rec.Orphan,
+				"sha256_mismatch": rec.SHA256Mismatch,
+			}
+
+			out := envelope.OK("status", "", "", map[string]any{
 				"instance_count":  len(instances),
 				"plugins_summary": map[string]any{"ready": readyC, "discovered": discC, "error": errC},
 				"instances":       instances,
-			}, time.Since(start).Milliseconds()))
+				"registry":        recOut,
+			}, time.Since(start).Milliseconds())
+			out.Warnings = append(out.Warnings, registryWarnings(rec)...)
+			if idxErr != nil {
+				out.Warnings = append(out.Warnings, "index.json 不可读（registry 段按空登记计算）: "+idxErr.Error())
+			}
+			envelope.Emit(out)
 			return nil
 		},
 	}
@@ -186,4 +212,29 @@ func instanceInfo(entry map[string]any, bin string) {
 	if bin != "" {
 		entry["binary"] = bin
 	}
+}
+
+// registryWarnings 把对账偏差翻成 warnings 文本（ADR-049）。
+//
+// 一句话一条、带修复动作提示：status 的读者是 agent 与人，它们下一步要么
+// `plugin install`（补登记/刷新哈希），要么 `plugin uninstall`（清孤儿登记）。
+// 不写"建议"之外的推断——谁删的、为什么删，宿主不知道也不猜。
+func registryWarnings(rec registry.ReconcileReport) []string {
+	ws := []string{}
+	if len(rec.Missing) > 0 {
+		ws = append(ws, fmt.Sprintf(
+			"index 登记了 %d 个插件但磁盘上没有文件：%s（重新 plugin install，或 plugin uninstall 清登记）",
+			len(rec.Missing), strings.Join(rec.Missing, "; ")))
+	}
+	if len(rec.Orphan) > 0 {
+		ws = append(ws, fmt.Sprintf(
+			"磁盘上有 %d 个插件二进制未登记在 index（手工拷入？）：%s（走 plugin install 让宿主登记哈希）",
+			len(rec.Orphan), strings.Join(rec.Orphan, "; ")))
+	}
+	if len(rec.SHA256Mismatch) > 0 {
+		ws = append(ws, fmt.Sprintf(
+			"%d 个插件二进制的 sha256 与安装时登记不符（被重编译覆盖？）：%s（重新 plugin install 刷新登记）",
+			len(rec.SHA256Mismatch), strings.Join(rec.SHA256Mismatch, "; ")))
+	}
+	return ws
 }

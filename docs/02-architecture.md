@@ -589,21 +589,6 @@ instances:
   - 复原 yaml → `install` 回到 `ok:true`、`plugin:"file:sk"`、`version:"0.1.0"`。
 - **单测**：`internal/cli/plugintool_test.go::TestReconcileManifest`——一致（含顺序不同）、kind/driver、version、sdkVersion、两侧单向多余能力共 6 组，断言差异串含具体字段名。
 
-### ADR-050 信封自带 `envelope_version`：契约演进可被 Agent 判别
-
-- **背景**：信封是 agent 唯一解析的契约（03 §2），但此前没有任何"这份信封属于第几代 schema"的标记。后果是：将来任何形状变化（哪怕只是把 `metrics.duration_ms` 拆成三段）在 agent 侧都只能表现为"字段不见了"，与插件崩溃、宿主 bug、被代理改包无法区分——agent 只能防御性解析，或者干脆不解析。
-- **决策**：信封顶层增加常量字段 `envelope_version`（int，本版本恒为 `1`，位于 `ok` 之前）。
-  - 语义：**信封形状代号**，不是宿主版本，也不是能力版本；
-  - 递增条件只有一个：**破坏性形状变更**（§6.2：删字段/改名/改类型/改语义）。新增字段、新增 error.code、新增能力**不递增**（§6.1 兼容新增）；
-  - 实现单点：`envelope.normalize()` 统一置值（所有构造器与降级路径因此都被覆盖），`Write` 的 marshal-失败兜底字符串同样携带该键。
-- **为什么不是别的东西**：
-  - 用宿主 `version`（SemVer）代替 → 发布节奏与契约节奏不同步，agent 还得实现范围比较；
-  - 单独一行 header → 破坏"stdout 只有一行信封"（I1/N1）；
-  - 每个能力各自版本 → 能力签名已由 manifest 的 `capabilities`/`config_schemas`/`output_schemas` 自述（ADR-041），再来一层是第二份真相。
-- **代价**：一个顶层 int 键（恒定出现，不占可变长度）；golden 快照需同步；agent 若忽略该键，行为与今日完全一致（纯向后兼容新增）。
-- **实测**：`loom version` / `loom schema db.query` / echo 信封首行均为 `{"envelope_version":1, ...}`；`go test ./internal/cli -run 'TestEnvelopeVersion|TestGoldenFiles'` 覆盖恒在且为 1。
-- **否决**：让 agent 通过"字段是否存在"猜测代数——那正是本次要消除的隐性契约；只在文档里写版本号而不在信封里带——agent 读不到就等于没有。
-
 ### ADR-049 `status` 对账 index.json ↔ 插件目录：登记事实与物理事实的偏差必须可见
 
 - **背景**：插件"存在"有两处登记事实——`index.json`（`kind/driver/version/sha256`，宿主登记）与插件目录里的实际文件（物理事实）。两者都有不可替代的理由：index 提供脱敏元数据与 spawn 前完整性校验（06 §3），目录提供执行体、且用户手拷/手删都极自然。但 `status` 此前**只**沿 config 的 instance 扫二进制，从不读 index——于是三种偏差完全不可见：
@@ -630,6 +615,21 @@ instances:
   - 移走 `loom-plugin-file-sk.exe` → `missing:["file:sk loom-plugin-file-sk.exe"]`，warnings 报"index 登记了 1 个插件但磁盘上没有文件"；
   - 用另一插件覆盖 `file-sk.exe` → `sha256_mismatch:["loom-plugin-file-sk.exe index=d1713602a513 disk=a3a782531ddf"]`；
   - 复原后 `missing=0`、`sha256_mismatch=0`（orphan 仍 10，是真实状态不是扰动）。
+
+### ADR-050 信封自带 `envelope_version`：契约演进可被 Agent 判别
+
+- **背景**：信封是 agent 唯一解析的契约（03 §2），但此前没有任何"这份信封属于第几代 schema"的标记。后果是：将来任何形状变化（哪怕只是把 `metrics.duration_ms` 拆成三段）在 agent 侧都只能表现为"字段不见了"，与插件崩溃、宿主 bug、被代理改包无法区分——agent 只能防御性解析，或者干脆不解析。
+- **决策**：信封顶层增加常量字段 `envelope_version`（int，本版本恒为 `1`，位于 `ok` 之前）。
+  - 语义：**信封形状代号**，不是宿主版本，也不是能力版本；
+  - 递增条件只有一个：**破坏性形状变更**（§6.2：删字段/改名/改类型/改语义）。新增字段、新增 error.code、新增能力**不递增**（§6.1 兼容新增）；
+  - 实现单点：`envelope.normalize()` 统一置值（所有构造器与降级路径因此都被覆盖），`Write` 的 marshal-失败兜底字符串同样携带该键。
+- **为什么不是别的东西**：
+  - 用宿主 `version`（SemVer）代替 → 发布节奏与契约节奏不同步，agent 还得实现范围比较；
+  - 单独一行 header → 破坏"stdout 只有一行信封"（I1/N1）；
+  - 每个能力各自版本 → 能力签名已由 manifest 的 `capabilities`/`config_schemas`/`output_schemas` 自述（ADR-041），再来一层是第二份真相。
+- **代价**：一个顶层 int 键（恒定出现，不占可变长度）；golden 快照需同步；agent 若忽略该键，行为与今日完全一致（纯向后兼容新增）。
+- **实测**：`loom version` / `loom schema db.query` / echo 信封首行均为 `{"envelope_version":1, ...}`；`go test ./internal/cli -run 'TestEnvelopeVersion|TestGoldenFiles'` 覆盖恒在且为 1。
+- **否决**：让 agent 通过"字段是否存在"猜测代数——那正是本次要消除的隐性契约；只在文档里写版本号而不在信封里带——agent 读不到就等于没有。
 
 ## 6. 架构对需求的覆盖自查
 
