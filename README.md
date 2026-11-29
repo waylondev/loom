@@ -78,7 +78,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 | 命令 | 说明 |
 |---|---|
-| `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表结构） |
+| `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表/视图 + 列定义） |
 | `mq` | `consume` / `publish` |
 | `file` | `list` / `open` / `write` / `delete` |
 | `plugin` | `list` / `show`（读 manifest） |

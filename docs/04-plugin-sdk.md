@@ -67,8 +67,8 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 // 读接口（DBQuery）：必实现
 type DBQuery interface {
     Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error // 每 instance 独立连接（ADR-010）
-    Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) // req 含 SQL/limit/InstanceID
-    Schema(ctx context.Context, req types.SchemaRequest) ([]types.Table, error)
+    Query(ctx context.Context, req types.QueryRequest) (*types.QueryResult, error) // req 含 SQL/InstanceID
+    Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error)
     Close(ctx context.Context, instanceID string) error
 }
 
@@ -88,6 +88,8 @@ type DBWrite interface {
   宿主不切分 SQL：`CREATE TRIGGER … BEGIN …; … END`、多语句脚本、显式 `BEGIN…COMMIT` 全部由驱动/服务端解释，与 `psql`/`sqlite3` 一致（`db-file`/`db-postgres` 因此使用 simple protocol）。
 
   **`affected` 是该次执行在目标系统中造成的变更行数**：多语句为各语句之和，级联/触发器副作用是否计入由数据库语义决定（SQLite `total_changes()` 计入，PG `CommandTag` 只计顶层语句）。插件必须取真实总量——**不得只取最后一条语句的计数**（`database/sql` 的 `RowsAffected()` / `conn.Exec` 的 tag 在多语句时只保留最后一条，是两个驱动都要绕开的坑）。无法取得时给 0，不猜。
+
+- **`Schema` 返回表/视图清单 + 列定义（ADR-036）**：`SchemaResult.Tables` 里每个 `Table` 带 `Columns []Column`（`Column{Name, Type}`）。列名与类型取自目标系统自身元数据（SQLite `PRAGMA table_info`、PG `information_schema.columns`），**不做跨引擎归一化**——类型是原生的（`TEXT` / `INTEGER` / `character varying`），语义归驱动。后端无列概念（如 Redis 的 key）时 `Columns` 留空，agent 仍可用 `name`+`kind` 定位。这是「完整 DB 客户端」自省能力的关键：agent 拿 `db.schema` 就能知道列类型，不必再猜或额外 `SELECT * LIMIT 0`。
 
 - **`types.ConnConfig` 的字段与来源（ADR-018）**：
 

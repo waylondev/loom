@@ -154,28 +154,44 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	return out, nil
 }
 
-// Schema 返回用户表/视图清单（information_schema）。
+// Schema 返回用户表/视图清单 + 列定义（information_schema.tables JOIN columns）。
+//
+// 列名与数据类型取自 PG 自身的 information_schema，宿主不解释、不归一化。
 func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
 	c, err := i.get(req.InstanceID)
 	if err != nil {
 		return nil, err
 	}
-	const q = `SELECT table_schema, table_name, table_type
-FROM information_schema.tables
-WHERE table_schema NOT IN ('pg_catalog','information_schema')
-ORDER BY table_schema, table_name`
+	const q = `SELECT t.table_schema, t.table_name, t.table_type,
+       COALESCE(c.column_name, ''), COALESCE(c.data_type, '')
+FROM information_schema.tables t
+LEFT JOIN information_schema.columns c
+       ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+WHERE t.table_schema NOT IN ('pg_catalog','information_schema')
+ORDER BY t.table_schema, t.table_name, c.ordinal_position`
 	rows, err := c.c.Query(ctx, q)
 	if err != nil {
 		return nil, queryErr("schema", err)
 	}
 	defer rows.Close()
 	res := &types.SchemaResult{Tables: []types.Table{}}
+	// 同一张表可能多行（每列一行），按 (schema,name) 归并。
+	idx := map[string]int{}
 	for rows.Next() {
-		var schema, name, typ string
-		if err := rows.Scan(&schema, &name, &typ); err != nil {
+		var schema, name, typ, colName, colType string
+		if err := rows.Scan(&schema, &name, &typ, &colName, &colType); err != nil {
 			return nil, queryErr("schema scan", err)
 		}
-		res.Tables = append(res.Tables, types.Table{Name: name, Schema: schema, Kind: strings.ToLower(typ)})
+		key := schema + "\x00" + name
+		ti, ok := idx[key]
+		if !ok {
+			ti = len(res.Tables)
+			idx[key] = ti
+			res.Tables = append(res.Tables, types.Table{Name: name, Schema: schema, Kind: strings.ToLower(typ)})
+		}
+		if colName != "" {
+			res.Tables[ti].Columns = append(res.Tables[ti].Columns, types.Column{Name: colName, Type: colType})
+		}
 	}
 	return res, rows.Err()
 }

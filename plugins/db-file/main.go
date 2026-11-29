@@ -156,7 +156,10 @@ func (i *impl) Query(ctx context.Context, req types.QueryRequest) (*types.QueryR
 	return rowsToResult(rows)
 }
 
-// Schema 返回表/视图清单（sqlite_master）。
+// Schema 返回表/视图清单 + 列定义（sqlite_master + PRAGMA table_info）。
+//
+// 列名与类型取自 SQLite 自身的元数据，宿主不解释、不归一化；视图也能
+// 拿到列（PRAGMA table_info 对视图同样返回列清单）。
 func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.SchemaResult, error) {
 	e, err := i.connFor(req.InstanceID)
 	if err != nil {
@@ -168,15 +171,48 @@ func (i *impl) Schema(ctx context.Context, req types.SchemaRequest) (*types.Sche
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	defer rows.Close()
-	res := &types.SchemaResult{}
+	res := &types.SchemaResult{Tables: []types.Table{}}
 	for rows.Next() {
 		var name, kind string
 		if err := rows.Scan(&name, &kind); err != nil {
 			return nil, err
 		}
-		res.Tables = append(res.Tables, types.Table{Name: name, Kind: kind})
+		t := types.Table{Name: name, Kind: kind}
+		// 列定义属自省增强：查不到列（如某些虚拟表）不报错，降级为仅表名。
+		if cols, cerr := tableColumns(ctx, e, name); cerr == nil {
+			t.Columns = cols
+		}
+		res.Tables = append(res.Tables, t)
 	}
 	return res, rows.Err()
+}
+
+// tableColumns 用 PRAGMA table_info 取某表的列名+声明类型（按 cid 排序）。
+func tableColumns(ctx context.Context, e *engine, table string) ([]types.Column, error) {
+	// 表名来自 sqlite_master 自身，非用户输入，直接内插是安全的（sqlite 的
+	// PRAGMA 不接受参数占位符）。
+	rows, err := e.db.QueryContext(ctx, `PRAGMA table_info(`+quoteIdent(table)+`)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []types.Column
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols = append(cols, types.Column{Name: name, Type: typ})
+	}
+	return cols, rows.Err()
+}
+
+// quoteIdent 把标识符包成双引号（SQLite 标识符引用），并转义内部双引号。
+func quoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
 // Write 执行写语句：SQL 原样交给驱动，一次 Exec。
