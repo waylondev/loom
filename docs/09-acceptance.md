@@ -172,3 +172,14 @@
 | 4 | ~~企业代理环境插件无法出网~~ | ✅ **归因有误，撤销** | `HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；kafka-go / go-redis / pgx / pkg-sftp 走裸 TCP（`net.Dialer`），源码中零处读取该变量（`grep "HTTP_PROXY\|ProxyFromEnvironment"` 于两者模块缓存 = 0 命中），故加进 `inheritEnvKeys` 也不会让 Kafka 出网。真需代理时是**插件**给 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc` / go-redis `Dialer` / pgx `DialFunc`）的显式配置——同属"驱动能力"，与宿主 env 无关 |
 
 补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量（零宿主改动），不是宿主限制。
+
+### 8.4 元驱动迁移期遗留（ADR-042，已修并实测）
+
+| # | 缺陷 | 修前实测 | 修后实测 |
+|---|---|---|---|
+| 1 | `echo` 挂载键写成固定名 `"main"` | `loom echo hi --instance ec` → `UNKNOWN_INSTANCE: no impl for instance ec`（主配置下命令完全不可用） | 改为通配 `"*"` → `{"message":"echo: hi"}` exit 0；空消息 → `BAD_ARGUMENT: echo: empty message` exit 2 |
+| 2 | 三插件 manifest 声明死参数 `limit` | `--limit 2` 返回 3 行（schema 与 help 承诺，插件从不读） | 声明删除 → `--limit` 为 `unknown flag` exit 2；`loom schema db.query` 无 `limit` 键 |
+| 3 | 无 file 实例时 `loom file` 命令不存在 | `unknown command "file" for "loom"`（ADR-041 承诺的 L2 先于 L3 失效） | 遍历后无条件补齐兜底 → 越界 `PATH_VIOLATION`(3)，合法路径才进入插件定位 |
+| 4 | `root` 只认 instance 顶层，文档写在 `config` 下 | 照 02 §4 样例配置 → `BAD_ARGUMENT: instance 未配置 root` | `Validate` 归一化 `config.root` → 越界判定生效；顶层写法仍兼容（`TestRootFromConfigField`） |
+
+观察项（未修，记录在案）：`db.query` 多语句的结果集选择依驱动而定（PG 首个 / SQLite 末个），插件不复刻驱动语义；`cache-memory` 的 `set`/`get` 不跨进程（ADR-010 每请求独立进程），仅作 ADR-013 扩展模型实证，不得当作可用缓存客户端对外宣称。

@@ -454,6 +454,20 @@ instances:
 - **否决**：① 保留旧强类型迁移兼容代码——用户明确要求「不用保留迁移代码」，协议跃迁一次到位；② 为「能力签名」引入编译期代码生成——把自述数据又拽回代码，违背元驱动初衷。
 - **迁移面**：SDK（types/plugin/client/testing）+ 宿主（session/dynamic/schema/registry）+ 全部 9 个插件（db-file/db-postgres/db-mysql/db-oracle/db-redis/file-sftp/mq-kafka/mq-mqtt/echo/cache-memory）。插件迁移 = `sdkVersion 0.2.0` + 实现 `Handler` + 私有能力函数返回 `map[string]any` + manifest 加 `output_schemas` + 本地替换已删除的 `types.Table/Column/Entry/Msg` 等能力级类型。
 
+### ADR-042 元驱动迁移后的四处契约缺口：命令树由 instance 驱动带来的盲区
+
+- **背景**：ADR-041 落地后按 AGENTS §7 全量验收（12 个 module 的 vet+test 全绿、宿主 6.13MiB、SQLite 端到端、PG 48 PASS/0 FAIL），发现四处**迁移期遗留**缺陷。它们都不是实现 bug，而是「能力/命令从编译期常量改为运行期数据」后，原先靠硬编码兜住的东西没人兜了。
+- **缺口与决策**：
+  1. **`echo` 插件挂载键写成 `"main"`** → 任何 instance 名 ≠ `main` 的调用都返回 `UNKNOWN_INSTANCE: no impl for instance <x>`，`loom echo` 在主配置下完全不可用。**决策**：改为 SDK 通配键 `"*"`，与其他 8 个插件一致。理由：echo 是无状态能力，没有"每 instance 一个连接"的语义，固定键纯属迁移时漏改。
+  2. **`limit` 死参数**：db-file / db-postgres / db-redis 的 manifest `config_schemas` 仍声明 `limit`（ADR-032 早已删除该字段）。元驱动把 schema 当权威，于是动态命令树如实生成 `--limit`、`loom schema` 如实承诺——但三个插件的 `Invoke` 从不读它，`--limit 2` 仍返回 3 行。**决策**：三处声明全部删除。理由：§6.1.1 第三问——"一次能拿多少"虽属宿主契约，但**截断已返回的结果集**是"静默改变结果"，且让 `row_count` 与真实不符；要限制请写 `LIMIT` 由数据库解释。ADR-032 的结论仍然成立，只是声明没跟着删。
+  3. **`loom file` 命令在无 file 实例时不生成**：`buildCatalog` 以 config 里的 instance 为驱动，配置没有 file 实例时循环体根本不触及 kind=file，`mergeFallbackSpecs` 永不执行 → `loom file write --path ../..` 退化为 `unknown command "file"`。这直接违背 ADR-041 明写的承诺："即便 file 插件未安装，宿主也生成 file 命令，使 L2 越界校验先于 L3 插件定位"。**决策**：遍历结束后**无条件**补齐 file 兜底。理由：承诺的成立条件与"有没有 file 实例"无关——边界是声明式的，命令的存在性不该依赖配置里恰好有人用了它。实测：临时配置只有 `db:file` 实例时，`loom file write --instance ft --path ../../etc/passwd` 现在返回 `PATH_VIOLATION`(3)，且发生在插件定位之前。
+  4. **`root` 归属与代码不一致**：02 §4 样例、04 §4.3「instance config 字段」、05 §1.7 三处都说 `root` 写在 `instance.config` 下，而 `config.Instance.Root` 只认 instance 顶层 `root:`。照文档写配置的 file 实例必然 `BAD_ARGUMENT: instance 未配置 root`，等于把文档里的正确写法判成错误。**决策**：以文档为准，`Validate` 时把 `config.root` 归一化提升到 `Root`；顶层写法作为历史形态保留兼容，空白串一律视为未配置（继续 fail-closed）。
+- **否决**：① 改文档去迁就代码（让 `root` 变成顶层字段）——文档三处一致且是声明式边界的一部分，改代码成本远低于让所有存量配置与 agent 认知一起漂移；② 让 `limit` 在插件里做客户端截断——既违反「不静默改变结果」，又让 `row_count` 失去意义；③ 把 file 兜底做成"配置里没有 file 实例就报错提示"——那还是让命令存在性依赖配置，agent 的自省面仍然缺一块。
+- **代价**：① 删 `limit` 属对外可见的契约收缩（虽然它从未生效），依赖 `--limit` 的脚本会从"静默忽略"变成 `unknown flag`（exit 2）——这正是期望的：宁可报错，不要假装生效；② `root` 双写法增加一处归一逻辑，但只有一个来源（`Validate`），不构成第二处真相。
+- **未被本 ADR 处理的观察项**（记录在案，未修）：
+  - `db.query` 多语句的结果集选择**依驱动而定**：PG（simple protocol）返回**首个**结果集，SQLite 驱动返回**末个**。插件本身逻辑一致（读第一个可用 `sql.Rows`），差异来自驱动语义。按 §6.1 薄包装，插件不复刻驱动语义；信封一次只承载一个结果集，需要确定结果请分次调用。
+  - `cache-memory` 插件的 `set` 与 `get` 不跨调用——loom 每请求独立进程（ADR-010），进程内 map 无法跨进程存活，`get` 恒 `found:false`。它是 ADR-013「扩展只改插件」的实证件，不是可用的缓存客户端；若作为能力对外暴露，必须标注 demo 属性，否则撞上 §4.4「不得用本地替代后端冒充真实客户端」。
+
 
 ## 6. 架构对需求的覆盖自查
 

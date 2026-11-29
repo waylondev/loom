@@ -110,7 +110,8 @@ func (f *File) Validate() error {
 		f.Version = 1
 	}
 	seen := map[string]bool{}
-	for _, inst := range f.Instances {
+	for i := range f.Instances {
+		inst := &f.Instances[i]
 		if inst.ID == "" {
 			return errors.New("instance id must not be empty")
 		}
@@ -120,6 +121,17 @@ func (f *File) Validate() error {
 		seen[inst.ID] = true
 		if _, _, err := ParsePluginRef(inst.Plugin); err != nil {
 			return fmt.Errorf("instance %q: %w", inst.ID, err)
+		}
+		// root 的权威位置是 instance 的 config 字段（02 §4 样例、04 §4.3「instance
+		// config 字段」、05 §1.7）。顶层 root 是历史写法，仍接受；两种等价，
+		// 空白串一律视为"未配置"，由 pathroot 走 fail-closed。
+		if inst.Root == "" {
+			if v, ok := inst.Config["root"].(string); ok {
+				inst.Root = v
+			}
+		}
+		if strings.TrimSpace(inst.Root) == "" {
+			inst.Root = ""
 		}
 	}
 	return nil

@@ -419,8 +419,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
-					"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
+					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" }
 				},
 				"additionalProperties": false
 			}`),

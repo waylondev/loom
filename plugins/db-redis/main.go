@@ -371,8 +371,7 @@ func main() {
 					"type": "object",
 					"required": ["sql"],
 					"properties": {
-						"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" },
-						"limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 100 }
+						"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" }
 					},
 					"additionalProperties": false
 				}`),
