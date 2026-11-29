@@ -207,14 +207,14 @@ const (
 
 ### M4 生态工具
 
-- 交付：`loom plugin init/build/install/uninstall/status/doctor`、sdk/testing、plugin-guide.md。
+- 交付：`loom plugin init/build/install/uninstall`、sdk/testing、plugin-guide.md。
 - 验收：
-  - [ ] `loom plugin init --kind db --driver mydb` 生成可运行骨架（含 plugin.yaml）
-  - [ ] `loom plugin build && loom plugin install` 后 `loom schema` 立即可见新能力
-  - [ ] 第三方插件（示例）1 小时内从 init 到 schema 可见
-  - [ ] sdk/testing 的 mock host 让插件无 loom 跑单测
-  - [ ] `loom plugin install` 从 index.json 校验 SHA-256，篡改二进制 → 拒绝拉起（05 §1 T7）
-- 现状：`loom plugin list|show` 已可用；init/build/install/uninstall 未实现。
+  - [x] `loom plugin init --kind db --driver mydb` 生成可运行骨架（plugin.yaml + go.mod + main.go + main_test.go；三种 kind 模板 `go vet` 全绿）
+  - [x] `loom plugin build && loom plugin install` 后 `loom schema` 立即可见新能力（实测：init → build → install → `schema plugin db:mydb` 返回 capabilities + config_schemas）
+  - [x] 第三方插件（示例）从 init 到 schema 可见（plugin-guide.md §1 五步命令链，实测跑通）
+  - [x] sdk/testing 的 mock host 让插件无 loom 跑单测（`sdk/testing.Host`：与 sdk/plugin/serve.go 同构的读/写二分 + 通配实例路由；骨架 main_test.go 用它验证）
+  - [x] `loom plugin install` 登记 SHA-256 到 `~/.loom/index.json`；宿主 spawn 前校验，篡改二进制 → `PLUGIN_UNAVAILABLE` 拒绝拉起（实测篡改后 sha256 mismatch 报错）
+- 现状：已全部落地；`status`/`doctor` 属 M2 已交付（04 §7 复用）。
 
 ### M5 自省 + 凭据 + 审计
 

@@ -45,7 +45,7 @@
 
 - `loom init` 创建以上结构与默认 0600 权限（Windows 尽力 ACL）。
 - 环境变量：`LOOM_HOME`（覆盖 `~/.loom`）、`LOOM_LOG_LEVEL`。
-- `index.json` 记录每个已安装插件的 SHA-256；宿主 spawn 前校验（05 §0 T7）；`loom plugin install` 负责维护（04 §7）。
+- `index.json` 记录每个已安装插件的 SHA-256；宿主 spawn 前校验，不符 → 拒绝拉起（05 §0「插件二进制被静默篡改」）；`loom plugin install` 负责维护（04 §7）。
 - `audit.jsonl` 含 prev_hash 哈希链 + 拒绝符号链接目标 + `loom audit verify`（05 §4.2）。
 
 ## 4. CI 构建与一致性断言（三平台）

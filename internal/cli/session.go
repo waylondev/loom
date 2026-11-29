@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -107,11 +108,16 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	return s, nil
 }
 
-// bind 执行 L3：定位插件二进制、读取并校验 manifest、校验能力声明。
+// bind 执行 L3：定位插件二进制、校验完整性（SHA-256）、读取并校验 manifest、校验能力声明。
 // 放在 L2 本地参数/路径校验之后 —— 插件安装状态不得掩盖参数结论（ADR-020）。
 func (s *session) bind() *envelope.Envelope {
 	var err error
 	if s.bin, err = registry.Find(s.kind, s.driver, s.env.pluginDir); err != nil {
+		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
+	}
+	// spawn 前完整性校验（06 §3 / 05 §0 T7）：已登记于 index.json 的插件，
+	// 二进制 SHA-256 与登记值不符 → 拒绝拉起（防静默篡改）。
+	if err := verifyInstalledIntegrity(s.env.home, s.kind, s.driver, s.bin); err != nil {
 		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
 	if s.manifest, err = registry.ReadManifest(s.bin, nil); err != nil {
@@ -123,6 +129,25 @@ func (s *session) bind() *envelope.Envelope {
 			"capability "+s.capability+" 未由插件 "+s.inst.Plugin+" 声明")
 	}
 	return nil
+}
+
+// verifyInstalledIntegrity 校验已登记插件的二进制完整性（06 §3）。
+//
+// 只在 index.json 有该插件登记时校验；未登记（手工放置的插件）不校验，
+// 保持与"loom plugin install 负责维护 index"的分工一致——install 是完整性
+// 的建立点，宿主只消费登记结果。
+func verifyInstalledIntegrity(home, kind, driver, bin string) error {
+	idx, err := registry.LoadIndex(filepath.Join(home, "index.json"))
+	if err != nil {
+		// index.json 损坏/不可读：不阻断（完整性是加固，不是可用性前提），
+		// 与"未登记不校验"同理——登记缺失不应让已放置的插件无法使用。
+		return nil
+	}
+	e, ok := idx.Plugins[kind+":"+driver]
+	if !ok {
+		return nil
+	}
+	return registry.VerifySHA256(bin, e.SHA256)
 }
 
 // ms 返回耗时（信封 metrics）。

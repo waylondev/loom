@@ -108,6 +108,7 @@ func newPluginCmd() *cobra.Command {
 	}
 
 	root.AddCommand(list, show)
+	addPluginTools(root)
 	return root
 }
 

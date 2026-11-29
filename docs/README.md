@@ -14,6 +14,7 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 8. [07-engineering-baseline.md](07-engineering-baseline.md) —— 技术栈/工具链/CI/工程基线
 9. [08-implementation.md](08-implementation.md) —— 实现细节（模块/接口/里程碑验收）
 10. [09-acceptance.md](09-acceptance.md) —— 验收报告（真实回归，无 mock）
+11. [plugin-guide.md](plugin-guide.md) —— 第三方插件作者动手指南（init → schema 可见）
 
 协作契约见仓库根 [AGENTS.md](../AGENTS.md)；用户入口见 [README.md](../README.md)。
 
@@ -80,5 +81,5 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 ## 文档状态
 
 - 00–09 定稿；架构决策以 02 的 ADR 为权威，实现与文档冲突时先改文档再改代码（AGENTS §7）。
-- 已实现：M1 骨架、M2 完整客户端、M3 第一方插件（db-file / db-postgres / db-redis / mq-kafka / file-sftp）；验收结论见 [09-acceptance.md](09-acceptance.md)。
-- 未实现：M4 插件脚手架、M5 收尾（审计接线、资源上限 enforce）；MySQL / Oracle / MQTT 插件。
+- 已实现：M1 骨架、M2 完整客户端、M3 第一方插件（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp）、M4 生态工具（plugin init/build/install/uninstall + sdk/testing + SHA-256 完整性校验）；验收结论见 [09-acceptance.md](09-acceptance.md)。
+- 未实现：M5 收尾（审计接线、三平台 CI 全绿）。

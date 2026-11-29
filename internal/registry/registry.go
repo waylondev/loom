@@ -185,6 +185,9 @@ func validNameSegment(s string) bool {
 	return true
 }
 
+// ValidDriver 校验 driver 名合法：非空且仅 [a-z0-9._-]（供 plugin init 校验）。
+func ValidDriver(d string) bool { return validNameSegment(d) }
+
 // validCapability 校验 capability 格式（ADR-013 ①）：<kind>.<name> 且前缀等于 kind。
 func validCapability(kind, c string) bool {
 	if !validNameSegment(c) {
