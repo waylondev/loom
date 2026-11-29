@@ -96,8 +96,11 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 |---|---|---|---|
 | `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 触发器体复合语句 / 多语句 / 错误保真 |
 | `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
+| `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ 单测 + 编译；多语句 `multiStatements` + `AllRowsAffected` 逐句累加；真实实例 E2E 待服务环境 |
+| `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ 单测 + 编译（保持 CGO=0）；真实实例 E2E 待服务环境 |
 | `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 真连 DSN、命令往返、`CONNECT_FAILED`；CLI E2E 需 `LOOM_TEST_REDIS_DSN` |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费单测；真实 broker 断言待服务环境补测 |
+| `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ 单测 + 编译；无 offset 语义如实退化为观测游标；真实 broker E2E 待服务环境 |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 
@@ -174,8 +177,9 @@ instances:
 | PostgreSQL | Neon（免账号免卡，见下）、Supabase、Aiven for PostgreSQL | ✅ **已实测** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS；CRUD/DDL/事务/列自省/多语句/错误保真全过 |
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
 | Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **可用** | 已支持 SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS，覆盖托管商的 SASL_SSL 要求 |
-| MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ❌ **未实现** | 插件尚未落地 |
-| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ❌ **未实现** | 插件尚未落地 |
+| MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ✅ **已实现** | `go-sql-driver/mysql`，DSN 需 `multiStatements=true`（插件自动追加）；真实实例 E2E 待服务环境 |
+| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；真实实例 E2E 待服务环境 |
+| MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto（自建） | ✅ **已实现** | `paho.mqtt.golang`，broker `tcp://host:1883` 或 `ssl://host:8883`；无 offset 语义，游标退化为观测值 |
 | SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
 
 PG 与 Redis 的配置形态：
