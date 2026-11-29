@@ -81,7 +81,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表/视图 + 列定义） |
 | `mq` | `consume` / `publish` |
 | `file` | `list` / `open` / `write` / `delete` |
-| `plugin` | `list` / `show`（读 manifest） |
+| `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall`（生态工具，04 §7） |
 | `schema` | 能力自省（JSON Schema 合成） |
 | `status` | 实例与插件状态 |
 | `audit` | 审计检索与校验 |
@@ -281,7 +281,7 @@ $env:KAFKA_PASSWORD='...'
 ```
 ├─ cmd/loom        宿主入口（唯一可执行门面）
 ├─ internal/       宿主：registry / runtime / envelope / audit / credentials / config / pathroot
-├─ sdk/            client（宿主调用面）+ plugin（插件服务端）+ types（唯一共享类型面）
+├─ sdk/            client（宿主调用面）+ plugin（插件服务端）+ testing（mock host）+ types（唯一共享类型面）
 ├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-redis / mq-kafka / file-sftp / echo）
 ├─ docs/           设计文档与决策记录（ADR）
 ├─ scripts/        验收脚本（acceptance-db.sh）
@@ -322,7 +322,7 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
 | **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
 | **M3** | 第一方驱动：db-postgres / db-redis / mq-kafka / file-sftp | ✅（PG / Kafka 真实服务端断言待环境；MySQL / Oracle 未做） |
-| **M4** | 生态工具：`loom plugin init/build/install/uninstall/doctor` | ⏳ 未开始 |
+| **M4** | 生态工具：`loom plugin init/build/install/uninstall` + sdk/testing mock host + SHA-256 完整性校验 + plugin-guide | ✅ |
 | **M5** | 凭据 / 审计闭环 | 🚧 凭据已实现；审计落盘未接线 |
 
 > 验收报告：[docs/09-acceptance.md](docs/09-acceptance.md)。

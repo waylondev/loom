@@ -1,0 +1,138 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/loom-cli/loom-sdk/types"
+	"github.com/loom-cli/loom/internal/envelope"
+	"github.com/loom-cli/loom/internal/registry"
+	"github.com/spf13/cobra"
+)
+
+// newPluginInitCmd: `loom plugin init --kind db --driver mydb [--dir ./mydb]`（04 §7）。
+//
+// 生成可运行骨架：plugin.yaml + go.mod + main.go + main_test.go。
+// 骨架实现对应 kind 的**读接口**（mock 后端），`go vet` / `go test` 立即可过；
+// 第三方作者在此之上替换 mock 连接为真实驱动（04 §4 各接口）。
+func newPluginInitCmd() *cobra.Command {
+	var kind, driver, dir string
+	c := &cobra.Command{
+		Use:   "init --kind <db|mq|file> --driver <name> [--dir ./mydb]",
+		Short: "生成插件项目骨架（plugin.yaml + go.mod + main.go）",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			start := time.Now()
+			if kind == "" || driver == "" {
+				emitToolFail("plugin.init", "BAD_ARGUMENT",
+					"必须指定 --kind 与 --driver", start)
+				return nil
+			}
+			if !validKind(kind) {
+				emitToolFail("plugin.init", "BAD_ARGUMENT",
+					fmt.Sprintf("--kind %q 非法（want db|mq|file）", kind), start)
+				return nil
+			}
+			if !registry.ValidDriver(driver) {
+				emitToolFail("plugin.init", "BAD_ARGUMENT",
+					fmt.Sprintf("--driver %q 非法（仅 [a-z0-9._-]，非空）", driver), start)
+				return nil
+			}
+
+			abs := resolveDir(dir)
+			// 已存在 plugin.yaml → 拒绝覆盖（防误伤作者工程）
+			if _, err := os.Stat(filepath.Join(abs, "plugin.yaml")); err == nil {
+				emitToolFail("plugin.init", "BAD_ARGUMENT",
+					"plugin.yaml 已存在，拒绝覆盖（换一个 --dir）", start)
+				return nil
+			}
+			if err := ensureDir(abs); err != nil {
+				emitToolFail("plugin.init", "GENERIC", err.Error(), start)
+				return nil
+			}
+
+			files, err := scaffoldPlugin(abs, kind, driver)
+			if err != nil {
+				emitToolFail("plugin.init", "GENERIC", err.Error(), start)
+				return nil
+			}
+
+			envelope.Emit(envelope.OK("plugin.init", "", "", map[string]any{
+				"dir":       abs,
+				"kind":      kind,
+				"driver":    driver,
+				"binary":    registry.BinaryName(kind, driver),
+				"generated": files,
+				"next":      []string{"编辑 main.go 实现接口", "loom plugin build --dir " + abs, "loom plugin install --dir " + abs},
+			}, time.Since(start).Milliseconds()))
+			return nil
+		},
+	}
+	c.Flags().StringVar(&kind, "kind", "", "插件 kind（db|mq|file）")
+	c.Flags().StringVar(&driver, "driver", "", "插件 driver 名（[a-z0-9._-]）")
+	pluginToolFlags(c, &dir)
+	return c
+}
+
+// validKind 判断 kind 属于宿主命令面（db/mq/file）。
+func validKind(k string) bool {
+	switch k {
+	case "db", "mq", "file":
+		return true
+	}
+	return false
+}
+
+// scaffoldPlugin 生成骨架文件，返回生成的文件名列表。
+func scaffoldPlugin(dir, kind, driver string) ([]string, error) {
+	bin := registry.BinaryName(kind, driver)
+	p := pluginYAML{
+		APIVersion:   "v1",
+		Kind:         kind,
+		Driver:       driver,
+		Binary:       bin,
+		Version:      "0.1.0",
+		SDKVersion:   sdkVersionConst(),
+		Description:  "TODO: 描述这个插件做什么",
+		Capabilities: defaultCaps(kind),
+	}
+	py, err := yamlMarshal(p)
+	if err != nil {
+		return nil, err
+	}
+
+	files := map[string]string{
+		"plugin.yaml":         string(py),
+		"go.mod":              goModTemplate(kind, driver),
+		"main.go":             mainGoTemplate(kind, driver),
+		"main_test.go":        mainTestTemplate(kind, driver),
+		"plugin.example.yaml": pluginExampleYAML(kind, driver),
+	}
+
+	written := []string{}
+	for name, content := range files {
+		full := filepath.Join(dir, name)
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			return written, err
+		}
+		written = append(written, name)
+	}
+	return written, nil
+}
+
+// sdkVersionConst 返回骨架声明的 SDK 版本（单一事实源：types.SDKVersion）。
+func sdkVersionConst() string { return types.SDKVersion }
+
+// defaultCaps 返回该 kind 的默认能力集（与 schema.inferCaps 一致）。
+func defaultCaps(kind string) []string {
+	switch kind {
+	case "db":
+		return []string{"db.query", "db.schema", "db.write"}
+	case "mq":
+		return []string{"mq.consume", "mq.publish"}
+	case "file":
+		return []string{"file.list", "file.open", "file.write", "file.delete"}
+	}
+	return nil
+}

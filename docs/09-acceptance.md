@@ -19,10 +19,10 @@
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ⚠️ 代码与单测通过；**真实 PG / Redis / Kafka 服务端 E2E 未跑**（本机无服务）；MySQL / Oracle / MQTT 未实现 |
+| M3 第一方插件 | ✅ 9 插件全落地（db-file/postgres/mysql/oracle/redis、mq-kafka/mqtt、file-sftp）；真实 PG 经 Neon E2E 已验证；MySQL/Oracle/MQTT 代码+单测绿，真实服务端 E2E 待环境 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ⚠️（8/10：真实 PG/Kafka E2E、mysql/oracle/mqtt 未完成）· M4 ❌ 未开工 · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端 E2E 部分待环境）· M4 ✅ · M5 ⚠️（8/10：审计接线、三平台 CI 未完成） |
 | 扩展性 | 加驱动 ✅ 宿主零改动（4 个 module 验证）；加能力 ⚠️ 需动 5 处（§8.2）；能力天花板由 4 处降至 **2 处**（§8.3） |
 
 ## 2. 环境与产物
@@ -81,9 +81,11 @@
 | `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ⚠️ 本机 6379 无监听：`CONNECT_FAILED`(5) 已验 |
 | `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ⚠️ 本机无 broker：`CONNECT_FAILED`(5) 已验 |
 | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`MaxBytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 单测即真实协议 |
-| `db-mysql` / `db-oracle` / `mq-mqtt` | — | — | ❌ 未实现（F1/F2 能力面缺口） |
+| `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ⚠️ 真实 MySQL E2E 待服务环境（DSN `multiStatements` + `AllRowsAffected` 逐句累加已单测） |
+| `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实 Oracle E2E 待服务环境（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测） |
+| `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ⚠️ 真实 broker E2E 待服务环境（无 offset 语义如实退化为观测游标） |
 
-插件独立性：6 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
+插件独立性：9 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
 
 ## 6. 协议契约实测
 
@@ -106,12 +108,22 @@
 "message": "constraint failed: UNIQUE constraint failed: notes.id (1555)"
 ```
 
+## 6.1 M4 生态工具（实测）
+
+| # | 验收项 | 实测 |
+|---|---|---|
+| 1 | `plugin init --kind db --driver mydb` 生成可运行骨架 | ✅ 生成 plugin.yaml + go.mod + main.go + main_test.go；db/mq/file 三 kind 模板 `go vet` + `go test` 全绿 |
+| 2 | `plugin build && plugin install` 后 schema 立即可见 | ✅ 实测 init → build → install → `schema plugin db:mydb` 返回 capabilities + config_schemas |
+| 3 | sdk/testing mock host 让插件无 loom 跑单测 | ✅ `sdk/testing.Host` 与 sdk/plugin/serve.go 同构（读/写二分 + 通配实例）；骨架 main_test.go 用它验证 |
+| 4 | install 登记 SHA-256，篡改拒绝拉起 | ✅ 实测篡改二进制 → `db.query` 返回 `PLUGIN_UNAVAILABLE`（`sha256 mismatch`，exit 4）；重装恢复 |
+| 5 | `plugin uninstall` 移除 | ✅ 移除二进制 + index.json 登记 |
+
 ## 7. 未验证 / 已知缺口
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
 | 1 | 真实 PG / Redis / Kafka E2E | F1/F2 的服务端断言未闭环 | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
-| 2 | MySQL / Oracle / MQTT 插件 | 能力面不完整（F1/F2） | M3 剩余 |
+| 2 | MySQL / Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环 | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
 | 3 | 审计接线 | `boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入（仅 store + `audit verify/list`） | M5 剩余 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |

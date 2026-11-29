@@ -169,6 +169,16 @@ type FileWrite interface {
 6. deadline 重建 ctx（ADR-010）：请求报文携带宿主 `DeadlineUnixNano`；SDK 服务端用 `context.WithDeadline(context.Background(), deadline)` 重建 ctx 传入插件的 `Query(ctx, …)` 等方法。取消是**软取消**；宿主侧强杀是进程粒度（见 6.4）。
 7. 日志前缀：SDK 的 logger 自动加 `[plugin:<kind>-<driver>]`（来自 `meta`）并输出到 stderr。
 
+### 5.1 sdk/testing：插件单测 mock host
+
+- `sdk/testing.Host` 让插件**无真实 loom 宿主**跑单测：挂载实现 → 探测能力 → 调用接口，
+  与 `sdk/plugin/serve.go` 的读/写二分（N13）与通配实例路由（ADR-012）**完全同构**。
+- 插件测试里 `loomtest.New(map[string]any{"*": impl})` 挂实现，`h.Query/h.Write/h.Consume/…`
+  走宿主视角的调用序列；只实现读接口时 `HasDBWrite()==false`、`Write` 返回 `SERVICE_NOT_AVAILABLE`。
+- 用途：验证"我的 impl 在宿主眼里行为正确"（接口行为、错误码、读/写边界），
+  **不**复刻进程边界/握手/信封（那些由宿主 M1 集成测试覆盖）。
+- 使用示例与完整指南见 [plugin-guide.md](plugin-guide.md) §4。
+
 ## 6. 插件生命周期（宿主管理）
 
 ```
@@ -204,6 +214,8 @@ loom plugin init --kind db --driver mydb     # 1. 模板
 loom plugin build                             # 2. 构建
 loom plugin install                           # 3. 安装 → loom schema 立即可见
 ```
+
+> 动手向完整指南（含 mock host 单测、常见坑）见 [plugin-guide.md](plugin-guide.md)。
 
 ## 8. 与宿主零耦合（N8）+ 插件间完全独立（强制）
 
