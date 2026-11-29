@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	loomrt "github.com/loom-cli/loom/internal/runtime"
@@ -218,7 +219,107 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("manifest boundaries[%s] source %q is not implemented (ADR-043; known: root)", b.Param, b.Source)
 		}
 	}
+	// ADR-045：一条能力可声明多个边界参数（host 逐条判定），但同一 (capability, param)
+	// 不得重复；capability 留空意为"全 kind"，与任意具体能力同参数也算冲突——
+	// 否则哪条生效取决于顺序，声明就不再是声明。
+	type boundKey struct{ capability, param string }
+	seenBound := map[boundKey]bool{}
+	allKindParam := map[string]bool{}
+	for _, b := range m.Boundaries {
+		if b.Capability == "" {
+			allKindParam[b.Param] = true
+		}
+		k := boundKey{b.Capability, b.Param}
+		if seenBound[k] {
+			return fmt.Errorf("manifest boundaries declares %q/%q twice (ADR-045)", b.Capability, b.Param)
+		}
+		seenBound[k] = true
+	}
+	for _, b := range m.Boundaries {
+		if b.Capability != "" && allKindParam[b.Param] {
+			return fmt.Errorf("manifest boundaries declares param %q both for all capabilities and for %q (ADR-045)", b.Param, b.Capability)
+		}
+	}
+	// ADR-045：config_schemas 里的 enum/default 也是声明，必须自洽——
+	// enum 只能用于字符串（或字符串数组）入参、非空、元素为字符串；
+	// default 必须是标量，且若同时声明 enum，必须是字符串（会参与集合校验）。
+	// 宿主只校验"声明是否自洽"，不校验"取值该不该被允许"（§1.1）。
+	for _, capName := range sortedKeys(m.ConfigSchemas) {
+		if err := validateParamDeclarations(capName, m.ConfigSchemas[capName]); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateParamDeclarations 校验一个能力的 config_schemas 中 enum/default 的自洽性（ADR-045）。
+func validateParamDeclarations(capName string, raw json.RawMessage) error {
+	var sch struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		return nil // 非法 JSON 已由 ADR-016 分支报过；这里只做声明语义检查
+	}
+	for _, name := range sortedKeys(sch.Properties) {
+		prop := sch.Properties[name]
+		if prop == nil {
+			continue
+		}
+		enumRaw, hasEnum := prop["enum"]
+		if hasEnum {
+			list, ok := enumRaw.([]any)
+			if !ok || len(list) == 0 {
+				return fmt.Errorf("manifest config_schemas[%q].properties[%q].enum must be a non-empty array (ADR-045)", capName, name)
+			}
+			for _, e := range list {
+				if _, isStr := e.(string); !isStr {
+					return fmt.Errorf("manifest config_schemas[%q].properties[%q].enum items must be strings (ADR-045)", capName, name)
+				}
+			}
+			if err := enumOnStringParam(capName, name, prop); err != nil {
+				return err
+			}
+		}
+		if d, hasDefault := prop["default"]; hasDefault {
+			switch d.(type) {
+			case string, float64, bool, int, int64:
+			default:
+				return fmt.Errorf("manifest config_schemas[%q].properties[%q].default must be a scalar (ADR-045)", capName, name)
+			}
+			if hasEnum {
+				if _, ok := d.(string); !ok {
+					return fmt.Errorf("manifest config_schemas[%q].properties[%q].default must be a string when enum is declared (ADR-045)", capName, name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// enumOnStringParam 断言 enum 只挂在字符串入参上（字符串标量或 items.type=string 的数组）。
+func enumOnStringParam(capName, param string, prop map[string]any) error {
+	switch t, _ := prop["type"].(string); t {
+	case "string", "":
+		return nil
+	case "array":
+		items, _ := prop["items"].(map[string]any)
+		if it, _ := items["type"].(string); it == "string" || it == "" {
+			return nil
+		}
+		return fmt.Errorf("manifest config_schemas[%q].properties[%q].enum requires items.type=string (ADR-045)", capName, param)
+	default:
+		return fmt.Errorf("manifest config_schemas[%q].properties[%q].enum requires type string or array<string> (ADR-045)", capName, param)
+	}
+}
+
+// sortedKeys 稳定遍历 map（错误信息可复现）。
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // hasCapStr 成员判断（capabilities 短切片线性扫描足够）。

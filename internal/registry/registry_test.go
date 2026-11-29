@@ -176,3 +176,100 @@ func TestManifestValidateDeclarations(t *testing.T) {
 		t.Errorf("未知 source 必须拒绝: %v", err)
 	}
 }
+
+// TestManifestValidateParamDeclarations 断言 enum/default 的声明自洽（ADR-045）：
+// enum 非空、元素为字符串、只挂字符串入参；default 是标量且与 enum 同类型。
+func TestManifestValidateParamDeclarations(t *testing.T) {
+	withSchema := func(schema string) *Manifest {
+		m := &Manifest{Kind: "db", Driver: "demo", Version: "1", SDKVersion: "0.1.0",
+			Capabilities: []string{"db.query"}}
+		m.ConfigSchemas = map[string]json.RawMessage{"db.query": json.RawMessage(schema)}
+		return m
+	}
+
+	// 合法：字符串 enum + default 落在集合内。
+	m := withSchema(`{"type":"object","properties":{"mode":{"type":"string","enum":["fast","safe"],"default":"safe"}}}`)
+	if err := m.Validate(); err != nil {
+		t.Fatalf("合法 enum/default 应通过: %v", err)
+	}
+
+	// 空 enum → 拒绝。
+	m = withSchema(`{"type":"object","properties":{"mode":{"type":"string","enum":[]}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "non-empty") {
+		t.Errorf("空 enum 必须拒绝: %v", err)
+	}
+
+	// 非字符串元素 → 拒绝。
+	m = withSchema(`{"type":"object","properties":{"n":{"type":"string","enum":["a",1]}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "must be strings") {
+		t.Errorf("非字符串 enum 元素必须拒绝: %v", err)
+	}
+
+	// enum 挂在 integer 上 → 拒绝（宿主不做数值枚举，声明必须自洽）。
+	m = withSchema(`{"type":"object","properties":{"n":{"type":"integer","enum":["1","2"]}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "requires type string") {
+		t.Errorf("integer + enum 必须拒绝: %v", err)
+	}
+
+	// 数组入参 + items:integer 的 enum → 拒绝。
+	m = withSchema(`{"type":"object","properties":{"ks":{"type":"array","items":{"type":"integer"},"enum":["a"]}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "items.type=string") {
+		t.Errorf("array<integer> + enum 必须拒绝: %v", err)
+	}
+
+	// array<string> + enum → 合法。
+	m = withSchema(`{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"},"enum":["a"]}}}`)
+	if err := m.Validate(); err != nil {
+		t.Fatalf("array<string> + enum 应通过: %v", err)
+	}
+
+	// default 是对象 → 拒绝；default 与 enum 类型不一致亦拒绝。
+	m = withSchema(`{"type":"object","properties":{"o":{"type":"object","default":{"a":1}}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "must be a scalar") {
+		t.Errorf("对象 default 必须拒绝: %v", err)
+	}
+	m = withSchema(`{"type":"object","properties":{"mode":{"type":"string","enum":["fast"],"default":1}}}`)
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "must be a string when enum") {
+		t.Errorf("enum 场景下非字符串 default 必须拒绝: %v", err)
+	}
+}
+
+// TestManifestValidateMultiBoundaries 断言一条能力可声明多个边界参数（ADR-045），
+// 但同一 (capability, param) 与"全 kind + 具体能力同参数"必须拒绝——生效顺序不得
+// 由声明顺序决定。
+func TestManifestValidateMultiBoundaries(t *testing.T) {
+	base := func() *Manifest {
+		return &Manifest{Kind: "file", Driver: "sftp", Version: "1", SDKVersion: "0.1.0",
+			Capabilities: []string{"file.open", "file.copy"}}
+	}
+
+	// 一条能力两个边界参数 → 合法。
+	m := base()
+	m.Boundaries = []Boundary{
+		{Capability: "file.copy", Param: "source", Source: "root"},
+		{Capability: "file.copy", Param: "target", Source: "root"},
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("一条能力多个边界参数应通过: %v", err)
+	}
+
+	// 同一 (capability, param) 重复 → 拒绝。
+	m = base()
+	m.Boundaries = []Boundary{
+		{Capability: "file.copy", Param: "source", Source: "root"},
+		{Capability: "file.copy", Param: "source", Source: "root"},
+	}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("重复声明必须拒绝: %v", err)
+	}
+
+	// 全 kind 声明 + 具体能力同参数 → 拒绝（否则生效顺序不定）。
+	m = base()
+	m.Boundaries = []Boundary{
+		{Param: "path", Source: "root"},
+		{Capability: "file.open", Param: "path", Source: "root"},
+	}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "both for all capabilities") {
+		t.Errorf("全 kind 与具体能力同参数必须拒绝: %v", err)
+	}
+}
