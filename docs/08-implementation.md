@@ -209,7 +209,7 @@ const (
   - [x] `loom schema`：由 manifest `config_schemas` + 配置实例实时合成（properties/required/output/instances），**无任何授权字段**（ADR-027）
   - [x] 凭据 `env:` / `file:` / `keyring:`（`zalando/go-keyring`）；`keyring` 缺失 → `CREDENTIAL_NOT_FOUND`(4) 明确报错，不降级为明文
   - [x] 凭据值只进本次 RPC 报文，**不进插件 cmd.Env**（T9，单测断言）
-  - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索
+  - [x] 审计存储：`audit.jsonl` 0600、prev_hash 哈希链、拒绝符号链接目标、`loom audit verify` 检出中间篡改、`loom audit list` 可检索、`loom audit export` 逐字节副本 + 自证（ADR-058）
   - [x] 脱敏：DSN 中密码在信封/stderr/审计中替换为 `***`
   - [x] **审计接线**：`boundary_deny`（`resolvePath` 越界）/ `write_invoke` + `write_result`（四写命令统一走 `runWrite`）/ `credential_load`（`connConfig` 凭据解析成功，只记键名）从执行路径写入；detail 统一脱敏（200 字符 + secret 形态，`audit.sanitize`）；审计写失败只降级 `Healthy`，不阻断调用（05 §4）
   - [x] 结果上限：`--max-bytes`（file 用 `io.LimitReader` 截断并置 `trunc`，配 `--offset` 可翻页读完任意大小文件，ADR-033）、`--max-messages`（1..1000）已生效；行数上限不设（`db.query` 的 `limit` 入参已按 ADR-032 语义删除，限制行数写进 SQL 的 `LIMIT`，宿主不截断、不改写）

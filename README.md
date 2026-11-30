@@ -84,7 +84,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall`（生态工具，04 §7） |
 | `schema` | 能力自省（JSON Schema 合成） |
 | `status` | 实例与插件状态 |
-| `audit` | 审计检索与校验 |
+| `audit` | 审计检索、哈希链校验与整链导出（`list` / `verify` / `export`） |
 | `config` `init` `doctor` `version` `echo` | 配置 / 初始化 / 自检 / 版本 / 链路测试 |
 
 > `db query` 与 `db write` 的区别是**结果形态**（`columns+rows` vs `affected`），不是权限。

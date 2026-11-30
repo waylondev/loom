@@ -6,6 +6,11 @@
   `NUMBER`+`VARCHAR2` 写 / 表不存在错误原文 / 协议契约；Oracle 无 `DROP TABLE IF EXISTS`，清理失败即忽略），
   `ci.yml` 起 `gvenzl/oracle-free:23-slim` 真实例（免授权凭据，`timeout-minutes: 25`）。
   **状态：已接入、待首次真跑**——真跑记录补进 09 §8.33 之前，Oracle 仍按"未闭环"计（09 §7 #1）。
+- **新增 `loom audit export --out <path>`（ADR-058）**：审计链的**逐字节副本**（不裁剪/不过滤/不重排/不重签），
+  副本 `0600`、临时文件 + `rename` 原子落盘，信封自证 `records` / `bytes` / `sha256` / `first_hash` /
+  `last_hash` / `chain_valid`。副本可脱离原路径用 `loom audit verify` 重放校验。
+  **留存策略明确不做**：轮转、删除、OTel 汇聚归外部工具（05 §4.3 / 09 §8.34），此前"轮转未实现"的
+  表述是含糊的，现已定案为设计选择而不是缺口。
 - **新增 CI YAML 门禁 `TestCIWorkflowIsValidYAML`**：`ci.yml` 用 `yaml.v3` 真解析，解析结果与文本 job 集合交叉比对
   —— 缩进写坏在本地就红，不必等 GitHub（09 §8.18 记过一次这类事故）。
 
