@@ -517,3 +517,19 @@ rpc: gob error encoding body: gob: type not registered for interface: [][]interf
 | 交叉编译 | `windows/amd64` 同脚本出 `loom-0.1.0-windows-amd64.tar.gz`（`sha256=3b33b9f869e601f1abac084b2dddf6cfe0fc99610158829c1255ba53cfbde1a4`），插件均带 `.exe` |
 
 CI 侧（`release.yml`，tag `v*` 触发）矩阵为 linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64；本平台原生可执行的一档跑 `loom version` 断言版本等于 tag，`publish` 再用 linux/amd64 产物复核"能运行 + 插件数 ≥10"，最后汇总 `SHA256SUMS.txt` 并创建 Release。
+
+### 8.22 空结果集出 `"rows": null`（db-postgres，CI 抓到的契约破坏）
+
+现象：`e2e-backends` 的 postgres 步断言 `2.2 空结果集 rows 是 []` 失败，实际信封为
+`{"columns":["?column?"],"row_count":0,"rows":null}` —— 数组字段成了 `null`。
+
+根因：`plugins/db-postgres` 的 `db.query` 用 `var data []any` 累加行，零行时该切片为 nil，
+序列化即 `null`。`columns` 同样用 `var cols []any`，只是本次恰好有列名才没暴露。
+其余 db/mq/file 插件都写成 `[]any{}` / `make([]any, 0, n)`，所以只有 PG 这一处。
+
+为什么不在 SDK 兜：ADR-055 的 `types.Canonical` 对 nil 切片刻意保持 `nil` —— `nil` 与"没有这个字段"
+在语义上不是一回事，SDK 若统一改写成 `[]`，等于把"缺字段"和"空数组"抹平。所以修在插件侧：
+`cols := make([]any, 0, len(...))`、`data := []any{}`，并在 04 §4.2 增一条"空结果集是 `[]` 不是 `null`"。
+
+验证：`go vet` / `go test` 通过；CI postgres 步复跑转绿。这类"直调 `Invoke` 过不了、只有真连真跑才炸"
+的缺陷，正是把真实后端 E2E 接进 CI（§8.18）换来的收益。

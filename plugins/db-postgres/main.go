@@ -168,12 +168,14 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	defer rows.Close()
 
 	out := map[string]any{"columns": []any{}, "rows": []any{}}
-	var cols []any
+	cols := make([]any, 0, len(rows.FieldDescriptions()))
 	for _, fd := range rows.FieldDescriptions() {
 		cols = append(cols, string(fd.Name))
 	}
 	out["columns"] = cols
-	var data []any
+	// 空结果集必须是 [] 而不是 null：信封契约里数组恒为数组（04 §4.2），
+	// nil 切片一旦序列化就是 null，Agent 侧 defensive parsing 的地狱。
+	data := []any{}
 	for rows.Next() {
 		vals, verr := rows.Values()
 		if verr != nil {
