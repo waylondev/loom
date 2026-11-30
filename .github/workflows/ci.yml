@@ -435,7 +435,7 @@ jobs:
           SFTP_PORT: 2222
           SFTP_USER: loom
           SFTP_PASS: loompass
-          SFTP_ROOT: /home/loom/upload
+          SFTP_ROOT: /upload
         run: bash scripts/acceptance-file.sh
 
       - name: sftp logs on failure
