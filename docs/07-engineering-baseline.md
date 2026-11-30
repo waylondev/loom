@@ -86,6 +86,21 @@ loom/  (module github.com/waylondev/loom)
 | SDK 模块 tag | SDK 是独立 module（`github.com/waylondev/loom/sdk`，ADR-056 已对齐托管地址），单独打 `sdk/vX.Y.Z` tag（本次 `sdk/v0.3.0`），不产二进制、不参与宿主版本号。它现在是**真的可用分发点**：`go get github.com/waylondev/loom/sdk@v0.3.0` 可解析（09 §8.25）。宿主与第一方插件仍以二进制分发，`go install` 不是受支持的安装路径 |
 | 不用 goreleaser | 插件是各自的独立 module，goreleaser 的 `builds` 不跨 module；一个脚本能让"宿主 + 插件"的版本与文件名在同处决定，本地可复现，CI 与本地同一条路径 |
 
+### 3.3 SDK 模块发布（`sdk/vX.Y.Z`）分步清单
+
+SDK 是独立 module、独立 tag、不产二进制（ADR-056），而它的"版本"与协议版本是两条轴（ADR-057）——所以这一步最容易被想当然地并进 `vX.Y.Z` 发布。按下面的顺序做，任何一步不满足就停在那儿，不要"先把 tag 打了再说"。
+
+| 步 | 动作 | 判据 / 命令 |
+|---|---|---|
+| 1 | 判定要不要 bump | 只有 `sdk/types`、`sdk/plugin`、`sdk/client` 的**导出面**变了才 bump：新增/修改导出符号、错误码、常量、`Handler` 方法集。第一方插件的内部实现、出参映射、单测不算 |
+| 2 | 判定是不是 wire 可见面（ADR-057） | 动 `types.SDKVersion`、RPC 方法名、信封字段集、**破坏性**能力名变化的，属协议变更：**先写 ADR**，宿主 + 全部第一方插件同批改，再把 `SDKVersion` bump；只加能力名不算破坏性（09 §8.28 的口径） |
+| 3 | 在 `main` 上过门禁 | `gofmt -l .` 空、`go vet ./...` 绿、三平台 `go test` 绿、`e2e-backends` / `e2e-mq` 绿、`plugin-scaffold-external` 绿（07 §3） |
+| 4 | 打注解 tag 并推 | `git tag -a sdk/vX.Y.Z -m "sdk: <一句变更摘要>"` → `git push origin sdk/vX.Y.Z`。**只推 `sdk/` 前缀**，不带宿主 tag |
+| 5 | 等代理收录（不是等 `git push` 成功） | `curl -s "https://proxy.golang.org/github.com/waylondev/loom/sdk/@v/list"` 里出现 `vX.Y.Z`；尚未出现时用 `GOPROXY=direct` 本机先验 `go get`（09 §8.25 的做法） |
+| 6 | 外部最小 module 验一遍 | 空目录 `go mod init tmp` → `require github.com/waylondev/loom/sdk vX.Y.Z` → 写一个 `main` 调 `types.Canonical` → `go build ./...`。这步不给 CI 之外开新口子：`plugin-scaffold-external` 每次都取**最新** `sdk/v*` tag 走同样路径 |
+| 7 | 对外口径同步 | `plugin init` 骨架注释里的版本、`docs/04` §8 的"当前可 `go get` 的版本"、README 的安装段（若有）三处一致 |
+| 8 | 出问题怎么办 | tag 已被代理收录 ⇒ **不删**（删了外部作者的 `go.sum` 会挂），直接发下一个补丁 tag；确实没被收录过才允许删并记 ADR |
+| 9 | 不要做的事 | 不要在 `sdk/` tag 上触发 `release.yml`（它由宿主 `v*` 触发、产归档）；不要把 SDK 版本写进宿主 `version`；不要让第一方插件的 `go.mod` 指向 `sdk/v*` tag（仓库内一律 `replace` 到本地 `sdk`） |
 ### 3.1 计划中（未接入 CI，不当门禁）
 
 | 项 | 现状 |
