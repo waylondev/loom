@@ -10,6 +10,7 @@ package types
 
 import (
 	"encoding/gob"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ import (
 func init() {
 	gob.Register(map[string]any{})
 	gob.Register([]any{})
+	// []byte 也是合法的 JSON 值载体（二进制按 03 §2.3 由信封侧转 base64）。
+	// 与上面两种容器同理：作为 interface 里的具体类型，不注册就无法上 wire。
+	gob.Register([]byte{})
 }
 
 // ConnConfig 是宿主传给插件的连接描述符。
@@ -154,6 +158,78 @@ func DecodeWireError(err error) error {
 		}
 	}
 	return &PluginError{Code: ErrGeneric, Message: msg}
+}
+
+// ---- 线协议值规整（gob 只认已注册的具体类型） ----
+
+// Canonical 把任意 JSON 友好值规整为线协议可编码的形状：
+// 对象 → map[string]any、数组/切片 → []any，标量原样。
+//
+// 为什么 SDK 必须做这一步：gob 对 interface{} 里的**具体类型**要求显式注册
+// （见包内 init），任何未注册的复合类型都会让**编码端**直接失败：
+//
+//	gob: type not registered for interface: [][]interface {}
+//
+// 宿主看到的却是 RPC 层的 `reading body unexpected EOF`，再被解成 GENERIC——
+// 一个完全合法的 JSON 结果（db.query 的 rows 就是二维数组）就这么丢了，且错误
+// 文本与真实原因毫无关系。能力出参的契约是"任意 JSON 值"（04 §4.2），所以
+// 规整是 SDK 的承诺，不该变成每个插件的记忆负担（"rows 记得拼成 []any，
+// 别用 [][]any"这种要求，正是 §1.1 零号原则要消灭的天花板）。
+//
+// 只重建 map 与 slice 两类容器：标量（int/int64/float64/bool/string…）原样保留
+// ——改数值类型会改变宿主/插件既有断言；[]byte 原样保留（已在 init 注册）。
+// 结构体不在规整范围：能力出参的契约里没有 struct，遇到即由 gob 如实报错，
+// 不在这里替插件"翻译"成 map（那会掩盖插件一侧的类型错误）。
+func Canonical(v any) any { return canonicalValue(reflect.ValueOf(v), 0) }
+
+func canonicalValue(v reflect.Value, depth int) any {
+	if depth > maxNormalizeDepth || !v.IsValid() {
+		return nil
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr:
+		if v.IsNil() {
+			return nil
+		}
+		return canonicalValue(v.Elem(), depth+1)
+	case reflect.Map:
+		if v.IsNil() {
+			return nil
+		}
+		out := make(map[string]any, v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			// JSON 对象的键恒为字符串；非字符串键按文本取（plugin 若返回
+			// map[int]x，这里也只是让它能上 wire，不猜业务语义）。
+			out[fmt.Sprint(iter.Key().Interface())] = canonicalValue(iter.Value(), depth+1)
+		}
+		return out
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 { // []byte（含命名类型）
+			if v.IsNil() {
+				return nil
+			}
+			b := make([]byte, v.Len())
+			copy(b, v.Bytes())
+			return b
+		}
+		if v.IsNil() {
+			return nil
+		}
+		out := make([]any, v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out[i] = canonicalValue(v.Index(i), depth+1)
+		}
+		return out
+	case reflect.Array:
+		out := make([]any, v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out[i] = canonicalValue(v.Index(i), depth+1)
+		}
+		return out
+	default:
+		return v.Interface()
+	}
 }
 
 // NormalizeJSON 把 JSON 可见的 nil 切片就地替换为空切片。

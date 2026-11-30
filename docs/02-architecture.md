@@ -714,6 +714,24 @@ instances:
   ```
   `loom audit verify` 继续通过；同一次成功请求的信封 `metrics.duration_ms` 为 1555，与审计 57 的差额来自拉起进程与建连——这正好是"两个字段各测一段"的用途。
 
+### ADR-055 出参在 wire 前统一规整（`types.Canonical`），gob 注册表不再是插件作者的记忆负担
+
+- **背景**：出参的契约是"任意 JSON 值"（04 §4.2），但 `InvokeResult.Result any` 走 net/rpc/gob，而 gob 对 **interface 里的具体类型**要求显式注册（`sdk/types` 只注册了 `map[string]any` / `[]any`）。"合法 JSON"与"能上 wire"因此出现裂缝：`db.query` 的 `rows` 天然是 `[][]any`（`KEYS` / `LRANGE` 还是二维以上），`columns` 是 `[]string`，编码端直接拒绝——
+  ```
+  rpc: gob error encoding body: gob: type not registered for interface: [][]interface {}
+  ```
+  宿主只看到 `reading body unexpected EOF`，再被判成 `GENERIC`——**能力结果与错误原文一起丢失，且错误文本与真实原因毫无关系**（N16 的隐形失效）。09 §8.19 是首次真实发作，处置是"让 redis 插件自己把形状摊平成 `[]any`"。那是把 SDK 的实现限制转嫁给了插件作者：每写一个新插件、每多一个嵌套切片形状，都得靠人记住注册表——正是 §1.1 要消灭的天花板。
+- **决策**：SDK 在**写进 wire 之前**统一规整，契约回到"任意 JSON 值"：
+  1. `types.Canonical(v any) any` 递归重建容器——对象 → `map[string]any`、切片/数组 → `[]any`；`nil` 保持 `nil`（JSON `null` 语义不变）；`[]byte` 补注册并原样保留（信封侧再 base64）。
+  2. 挂点在**发送侧**（编码前）：插件 `serve.Invoke` 写 `out.Result` 前调用一次。宿主→插件方向的 `params` 不规整——宿主 CLI 只产出 `[]any`/标量，目前没有缺口；真出现再按同一机制补（YAGNI）。
+  3. 边界：标量数值类型原样透传（`int` 不会变 `int64`），结构体不规整（出参契约里没有 struct，遇到就让 gob 如实报错，SDK 不替插件"翻译"成 map 去掩盖类型错误）。
+- **为什么不是别的**：
+  - 继续"插件只写 `[]any`"（09 §8.19 的处置）→ 已经试过一次：规则只能靠文档和记性，第一次真连真实后端就崩，且第三方插件的新形状永远覆盖不到。
+  - 把 `[][]any`、`[]string`、`[]map[string]any`…逐个 `gob.Register` → 打地鼠：第三个形状就要再注册一次，注册点随插件数量增长，等于把"传输层的通用性"退化成枚举表。
+  - 让结果先过一遍 JSON（`Marshal`/`Unmarshal`）再上 wire → 多一次序列化，还顺手改掉数值类型与二进制字段语义（base64 字符串会被再当字符串处理一遍）。
+- **代价**：每次调用多一次反射遍历（结果通常几十 KB，微秒级）；容器被重建一次（插件此后修改原 map 不再影响已返回结果——本来也要进编码拷贝，无实际语义差）。插件侧继续按 `[]any` 直出（`db-redis` 就是这么写的）属于"形状映射"，与本 ADR 的 wire 兜底是**分层**而非重复（AGENTS §6.1.1）。
+- **实测**（本机，2026-11-30，miniredis 作 RESP 服务端；CI 用真实 `redis:7`）：修复前 `db query --sql "GET lo:ci"` → `GENERIC` + `reading body unexpected EOF`，插件 stderr 为 `gob: type not registered for interface: [][]interface {}`；加 `Canonical` 后 `"rows":[["hello"]]`、`KEYS lo:*` 四行、写通道 `affected` 1/2 均不变。`sdk/types` 的 `TestCanonicalMakesAnyJSONValueWireSafe` 先断言"未规整的 `[][]any` 必然编码失败"（防止有人把 `Canonical` 当冗余删掉），再断言规整后可 round-trip。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
