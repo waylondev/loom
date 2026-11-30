@@ -197,6 +197,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - 本版本**不提供幂等键、不提供 `--dry-run`、宿主也不自动重试**（§1.1 零号原则：不替调用方做决定）。
 - 可安全重试的只有**读能力**（`audit_class=read`，见 `loom schema` 的 `audit_class`）；写能力的重试语义由目标系统决定（主键冲突、`IF NOT EXISTS`、事务边界），loom 既不拦也不替你加保护。
 - 因此"这次写到底成没成"要靠 `result.affected` 与目标系统状态判定，而不是靠重试次数——`affected` 是驱动给出的真实计数（AGENTS §6.1 的「读数」边界，不是造数）。
+- **不加 `destructive` / `idempotent` 之类的元数据**（决策与理由：09 §7 #11）。能力名承载的是**语句透传**——`db.write` 既可能是 `INSERT` 也可能是 `DROP TABLE`，能力级只能填保守值（≈ 无信息），语句级要填准就必须解析 SQL，那正是 ADR-027 禁止的自研分类器。这类判断留给调用方；loom 只保证 `audit_class` 如实。
 
 ### 5.4 并发模型（现状声明）
 

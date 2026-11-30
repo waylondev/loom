@@ -143,8 +143,9 @@
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖。PLAINTEXT 真 broker 已由 `e2e-mq` 闭环（§8.28），**托管 SASL_SSL 形态未接真实实例** | 能力已具备；托管实例（Aiven Free / Confluent 试用）待接入 |
-| 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 9 | 审计轮转 / 上限 | 每次能力调用写 2 条（读也记，ADR-054），`audit.jsonl` 只追加；**ADR-058 已定为设计选择**：loom 只提供 `audit export`（逐字节副本 + 自证）与 `audit verify`，轮转/删除归外部工具 | 不是缺口；文档已显式写明"磁盘管理是使用者责任"（05 §4.3），不再列为待办 |
+| 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
+| 11 | 能力级 `destructive` / `idempotent` 元数据（外部评审曾建议） | **不做（已定案）**：能力名是语句透传（`db.write` 可为 `INSERT` 也可为 `DROP TABLE`），能力级只能填保守值 ≈ 无信息；要填准就得解析 SQL —— 正是 ADR-027 禁止的自研分类器。宿主也不得据此限制调用（§1.1） | 不加字段、不加 `plugin check` 限制；判断留给调用方，loom 只保证 `audit_class` 如实（03 §5.3） |
 
 ## 8. 扩展性与能力边界（实测口径）
 
