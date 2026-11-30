@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,6 +123,10 @@ func newStatusCmd() *cobra.Command {
 			idx, idxErr := registry.LoadIndex(idxPath)
 
 			instances := []map[string]any{}
+			// probes 缓存"同一插件只 spawn 一次"：多个实例引用同一插件时，manifest 是
+			// 同一份事实，读第二遍只是多付一次进程启动（本机 12 实例 ≈ 12 次 validate）。
+			// 同时它也是下面"登记元数据 ↔ manifest 自述"对账的数据源（ADR-053）。
+			probes := map[string]*registry.Manifest{}
 			for _, inst := range cfg.Instances {
 				kind, driver, perr := parseRef(inst.Plugin)
 				if perr != nil {
@@ -131,6 +136,7 @@ func newStatusCmd() *cobra.Command {
 					})
 					continue
 				}
+				ref := kind + ":" + driver
 				bin, ferr := registry.Find(kind, driver, env.pluginDir)
 				entry := map[string]any{"id": inst.ID, "plugin": inst.Plugin}
 				if ferr != nil {
@@ -144,12 +150,17 @@ func newStatusCmd() *cobra.Command {
 				entry["state"] = "discovered"
 				entry["detail"] = "binary found, manifest pending"
 
-				m, merr := registry.ReadManifest(bin, []string{})
-				if merr != nil {
-					entry["state"] = "error"
-					entry["detail"] = "manifest invalid: " + merr.Error()
-					instances = append(instances, entry)
-					continue
+				m, cached := probes[ref]
+				var merr error
+				if !cached {
+					m, merr = registry.ReadManifest(bin, []string{})
+					if merr != nil {
+						entry["state"] = "error"
+						entry["detail"] = "manifest invalid: " + merr.Error()
+						instances = append(instances, entry)
+						continue
+					}
+					probes[ref] = m
 				}
 				// manifest 有效 → ready（版本/能力声明齐全）
 				entry["state"] = "ready"
@@ -190,6 +201,12 @@ func newStatusCmd() *cobra.Command {
 				"orphan":          rec.Orphan,
 				"sha256_mismatch": rec.SHA256Mismatch,
 			}
+			// 登记元数据 ↔ manifest 自述（ADR-053）：index 里的 version/sdk_version 是
+			// install/adopt 那一刻抄下来的，插件后来被替换成另一个版本（哈希若未重登，
+			// 上一项的 sha 校验会先拦住；但"重装后忘了重登版本"仍是静默漂移）。这里对
+			// 已经为实例 spawn 过的插件顺手比一遍——不额外启动进程。
+			drift := manifestDrift(idx, probes)
+			recOut["manifest_drift"] = drift
 
 			out := envelope.OK("status", "", "", map[string]any{
 				"instance_count":  len(instances),
@@ -198,6 +215,11 @@ func newStatusCmd() *cobra.Command {
 				"registry":        recOut,
 			}, time.Since(start).Milliseconds())
 			out.Warnings = append(out.Warnings, registryWarnings(rec)...)
+			if len(drift) > 0 {
+				out.Warnings = append(out.Warnings, fmt.Sprintf(
+					"%d 个已引用插件的登记版本与 manifest 自述不符：%s（用 plugin install/adopt 重登）",
+					len(drift), strings.Join(drift, "; ")))
+			}
 			if idxErr != nil {
 				out.Warnings = append(out.Warnings, "index.json 不可读（registry 段按空登记计算）: "+idxErr.Error())
 			}
@@ -205,6 +227,40 @@ func newStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// manifestDrift 对账 index 登记的版本元数据与插件 manifest 自述（ADR-053）。
+//
+// 只比 status 已经 spawn 过的 ref（probes 里有的）——**不为对账而额外启动进程**：
+// 未被任何实例引用的插件，其真实版本无从轻量获得，硬要读就得为 12 个插件各起一次
+// validate（ADR-049 已明确拒绝这种开销）。所以这里的覆盖率是"被引用的插件"，
+// 报告里也只列这部分偏差，不假装覆盖全部。
+//
+// 比两个字段：Version（index 是 install/adopt 写在登记表里的快照）与 SDKVersion
+// （握手前提）。差异形态是"登记表说 A、二进制说 B"，agent 两个都要知道。
+func manifestDrift(idx *registry.Index, probes map[string]*registry.Manifest) []string {
+	drift := []string{}
+	if idx == nil {
+		return drift
+	}
+	refs := make([]string, 0, len(idx.Plugins))
+	for k := range idx.Plugins {
+		refs = append(refs, k)
+	}
+	sort.Strings(refs)
+	for _, ref := range refs {
+		m, ok := probes[ref]
+		if !ok {
+			continue
+		}
+		e := idx.Plugins[ref]
+		if e.Version == m.Version && e.SDKVersion == m.SDKVersion {
+			continue
+		}
+		drift = append(drift, fmt.Sprintf("%s index=%s/%s manifest=%s/%s",
+			ref, e.Version, e.SDKVersion, m.Version, m.SDKVersion))
+	}
+	return drift
 }
 
 // instanceInfo 给错误态实例补全 binary 字段（找不到时为空）。
