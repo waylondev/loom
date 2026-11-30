@@ -65,6 +65,7 @@ loom/  (module github.com/loom-cli/loom)
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.17 |
 
 - 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `e2e-backends` 全绿才可合并（N11/N12）。
+- 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.1 计划中（未接入 CI，不当门禁）
 
