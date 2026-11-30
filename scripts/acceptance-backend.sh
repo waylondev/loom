@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# loom 真实后端冒烟验收（PostgreSQL / MySQL / Redis）——CI 用，也可本机跑。
+# loom 真实后端冒烟验收（PostgreSQL / MySQL / Redis / Oracle）——CI 用，也可本机跑。
 #
 # 与 acceptance-db.sh 的分工：
 #   acceptance-db.sh 是"完整客户端"验收（方言细节多，sqlite/redis 两模式）；
 #   本脚本只做**真实后端的最小闭环**：连上、读、写、错误原文、协议契约。
-#   它存在的理由是 CI：有 services 容器时把"代码+单测绿"升级成"真连真跑"。
+#   它存在的理由是 CI：有容器时把"代码+单测绿"升级成"真连真跑"。
 #
 # 用法：
 #   bash scripts/acceptance-backend.sh postgres   # 需要 PG_DSN
 #   bash scripts/acceptance-backend.sh mysql      # 需要 MYSQL_DSN（go-sql-driver DSN）
 #   bash scripts/acceptance-backend.sh redis      # 需要 REDIS_DSN
+#   bash scripts/acceptance-backend.sh oracle     # 需要 ORA_DSN（oracle://user:pass@host:1521/service）
 #
 # 退出码：0 全通过；1 有失败。
 set -uo pipefail
@@ -19,7 +20,8 @@ case "$DRIVER" in
   postgres) DSN="${PG_DSN:?需要 PG_DSN，如 postgres://user:pass@127.0.0.1:5432/db?sslmode=disable}" ;;
   mysql)    DSN="${MYSQL_DSN:?需要 MYSQL_DSN，如 user:pass@tcp(127.0.0.1:3306)/db?parseTime=true}" ;;
   redis)    DSN="${REDIS_DSN:?需要 REDIS_DSN，如 redis://127.0.0.1:6379/0}" ;;
-  *) echo "用法: $0 <postgres|mysql|redis>"; exit 2 ;;
+  oracle)   DSN="${ORA_DSN:?需要 ORA_DSN，如 oracle://system:pass@127.0.0.1:1521/FREEPDB1}" ;;
+  *) echo "用法: $0 <postgres|mysql|redis|oracle>"; exit 2 ;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -80,11 +82,30 @@ instances:
 EOF
 L() { "$BIN" --home "$WORK" "$@"; }
 
+# ---------- 1. 就绪（仅 Oracle：容器端口通 ≠ 实例可查询，首次启动 2–3 分钟） ----------
+if [[ "$DRIVER" == "oracle" ]]; then
+  section "1. 等待 Oracle 实例就绪（最多 300s）"
+  ready=""
+  for i in $(seq 1 60); do
+    out="$(L db query --instance app --sql "SELECT 1 AS one FROM DUAL" 2>/dev/null)"
+    if [[ "$out" == *'"row_count":1'* ]]; then ready="$i"; break; fi
+    sleep 5
+  done
+  if [[ -n "$ready" ]]; then
+    ok "1.1 实例就绪（第 $ready 次探测，约 $((ready*5))s）"
+  else
+    bad "1.1 实例未在 300s 内就绪" "$(printf '%s' "$out" | head -c 400)"
+  fi
+fi
+
 # ---------- 2. 读 ----------
 section "2. 读通道"
 if [[ "$DRIVER" == "redis" ]]; then
   L db write --instance app --sql "SET lo:ci hello" >/dev/null 2>&1
   assert "2.1 GET 读回" 0 '"rows":[["hello"]]' -- L db query --instance app --sql "GET lo:ci"
+elif [[ "$DRIVER" == "oracle" ]]; then
+  assert "2.1 SELECT 1 FROM DUAL → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL"
+  assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL WHERE 1=0"
 else
   assert "2.1 SELECT 1 → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one"
   assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 WHERE 1=0"
@@ -96,8 +117,14 @@ if [[ "$DRIVER" == "redis" ]]; then
   assert "3.1 SET → affected:1" 0 '"affected":1' -- L db write --instance app --sql "SET lo:a 1"
   assert "3.2 多命令批 → affected:2" 0 '"affected":2' -- L db write --instance app --sql "SET lo:x 1
 SET lo:y 2"
+elif [[ "$DRIVER" == "oracle" ]]; then
+  # Oracle 没有 DROP TABLE IF EXISTS：残余表清理失败即忽略（幂等准备，不是断言）
+  L db write --instance app --sql "DROP TABLE loom_ci" >/dev/null 2>&1 || true
+  ok "3.1 残余表清理（无 IF EXISTS，失败即忽略）"
+  assert "3.2 CREATE TABLE" 0 '"ok":true' -- L db write --instance app --sql "CREATE TABLE loom_ci (id NUMBER PRIMARY KEY, note VARCHAR2(50))"
+  assert "3.3 INSERT → affected:1" 0 '"affected":1' -- L db write --instance app --sql "INSERT INTO loom_ci (id, note) VALUES (1, 'hello')"
+  assert "3.4 写后读回（数据真的落库）" 0 '"rows":[[1]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM loom_ci WHERE note='hello'"
 else
-  assert "3.1 DROP 残余表（幂等准备）" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
   assert "3.2 CREATE TABLE" 0 '"ok":true' -- L db write --instance app --sql "CREATE TABLE loom_ci (id INT PRIMARY KEY, note VARCHAR(50))"
   assert "3.3 INSERT → affected:1" 0 '"affected":1' -- L db write --instance app --sql "INSERT INTO loom_ci (id, note) VALUES (1, 'hello')"
   assert "3.4 写后读回（数据真的落库）" 0 '"rows":[[1]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM loom_ci WHERE note='hello'"
@@ -197,6 +224,8 @@ fi
 section "6. Agent 协议契约"
 if [[ "$DRIVER" == "redis" ]]; then
   PROBE_SQL="PING"; BAD_SQL="SET onlykey"
+elif [[ "$DRIVER" == "oracle" ]]; then
+  PROBE_SQL="SELECT 1 AS one FROM DUAL"; BAD_SQL="SELECT * FROM loom_no_such_table"
 else
   PROBE_SQL="SELECT 1"; BAD_SQL="SELECT * FROM loom_no_such_table"
 fi
@@ -216,6 +245,8 @@ DEL lo:a
 DEL lo:x
 DEL lo:y" >/dev/null 2>&1 || true
   ok "7.1 清理测试键"
+elif [[ "$DRIVER" == "oracle" ]]; then
+  assert "7.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE loom_ci"
 else
   assert "7.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
 fi

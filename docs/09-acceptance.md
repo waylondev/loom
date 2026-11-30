@@ -19,7 +19,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**未闭环只剩 Oracle**（需授权环境，§7 #1） |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**未闭环只剩 Oracle 的 CI 真跑记录**（`e2e-oracle` 已接入，§8.33 / §7 #1） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-file；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
@@ -82,7 +82,7 @@
 | `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`） |
 | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测 + CI `e2e-file`（`atmoz/sftp` 真 sshd）：写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约；三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，§8.31） |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ✅ CI `e2e-backends`（mysql:8.0 容器）冒烟（§8.18）；`multiStatements` + `AllRowsAffected` 逐句累加已单测 |
-| `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实服务端 E2E 未闭环：需授权镜像 / OCI 实例（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测）——§7 #1 |
+| `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ CI `e2e-oracle`（`gvenzl/oracle-free:23-slim` 真 Oracle）**已接入，待真跑**（§8.33）；`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测 —— §7 #1 |
 | `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ✅ CI `e2e-mq`（真实 Mosquitto 2.x）：retained 发布 → 回读 → 连不上原文 → 协议契约（§8.28，run `46385461793`）；无 offset 语义如实退化为观测游标 |
 
 > **本表「真实服务 E2E」列的判定口径**：只写**有记录可查**的闭环——本机实跑（§8 编号）或 CI 实跑（run id）；
@@ -135,7 +135,7 @@
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
-| 1 | Oracle 真实服务端 E2E | **唯一剩下的未闭环后端**：代码 + 单测绿，真实服务端断言缺授权环境。其余后端均已闭环：PG §5、MySQL/Redis §8.18、Kafka/MQTT §8.28、SFTP §8.31 | 需 OCI Always Free 实例或授权镜像（06 §4.6）；免费方案见 README「用免费云端实例验证」 |
+| 1 | Oracle 真实服务端 E2E | **唯一剩下的未闭环后端**：代码 + 单测绿；CI `e2e-oracle` 已接入（`gvenzl/oracle-free` 容器，**免授权凭据**），真跑记录待补（§8.33）。其余后端均已闭环：PG §5、MySQL/Redis §8.18、Kafka/MQTT §8.28、SFTP §8.31 | 真跑失败时按 §8.33 的取证口径修；不再依赖外部实例 |
 | 2 | 消息游标续读的真实翻页 | `--offset`/`--group` + `next_offset` 的纯函数单测已绿；CI `e2e-mq` 跑的是单批发布 → 消费，未在真 broker 上把一批批翻页读全 | 需一条有足够消息的真实 topic；能力面已具备，不是天花板（§8.3 #2） |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.17 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实翻页 E2E 见 #2 |
@@ -723,3 +723,32 @@ v0.1.2 把 `file` 的能力面补宽（`file.stat` / `file.rename` / `file.mkdir
 4. 文档里"N 个插件 module"/"构建 N 个插件"的数字必须等于磁盘上 `plugins/*/go.mod` 的真实数量。
 
 **边界**：只挡机械漂移（job 增删、计数、状态措辞），不判断文案好坏；能力面的语义判断仍由 09 §5 的口径说明承担。
+
+### 8.33 Oracle 真服务端接入：`e2e-oracle`（待首次真跑）
+
+**为什么以前没做**：Oracle 的免费路径都要授权（OCI Always Free 需账号与审批），而"不自研、不 mock"的原则
+不允许用替身冒充真实服务端（04 §4.4）。解法是换供应商而不是降标准：`gvenzl/oracle-free:23-slim` 是
+**真的 Oracle Database Free**，容器化后免账号、免审批，Docker Hub 公开镜像。
+
+**接入方式**：`ci.yml` 的 `e2e-oracle` job 用 `docker run`（不是 `services`）——原因与 `e2e-file` 相同：
+`services` 的健康检查只能看端口/TCP，而 Oracle 的"端口已开"早于"实例可查询"（listener 先起，PDB 还没 open）。
+所以 job 只等 TCP，可由脚本自己判的就绪判断留给脚本：`acceptance-backend.sh` 的 1.x 循环用
+`SELECT 1 AS one FROM DUAL` 探活，每 5s 一次、最多 60 次（≤300s），首个成功即判定就绪并打印第几次探测成功。
+`timeout-minutes: 25` 是上限裁决（拉镜像 + 实例 bootstrap 通常 3–8 分钟），失败时打印 `docker logs loom-oracle`。
+
+**脚本分支要点**（`scripts/acceptance-backend.sh oracle`，DSN 走 `ORA_DSN`）：
+
+| 段 | Oracle 口径 | 与 PG/MySQL 的差异 |
+|---|---|---|
+| 2 读 | `SELECT 1 AS one FROM DUAL` → `row_count:1`；空结果集 → `"rows":[]` | 无 `FROM` 省略式，必须有 `DUAL` |
+| 3 写 | `CREATE TABLE loom_ci (id NUMBER PRIMARY KEY, note VARCHAR2(50))` → `INSERT` → `COUNT(*)` 读回 | 类型名是 `NUMBER`/`VARCHAR2`，不是 `INT`/`VARCHAR` |
+| 3 预处理 | 建表前 `DROP TABLE loom_ci`，**失败即忽略** | Oracle 无 `DROP TABLE IF EXISTS`，只能"清理失败当正常"（表本来就不存在） |
+| 4 错误原文 | `SELECT * FROM loom_no_such_table` → 断言含 `exist` 且 `"ok":false` | 同口径：驱动原文不改写、错误由 `code` 分类 |
+| 6 契约 | `PROBE_SQL` 同样用 `DUAL` 形式 | 探针必须真能跑通，否则 6.1 的 exit_code 恒等断言失去意义 |
+| 7 清理 | `DROP TABLE loom_ci`（断言 `"ok":true`） | 有预处理兜底，这里要求真的成功 |
+
+**诚实边界**：与 §8.31 同一口径——本机与云主机均无 Docker，脚本**只在 CI runner 上真跑**；
+job 与脚本的语法已在本地校验（`bash -n` 于云主机、`ci.yml` 由新增的 `TestCIWorkflowIsValidYAML` 用 yaml.v3 真解析）。
+**在首次绿 run 出现之前，Oracle 一律按"未闭环"计**（§5 / §7 #1 的措辞即按此写），不把"接好了"当成"跑过了"。
+真跑失败时按以下顺序取证：① `docker logs loom-oracle` 里是否 `Database is ready to use`；② 脚本 1.x 的探测输出
+（区分"实例没起来"与"DSN 写错"）；③ 若 3.2 的 `CREATE TABLE` 失败，先看 `loom_ci` 是否残留自上一次失败的 run。
