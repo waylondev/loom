@@ -2,6 +2,14 @@
 
 按 SemVer（docs/07 §4）。每条对外可见的行为都对应 `docs/` 里的条款与测试；细节见 `docs/09-acceptance.md`。
 
+## v0.1.1 — module 身份对齐托管地址（2026-11-30）
+
+- **宿主 / SDK / 第一方插件的 module 路径统一为真实地址**（ADR-056）：`github.com/waylondev/loom`、`github.com/waylondev/loom/sdk`、`github.com/waylondev/loom/plugins/<dir>`。前一版把 module 声明写成 `github.com/loom-cli/...`，而那个组织并不存在——`go get` 第一步就 404。
+- **SDK 成为可分发 module**：tag `sdk/v0.3.0`；外部作者可 `require github.com/waylondev/loom/sdk v0.3.0`（旧 `sdk/v0.2.0` 作废，它的 `go.mod` 声明是旧路径）。
+- `plugin init` 生成的 `go.mod` 改用占位 module（`example.com/loom-plugin-<kind>-<driver>`）并给出两条接法（已发布 tag / 本地 `replace`）；v0.1.0 归档里的骨架会生成旧路径，**升级到 v0.1.1 才拿到可用骨架**。
+- 对外可见行为零变化：信封字段、退出码、能力名、错误码、manifest `sdk_version`（协议版本仍 `0.2.0`）均未变；宿主与第一方插件仍只以归档二进制分发（不承诺 `go install`）。
+- 验收：宿主 `go build/vet/test` 全绿，10 个插件 module 与 SDK 各自 `go test` 全绿，CI 六个 job 全绿；`go get ...@v0.3.0` + 外部最小 module 编译/运行通过（docs/09 §8.25）。
+
 ## v0.1.0 — 首个发布（2026-11-30）
 
 已发布：<https://github.com/waylondev/loom/releases/tag/v0.1.0>（5 个平台归档 + `SHA256SUMS.txt`）。
