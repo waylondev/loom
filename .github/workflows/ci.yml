@@ -229,6 +229,42 @@ jobs:
           /tmp/loom plugin build --dir "$work/smoke"
           /tmp/loom plugin check --dir "$work/smoke" --strict
           ( cd "$work/smoke" && GOWORK=off go test ./... )
+  # 外部作者路径：只拿**已发布的** SDK module（最新 sdk/v* tag）建骨架，不 replace 本机目录。
+  # 与 plugin-scaffold 互补：那个验 init/build/check 工具链自身的 replace 形态，这个验 go get 真能用（ADR-057）。
+  plugin-scaffold-external:
+    name: plugin scaffold (external: published sdk tag)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: published sdk tag → init → build → check --strict
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_tag="$(git tag --list 'sdk/v*' --sort=-v:refname | head -n 1)"
+          if [ -z "$sdk_tag" ]; then
+            echo "::error::no sdk/v* tag in repo — external authors have nothing to go get"
+            exit 1
+          fi
+          sdk_ver="v${sdk_tag#sdk/v}"
+          echo "resolved published sdk module: github.com/waylondev/loom/sdk@${sdk_ver}"
+          CGO_ENABLED=0 go build -o /tmp/loom ./cmd/loom
+          work="$(mktemp -d)"
+          /tmp/loom plugin init --kind db --driver smoke --dir "$work/smoke"
+          cd "$work/smoke"
+          GOWORK=off go mod edit -require="github.com/waylondev/loom/sdk@${sdk_ver}"
+          # 新 tag 在 sumdb 的收录有延迟；这一步验的是"取得到、编得过"，不是供应链门禁。
+          GOWORK=off GOSUMDB=off GOPROXY=https://proxy.golang.org,direct go mod tidy
+          /tmp/loom plugin build --dir "$work/smoke"
+          /tmp/loom plugin check --dir "$work/smoke" --strict
+          GOWORK=off GOSUMDB=off go test ./...
   e2e-backends:
     name: e2e real backends (postgres / mysql / redis)
     runs-on: ubuntu-latest

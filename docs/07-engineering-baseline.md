@@ -64,9 +64,10 @@ loom/  (module github.com/waylondev/loom)
 | `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；构建 9 个插件；`go vet` / `go test` 覆盖宿主 + SDK + 10 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`） |
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.18 |
 | `plugin-scaffold` | `loom plugin init` 生成骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`；骨架建在仓库外，SDK 用仓库内 `sdk/` 的 replace 解析（只验证 init/build/check 工具链本身；外部作者独立开发需已发布的 `loom-sdk` module）|
+| `plugin-scaffold-external` | 取仓库里**最新的 `sdk/v*` tag** 作为 SDK module 版本（`fetch-depth: 0` 后 `git tag --sort=-v:refname`），把它写进 `plugin init` 骨架的 `require` 后 `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走公网代理取已发布代码：这是外部作者的真实路径（ADR-057）；新 tag 在 sumdb 有收录延迟，故 job 内 `GOSUMDB=off`（做的是"取得到、编得过"的可用性验证，不是供应链门禁）。无任何 `sdk/v*` tag 时直接失败并出 annotation |
 | `release` | tag `v*` 触发：五平台打包（宿主 + 10 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `e2e-backends` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `e2e-backends` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.2 发布（tag `v*`）：宿主与插件同包
