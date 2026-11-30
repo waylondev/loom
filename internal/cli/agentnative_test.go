@@ -20,9 +20,17 @@ func TestHelpGoesToStderr(t *testing.T) {
 	}{
 		{"root help", []string{"--help"}},
 		{"short flag", []string{"-h"}},
-		{"subcommand help", []string{"db", "query", "--help"}},
+		{"static subcommand help", []string{"plugin", "--help"}},
+		{"nested subcommand help", []string{"plugin", "check", "--help"}},
 		{"plugin help", []string{"plugin", "--help"}},
 	}
+
+	// 为什么不用 `db query --help` 作用例：能力命令（`loom db query` 等）是
+	// **动态生成**的，只有 config.yaml 里声明了该 kind 的实例时才存在
+	// （08 §1 dynamicCommands）。拿它当 help 用例，等于让测试依赖跑测机器的
+	// 家目录里恰好有一份 config——CI 上没有，于是 `loom db query --help`
+	// 变成 "unknown command" 的失败信封（无本地配置时必红）。
+	// help 路由是 cobra 全局行为，静态子命令足以覆盖；能力命令一旦存在，走的是同一条路径。
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

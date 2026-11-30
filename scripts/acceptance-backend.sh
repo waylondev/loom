@@ -50,10 +50,10 @@ assert() {
   out="$("$@" 2>/dev/null)"; code=$?
   lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
   if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 160)"; return
+    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600)"; return
   fi
   if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 160)"; return
+    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
   fi
   if [[ "$lines" != "0" ]]; then
     bad "$desc" "stdout 非单行（$lines 行）"; return
@@ -110,18 +110,18 @@ if [[ "$DRIVER" == "redis" ]]; then
   if [[ "$out" == *'"ok":false'* && "$out" == *"wrong number of arguments"* ]]; then
     ok "4.1 坏参数 → 目标系统原文"
   else
-    bad "4.1 坏参数原文" "$(printf '%s' "$out" | head -c 160)"
+    bad "4.1 坏参数原文" "$(printf '%s' "$out" | head -c 600)"
   fi
 else
   out="$(L db query --instance app --sql "SELECT * FROM loom_no_such_table" 2>/dev/null)"
   if [[ "$out" == *'"ok":false'* && "$out" == *"exist"* ]]; then
     ok "4.1 表不存在 → 原文（含 exist）"
   else
-    bad "4.1 表不存在原文" "$(printf '%s' "$out" | head -c 160)"
+    bad "4.1 表不存在原文" "$(printf '%s' "$out" | head -c 600)"
   fi
   # message 里不得出现插件名或错误码前缀（错误由 code 表达类别，由 message 保留原文）
   if [[ "$out" == *"db-$DRIVER: "* || "$out" == *"GENERIC: "* ]]; then
-    bad "4.2 message 无插件名/代号前缀" "$(printf '%s' "$out" | head -c 160)"
+    bad "4.2 message 无插件名/代号前缀" "$(printf '%s' "$out" | head -c 600)"
   else
     ok "4.2 message 无插件名/代号前缀"
   fi
@@ -138,9 +138,9 @@ out="$(L db query --instance app --sql "$PROBE_SQL" 2>/dev/null)"; code=$?
 env_exit="$(printf '%s' "$out" | grep -o '"exit_code":[0-9]*' | head -1 | cut -d: -f2)"
 if [[ "$code" == "$env_exit" ]]; then ok "5.1 exit_code 恒等（进程 $code == 信封 $env_exit）"; else bad "5.1 exit_code 恒等" "进程=$code 信封=$env_exit"; fi
 if [[ "$out" == '{"envelope_version":1,'* ]]; then ok "5.2 信封首键 envelope_version"; else bad "5.2 envelope_version" "$(printf '%s' "$out" | head -c 120)"; fi
-if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"db-$DRIVER\""* ]]; then ok "5.3 instance/plugin 定位"; else bad "5.3 定位字段" "$(printf '%s' "$out" | head -c 160)"; fi
+if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"db-$DRIVER\""* ]]; then ok "5.3 instance/plugin 定位"; else bad "5.3 定位字段" "$(printf '%s' "$out" | head -c 600)"; fi
 out="$(L db write --instance app --sql "$BAD_SQL" 2>/dev/null)"
-if [[ "$out" == *'"instance":"app"'* ]]; then ok "5.4 失败信封同样带定位"; else bad "5.4 失败信封定位" "$(printf '%s' "$out" | head -c 160)"; fi
+if [[ "$out" == *'"instance":"app"'* ]]; then ok "5.4 失败信封同样带定位"; else bad "5.4 失败信封定位" "$(printf '%s' "$out" | head -c 600)"; fi
 
 # ---------- 6. 清理 ----------
 section "6. 清理"
