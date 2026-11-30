@@ -62,13 +62,14 @@ loom/  (module github.com/waylondev/loom)
 | `lint` | `gofmt -l .` 必须为空；`govulncheck ./...`；插件隔离 grep 门禁（插件 go.mod 不得 require 宿主/其他插件，源码不得 import 宿主 `internal`/`cmd`） |
 | `fuzz-smoke` | `go test ./internal/pathroot/ -fuzz=FuzzWithin`，60s（路径边界不变量：不 panic、成功结论必须在 root 内、失败只能是 `PluginError`） |
 | `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；构建 9 个插件；`go vet` / `go test` 覆盖宿主 + SDK + 10 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`） |
-| `e2e-mq` | services `apache/kafka:3.9.0`（KRaft 单节点）+ 容器内 `eclipse-mosquitto:2`（容器内生成 LF 匿名配置，避免工作副本 CRLF 干扰，仅 CI）；`scripts/acceptance-mq.sh kafka\|mqtt` 冒烟：发布 → 回环消费（base64 载荷逐字对账）、Kafka 分区/首末 offset、连不上 → exit 5 + 原文含 refused、协议契约 |\r\n| `e2e-mq` | services `apache/kafka:3.9.0`（KRaft 单节点）+ 容器内 `eclipse-mosquitto:2`（容器内生成 LF 匿名配置，避免工作副本 CRLF 干扰，仅 CI）；`scripts/acceptance-mq.sh kafka|mqtt` 冒烟：发布 → 回环消费（base64 载荷逐字对账）、Kafka 分区/首末 offset、连不上 → exit 5 + 原文含 refused、协议契约 |
+| `e2e-mq` | services `apache/kafka:3.9.0`（KRaft 单节点）+ 容器内 `eclipse-mosquitto:2`（容器内生成 LF 匿名配置，避免工作副本 CRLF 干扰，仅 CI）；`scripts/acceptance-mq.sh kafka\|mqtt` 冒烟：发布 → 回环消费（base64 载荷逐字对账）、Kafka 分区/首末 offset、连不上 → exit 5 + 原文含 refused、协议契约 |
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.18 |
+| `e2e-file` | 容器 `atmoz/sftp:alpine`（真 sshd；services 无法覆盖 entrypoint 建账号参数，故 `docker run`）+ `scripts/acceptance-file.sh`：写 → 分块读（`max_bytes`/`offset`）→ `stat` → `mkdir` → `chmod` → `rename` → root 边界（含 rename 的 `to`）→ 连不上/密码错原文 → 协议契约。`file` 的 4 个新能力从此有真服务端闭环（09 §8.31） |
 | `plugin-scaffold` | `loom plugin init` 生成骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`；骨架建在仓库外，SDK 用仓库内 `sdk/` 的 replace 解析（只验证 init/build/check 工具链本身；外部作者独立开发需已发布的 `loom-sdk` module）|
 | `plugin-scaffold-external` | 取仓库里**最新的 `sdk/v*` tag** 作为 SDK module 版本（`fetch-depth: 0` 后 `git tag --sort=-v:refname`），把它写进 `plugin init` 骨架的 `require` 后 `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走公网代理取已发布代码：这是外部作者的真实路径（ADR-057）；新 tag 在 sumdb 有收录延迟，故 job 内 `GOSUMDB=off`（做的是"取得到、编得过"的可用性验证，不是供应链门禁）。无任何 `sdk/v*` tag 时直接失败并出 annotation |
 | `release` | tag `v*` 触发：五平台打包（宿主 + 10 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `e2e-mq` / `e2e-backends` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `e2e-mq` / `e2e-backends` / `e2e-file` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.2 发布（tag `v*`）：宿主与插件同包
@@ -94,7 +95,7 @@ SDK 是独立 module、独立 tag、不产二进制（ADR-056），而它的"版
 |---|---|---|
 | 1 | 判定要不要 bump | 只有 `sdk/types`、`sdk/plugin`、`sdk/client` 的**导出面**变了才 bump：新增/修改导出符号、错误码、常量、`Handler` 方法集。第一方插件的内部实现、出参映射、单测不算 |
 | 2 | 判定是不是 wire 可见面（ADR-057） | 动 `types.SDKVersion`、RPC 方法名、信封字段集、**破坏性**能力名变化的，属协议变更：**先写 ADR**，宿主 + 全部第一方插件同批改，再把 `SDKVersion` bump；只加能力名不算破坏性（09 §8.28 的口径） |
-| 3 | 在 `main` 上过门禁 | `gofmt -l .` 空、`go vet ./...` 绿、三平台 `go test` 绿、`e2e-backends` / `e2e-mq` 绿、`plugin-scaffold-external` 绿（07 §3） |
+| 3 | 在 `main` 上过门禁 | `gofmt -l .` 空、`go vet ./...` 绿、三平台 `go test` 绿、`e2e-backends` / `e2e-mq` / `e2e-file` 绿、`plugin-scaffold-external` 绿（07 §3） |
 | 4 | 打注解 tag 并推 | `git tag -a sdk/vX.Y.Z -m "sdk: <一句变更摘要>"` → `git push origin sdk/vX.Y.Z`。**只推 `sdk/` 前缀**，不带宿主 tag |
 | 5 | 等代理收录（不是等 `git push` 成功） | `curl -s "https://proxy.golang.org/github.com/waylondev/loom/sdk/@v/list"` 里出现 `vX.Y.Z`；尚未出现时用 `GOPROXY=direct` 本机先验 `go get`（09 §8.25 的做法） |
 | 6 | 外部最小 module 验一遍 | 空目录 `go mod init tmp` → `require github.com/waylondev/loom/sdk vX.Y.Z` → 写一个 `main` 调 `types.Canonical` → `go build ./...`。这步不给 CI 之外开新口子：`plugin-scaffold-external` 每次都取**最新** `sdk/v*` tag 走同样路径 |
