@@ -444,3 +444,41 @@ jobs:
         run: |
           docker logs loom-sftp || true
           docker exec loom-sftp sh -c 'ls -la /home/loom/upload || true' || true
+
+  e2e-oracle:
+    name: e2e oracle (real oracle-free container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: start oracle-free (CI only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 只等端口；"TCP 通"不等于"实例可查询"，真正的就绪判断在脚本的 1.x 循环里。
+          docker run -d --name loom-oracle -p 1521:1521 -e ORACLE_PASSWORD=loompass gvenzl/oracle-free:23-slim
+          for i in $(seq 1 60); do
+            if (echo > /dev/tcp/127.0.0.1/1521) >/dev/null 2>&1; then echo "oracle port open ($i)"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::oracle 1521 未在 120s 内监听"
+          docker logs loom-oracle || true
+          exit 1
+
+      - name: oracle acceptance (read / write / error original / contract)
+        shell: bash
+        env:
+          ORA_DSN: oracle://system:loompass@127.0.0.1:1521/FREEPDB1
+        run: bash scripts/acceptance-backend.sh oracle
+
+      - name: oracle logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          docker logs loom-oracle | tail -100 || true

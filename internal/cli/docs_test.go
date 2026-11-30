@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestDocsConsistentWithTree 是"文档与实现不打架"的机械门禁（09 §8.10）。
@@ -192,6 +194,7 @@ func TestDocsBackendStatus(t *testing.T) {
 		{"e2e-backends", []string{"`db-mysql`", "`db-redis`"}},
 		{"e2e-mq", []string{"`mq-kafka`", "`mq-mqtt`"}},
 		{"e2e-file", []string{"`file-sftp`"}},
+		{"e2e-oracle", []string{"`db-oracle`"}},
 	}
 	// 09 的插件清单在 §2 也出现过一行（"全部 N 个 module：…"），故状态行只在 §5 表内找。
 	doc09Sec5 := section(doc09, "## 5. M3 第一方插件", "\n## 6.")
@@ -224,9 +227,12 @@ func TestDocsBackendStatus(t *testing.T) {
 		}
 	}
 
-	// e2e-file 的跨文档引用不能悬空（07 §3.1 与 04 都指向 09 §8.31）
+	// e2e-file / e2e-oracle 的跨文档引用不能悬空（07 §3.1 指向 09 §8.31 / §8.33）
 	if jobs["e2e-file"] && !strings.Contains(doc09, "### 8.31") {
 		t.Errorf("07 §3.1 / 04 引用了 09 §8.31，但 09 没有这一节")
+	}
+	if jobs["e2e-oracle"] && !strings.Contains(doc09, "### 8.33") {
+		t.Errorf("07 §3.1 的 e2e-oracle 行引用了 09 §8.33，但 09 没有这一节")
 	}
 	// 一旦 §8.31 记下绿 run，状态行就不能再写"待补"——两批改动合并后最容易漏的一步。
 	if jobs["e2e-file"] && strings.Contains(section(doc09, "### 8.31", "\n### 8.32"), "十 job 全绿") {
@@ -262,6 +268,41 @@ func TestDocsBackendStatus(t *testing.T) {
 			if m[1] != "6" {
 				t.Errorf("%s 写了 %q 事件接线，ADR-054 定的是 6 事件", doc.name, m[1])
 			}
+		}
+	}
+}
+
+// TestCIWorkflowIsValidYAML 把 ci.yml 真解析一遍，并与文本解析出的 job 名交叉比对。
+//
+// 它挡的是"workflow 缩进/引号写坏、GitHub 上才红"这一类事故（09 §8.18 记过一次）：
+// YAML 解析出的 job 集合必须与 ciJobNames 的文本结果一致，否则说明要么 YAML 坏了，
+// 要么本测试的文本解析器与真实结构脱节。
+func TestCIWorkflowIsValidYAML(t *testing.T) {
+	root := filepath.Join("..", "..")
+	path := filepath.Join(root, ".github", "workflows", "ci.yml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读 ci.yml: %v", err)
+	}
+	text := string(b)
+	fromText := ciJobNames(t, text)
+
+	var doc struct {
+		Jobs map[string]any `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("ci.yml 不是合法 YAML：%v", err)
+	}
+	if len(doc.Jobs) == 0 {
+		t.Fatalf("ci.yml 的 jobs 解析为空")
+	}
+	if len(doc.Jobs) != len(fromText) {
+		t.Errorf("YAML 解析出 %d 个 job，文本解析出 %d 个——workflow 结构或解析器有一边脱节",
+			len(doc.Jobs), len(fromText))
+	}
+	for name := range doc.Jobs {
+		if !fromText[name] {
+			t.Errorf("YAML 里有 job %q，但文本解析没识别（缩进被改坏？）", name)
 		}
 	}
 }

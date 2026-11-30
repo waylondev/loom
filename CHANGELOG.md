@@ -2,7 +2,12 @@
 
 ## 未发布
 
-（暂无）
+- **`e2e-oracle` 接入 CI**：`scripts/acceptance-backend.sh` 新增 `oracle` 分支（`SELECT 1 FROM DUAL` 读 /
+  `NUMBER`+`VARCHAR2` 写 / 表不存在错误原文 / 协议契约；Oracle 无 `DROP TABLE IF EXISTS`，清理失败即忽略），
+  `ci.yml` 起 `gvenzl/oracle-free:23-slim` 真实例（免授权凭据，`timeout-minutes: 25`）。
+  **状态：已接入、待首次真跑**——真跑记录补进 09 §8.33 之前，Oracle 仍按"未闭环"计（09 §7 #1）。
+- **新增 CI YAML 门禁 `TestCIWorkflowIsValidYAML`**：`ci.yml` 用 `yaml.v3` 真解析，解析结果与文本 job 集合交叉比对
+  —— 缩进写坏在本地就红，不必等 GitHub（09 §8.18 记过一次这类事故）。
 
 ## v0.1.3 — `file` 在真 SFTP 上不可用（修复）+ `e2e-file` 闭环（2026-11-30）
 
