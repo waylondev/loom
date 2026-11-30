@@ -2,13 +2,32 @@
 
 ## 未发布
 
-- **文档/门禁（无对外行为变化）：能力表状态列改为指针，并机械化对齐**（docs/09 §8.32）。此前"哪个后端有真实闭环"在 README 能力表、README 里程碑、09 §1、09 §5、09 §7 五处各写一遍，v0.1.2 接入 `e2e-mq` / `e2e-backends` 后两处未跟上，导致外部按文档误判"只有 SQLite/PG/SFTP 可信任"。现统一：事实源 = 09 的实跑记录 + `ci.yml` job 存在性；新增 `TestDocsBackendStatus` 盯住 ①CI job ↔ 07 §3.1 ②e2e job ↔ README/09 §5 对应行不得再写"待服务环境" ③`e2e-file` 必须有 §8.31 ④"N 个插件 module"与磁盘一致。补齐三处悬空/过期引用：09 §5 的 MySQL/Kafka/MQTT/Redis 行、09 §7 #1/#2/#8、09 §8.31（`e2e-file` 真 sshd 记录）、README M5 的"审计 4 事件"→6 事件、07 §3 的"9 个插件"→10。
-- **docs/03 §5.4 补并发模型、docs/05 §4.3 补审计导出**：一次调用 = 一个插件进程、无队列、无背压协商（并发度 = 并发 CLI 进程数，各自带 deadline），这是既有事实的文档化，不是新行为。
-- **验收面：把"真后端闭环"从偏斜补齐**（CI job `e2e-file` + `scripts/acceptance-file.sh`）：起真 sshd（`atmoz/sftp`）跑 写 / 分块读 / `stat` / `mkdir` / `chmod` / `rename` / root 边界 / 连接失败原文 / 协议契约。此前 `file` 的 4 个新能力只有单测，没有真服务端。
-- **`acceptance-backend.sh` redis 模式新增 section 5**：`db.scan` 用 cursor 循环读满 100 键、`db.pipeline` 的 `count`/`failed`/逐条 `index`、以及"单条坏命令不拖垮整批"。这三条以前只在单测里成立。
-- **修复 `file.list` / `file.stat` 的 `mod_time` 出参**（`file-sftp` 0.2.1）：原来直接放 `time.Time`，gob 编码端失败（宿主只见 `reading body unexpected EOF`），且与 `output_schemas` 声明的 `string` 不符；现为 RFC3339Nano 字符串，并补 `assertGobSafe`（gob 能编码 == 能跨 RPC）与进程内真实 sshd 的 `TestStructureOpsOnRealServer`。
-- **修复 `file` 的请求路径语义（`file-sftp` 0.2.1）**：SFTP 请求路径由服务端按**会话初始目录**解释，而 `root` 只是 instance 的边界声明，两者不必然相同。插件原来只发 root 内相对路径（隐含假设 cwd == root），在真 sshd 上全部能力报 `file does not exist` / `permission denied`（CI `e2e-file` 首跑暴露）。现 `Connect` 用 `Getwd()` 取 cwd（取不到 fail-closed），`remotePrefix(cwd, root)` 计算前缀后再拼路径；回归测试 `TestRemotePrefix` + `TestSFTPRootIsSubdirOfSessionCwd`（09 §8.31）。
+（暂无）
+
+## v0.1.3 — `file` 在真 SFTP 上不可用（修复）+ `e2e-file` 闭环（2026-11-30）
+
+- **修复（真 bug，用户可感知）：`file` 的请求路径语义**（`file-sftp` 0.2.1）。SFTP 的请求路径由服务端按
+  **会话初始目录**解释，而 `root` 只是 instance 的边界声明，两者不必然相同。插件原来只发 root 内相对路径
+  （隐含假设 cwd == root），在真 sshd 上全部能力报 `file does not exist` / `permission denied`——
+  **v0.1.2 的 `file` 能力在真实服务器上是坏的**。现 `Connect` 用 `Getwd()` 取会话 cwd（取不到 fail-closed，
+  不猜），`remotePrefix(cwd, root)` 计算前缀后再拼路径；补 `TestRemotePrefix` + `TestSFTPRootIsSubdirOfSessionCwd`（09 §8.31）。
+- **修复 `file.list` / `file.stat` 的 `mod_time` 出参**（`file-sftp` 0.2.1）：原来直接放 `time.Time`，
+  gob 编码端失败（宿主只见 `reading body unexpected EOF`），且与 `output_schemas` 声明的 `string` 不符；
+  现为 RFC3339Nano 字符串，并补 `assertGobSafe`（gob 能编码 == 能跨 RPC）与进程内真实 sshd 的 `TestStructureOpsOnRealServer`。
+- **验收：`e2e-file` 接进 CI**（`ci.yml` + `scripts/acceptance-file.sh`）：起真 sshd（`atmoz/sftp`）跑
+  写 / 分块读 / `stat` / `mkdir` / `chmod` / `rename` / root 边界 / 连接失败原文 / 协议契约。
+  三次真跑：`46398649609` 红（路径语义）→ `46399864706` 红（两条脚本自查错）→ `46401497119` 十 job 全绿。
+  前两次红各改掉一个真问题，不是"写完就绿"。
+- **`acceptance-backend.sh` redis 模式新增 section 5**：`db.scan` 用 cursor 循环读满 100 键、`db.pipeline`
+  的 `count`/`failed`/逐条 `index`、以及"单条坏命令不拖垮整批"。
 - `file.list` 的 `entries` items schema 补 `required`，与真实出参逐键对齐（04 §4.2）。
+- **文档/门禁（无对外行为变化）：能力表状态列改为指针，并机械化对齐**（09 §8.32）。此前"哪个后端有真实闭环"
+  在 README 能力表、README 里程碑、09 §1、09 §5、09 §7 五处各写一遍，v0.1.2 接入 `e2e-mq` / `e2e-backends`
+  后两处未跟上，导致按文档会误判"只有 SQLite/PG/SFTP 可信任"。现统一：事实源 = 09 的实跑记录 + `ci.yml`
+  job 存在性；新增 `TestDocsBackendStatus` 盯住 ①CI job ↔ 07 §3.1 ②e2e job ↔ README/09 §5 对应行
+  ③`e2e-file` 必须有 §8.31 ④插件 module 计数与磁盘一致 ⑤§8.31 记下绿 run 后状态行不得再写"待补"。
+- **docs/03 §5.4 补并发模型、docs/05 §4.3 补审计导出**：一次调用 = 一个插件进程、无队列、无背压协商
+  （并发度 = 并发 CLI 进程数，各自带 deadline），以及审计是 JSONL、OTel 走旁路、轮转未实现——既有事实的文档化，不是新行为。
 
 ## v0.1.2 — 能力面补宽 + 真后端 e2e 进 CI（2026-11-30）
 
