@@ -2,7 +2,10 @@
 
 ## 未发布
 
-（暂无）
+- **验收面：把"真后端闭环"从偏斜补齐**（CI job `e2e-file` + `scripts/acceptance-file.sh`）：起真 sshd（`atmoz/sftp`）跑 写 / 分块读 / `stat` / `mkdir` / `chmod` / `rename` / root 边界 / 连接失败原文 / 协议契约。此前 `file` 的 4 个新能力只有单测，没有真服务端。
+- **`acceptance-backend.sh` redis 模式新增 section 5**：`db.scan` 用 cursor 循环读满 100 键、`db.pipeline` 的 `count`/`failed`/逐条 `index`、以及"单条坏命令不拖垮整批"。这三条以前只在单测里成立。
+- **修复 `file.list` / `file.stat` 的 `mod_time` 出参**（`file-sftp` 0.2.1）：原来直接放 `time.Time`，gob 编码端失败（宿主只见 `reading body unexpected EOF`），且与 `output_schemas` 声明的 `string` 不符；现为 RFC3339Nano 字符串，并补 `assertGobSafe`（gob 能编码 == 能跨 RPC）与进程内真实 sshd 的 `TestStructureOpsOnRealServer`。
+- `file.list` 的 `entries` items schema 补 `required`，与真实出参逐键对齐（04 §4.2）。
 
 ## v0.1.2 — 能力面补宽 + 真后端 e2e 进 CI（2026-11-30）
 

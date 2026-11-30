@@ -136,20 +136,23 @@ if [[ "$DRIVER" == "redis" ]]; then
 
   L db write --instance app --sql "$(for i in $(seq 0 99); do printf 'SET lo:p:%s 1\n' "$i"; done)" >/dev/null 2>&1
 
-  cursor=0; seen=0; pages=0
+  # SCAN 允许**重复返回**同一键，所以先落盘再按唯一键计数：
+  # "总数等于 100"验证的是"按 cursor 循环能读全"，不是"每页互不重叠"。
+  : > "$WORK/scan.keys"
+  cursor=0; pages=0
   while :; do
     out="$(L db scan --instance app --pattern 'lo:p:*' --cursor "$cursor" --count 20 2>/dev/null)" || break
     pages=$((pages+1))
-    got="$(printf '%s' "$out" | grep -o '"lo:p:' | wc -l | tr -d ' ')"
-    seen=$((seen+got))
+    printf '%s' "$out" | grep -o '"lo:p:[0-9]*"' >> "$WORK/scan.keys"
     cursor="$(printf '%s' "$out" | grep -o '"cursor":[0-9]*' | head -1 | cut -d: -f2)"
     [[ "$cursor" == "0" ]] && break
     [[ "$pages" -gt 50 ]] && break   # 防御：游标不前进也算失败，别死循环
   done
+  seen="$(sort -u "$WORK/scan.keys" | wc -l | tr -d ' ')"
   if [[ "$seen" -eq 100 && "$cursor" == "0" ]]; then
     ok "5.1 SCAN 翻页读满 100 键" "pages=$pages"
   else
-    bad "5.1 SCAN 翻页读满 100 键" "seen=$seen cursor=$cursor pages=$pages"
+    bad "5.1 SCAN 翻页读满 100 键" "unique=$seen cursor=$cursor pages=$pages"
   fi
 
   # 5.2 单页形状：done 标志与 count/keys/cursor 都在，且 count == keys 数量
