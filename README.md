@@ -122,7 +122,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 ## 安装（发布产物）
 
-每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。首个版本见 [Releases · v0.1.1](https://github.com/waylondev/loom/releases/tag/v0.1.1)。
+每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.1.2](https://github.com/waylondev/loom/releases/tag/v0.1.2)。
 
 ```bash
 tar -xzf loom-0.1.2-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
