@@ -20,6 +20,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 	"github.com/waylondev/loom/sdk/plugin"
@@ -30,7 +31,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.2.0"
+	version    = "0.2.1"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -245,6 +246,16 @@ func strParam(params map[string]any, key string) string {
 	return v
 }
 
+// modTime 把时间转成 wire 安全的字符串（04 §4.2：结构体不上 wire）。
+// time.Time 进 map[string]any 会在 gob 编码端直接失败（"type not registered"），
+// 宿主只能看到 "unexpected EOF"——所以出口一律是 RFC3339Nano 字符串。
+func modTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // int64Param 取整数参数（缺省返回 0）。
 func int64Param(params map[string]any, key string) int64 {
 	switch t := params[key].(type) {
@@ -280,7 +291,7 @@ func (i *impl) list(ctx context.Context, instanceID string, params map[string]an
 			"name":     fi.Name(),
 			"is_dir":   fi.IsDir(),
 			"size":     fi.Size(),
-			"mod_time": fi.ModTime(),
+			"mod_time": modTime(fi.ModTime()),
 		})
 	}
 	return map[string]any{"entries": entries}, nil
@@ -411,7 +422,7 @@ func (i *impl) stat(ctx context.Context, instanceID string, params map[string]an
 		"is_dir":   fi.IsDir(),
 		"size":     fi.Size(),
 		"mode":     int64(fi.Mode().Perm()),
-		"mod_time": fi.ModTime(),
+		"mod_time": modTime(fi.ModTime()),
 	}, nil
 }
 
@@ -608,8 +619,9 @@ func manifestJSON() manifest {
 							"name":     { "type": "string" },
 							"is_dir":   { "type": "boolean" },
 							"size":     { "type": "integer" },
-							"mod_time": { "type": "string" }
-						}
+							"mod_time": { "type": "string", "description": "RFC3339Nano（UTC）" }
+						},
+						"required": ["name", "is_dir", "size", "mod_time"]
 					} }
 				},
 				"required": ["entries"]

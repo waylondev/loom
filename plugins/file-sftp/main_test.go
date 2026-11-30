@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/gob"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"github.com/waylondev/loom/sdk/types"
@@ -357,6 +361,109 @@ func TestManifestContract(t *testing.T) {
 		}
 		if _, ok := m.OutputSchemas[c]; !ok {
 			t.Errorf("%q missing output_schemas (ADR-041)", c)
+		}
+	}
+}
+
+// ---- 出参 wire 安全 + 结构变更能力（2026-11-30） ----
+
+// assertGobSafe 证明出参能被 gob 编码，即"能真的跨 RPC 回到宿主"。
+// 为什么非测不可：time.Time 这类结构体塞进 map[string]any 时，本地断言全绿，
+// 只有 gob 编码端会报 "type not registered for interface: time.Time"，宿主侧只看到
+// "reading body unexpected EOF"（v0.1.2 的 mq 出参就栽在这里）。
+func assertGobSafe(t *testing.T, v any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(v); err != nil {
+		t.Fatalf("出参无法跨 wire: %v（结构体需映射成 JSON 友好值，04 §4.2）", err)
+	}
+}
+
+func TestListAndStatModTimeIsWireSafe(t *testing.T) {
+	ts := startServer(t)
+	i := connect(t, ts, nil)
+	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": "/srv/uploads/meta.txt", "data": "abc",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	lsres, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{"path": "/srv/uploads"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	assertGobSafe(t, lsres)
+	entries := lsres.(map[string]any)["entries"].([]any)
+	if len(entries) == 0 {
+		t.Fatal("entries 为空")
+	}
+	mt, ok := entries[0].(map[string]any)["mod_time"].(string)
+	if !ok || mt == "" {
+		t.Fatalf("list mod_time=%v（want 非空 RFC3339 字符串）", entries[0])
+	}
+	if _, err := time.Parse(time.RFC3339Nano, mt); err != nil {
+		t.Errorf("list mod_time 不是 RFC3339Nano: %q (%v)", mt, err)
+	}
+
+	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/meta.txt"})
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	assertGobSafe(t, stres)
+	st := stres.(map[string]any)
+	if st["size"].(int64) != 3 || st["name"].(string) != "meta.txt" {
+		t.Errorf("stat=%v", st)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, st["mod_time"].(string)); err != nil {
+		t.Errorf("stat mod_time 不是 RFC3339Nano: %q (%v)", st["mod_time"], err)
+	}
+}
+
+func TestStructureOpsOnRealServer(t *testing.T) {
+	ts := startServer(t)
+	i := connect(t, ts, nil)
+	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": "/srv/uploads/a.txt", "data": "x",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if _, err := i.Invoke(context.Background(), "demo", "file.mkdir", map[string]any{"path": "/srv/uploads/deep/nested"}); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/deep/nested"})
+	if err != nil {
+		t.Fatalf("stat dir: %v", err)
+	}
+	if !stres.(map[string]any)["is_dir"].(bool) {
+		t.Errorf("mkdir 后 stat 不是目录: %v", stres)
+	}
+
+	if _, err := i.Invoke(context.Background(), "demo", "file.rename", map[string]any{
+		"from": "/srv/uploads/a.txt", "to": "/srv/uploads/deep/b.txt",
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ts.dir, "a.txt")); !os.IsNotExist(err) {
+		t.Errorf("rename 后旧路径仍在: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ts.dir, "deep", "b.txt")); err != nil || string(b) != "x" {
+		t.Fatalf("rename 后新路径内容: %v %q", err, string(b))
+	}
+
+	// chmod 的语义依赖宿主 OS：Windows 上 POSIX 权限位不可用，只在类 Unix 上断言。
+	if runtime.GOOS != "windows" {
+		if _, err := i.Invoke(context.Background(), "demo", "file.chmod", map[string]any{
+			"path": "/srv/uploads/deep/b.txt", "mode": int64(0o600),
+		}); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		st, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/deep/b.txt"})
+		if err != nil {
+			t.Fatalf("stat after chmod: %v", err)
+		}
+		if got := st.(map[string]any)["mode"].(int64); got != 0o600 {
+			t.Errorf("mode=%o (want 600)", got)
 		}
 	}
 }

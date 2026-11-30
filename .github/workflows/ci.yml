@@ -402,3 +402,45 @@ jobs:
         env:
           REDIS_DSN: redis://127.0.0.1:6379/0
         run: bash scripts/acceptance-backend.sh redis
+  e2e-file:
+    name: e2e sftp file backend (real sshd)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: start sftp server (atmoz/sftp, CI only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # atmoz/sftp 用命令行参数建账号：user:pass:uid:gid:dir -> /home/loom/upload 归 loom 所有。
+          # 不用 services 就是因为这个镜像必须靠 entrypoint 参数建用户，services 无法覆盖 command。
+          docker run -d --name loom-sftp -p 2222:22 atmoz/sftp:alpine loom:loompass:::upload
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/2222) >/dev/null 2>&1; then echo "sftp ready ($i)"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::sftp 未在 30s 内就绪"
+          docker logs loom-sftp || true
+          exit 1
+
+      - name: sftp acceptance (write / open 分块 / stat / mkdir / chmod / rename / 边界 / 错误原文 / 协议)
+        shell: bash
+        env:
+          SFTP_HOST: 127.0.0.1
+          SFTP_PORT: 2222
+          SFTP_USER: loom
+          SFTP_PASS: loompass
+          SFTP_ROOT: /home/loom/upload
+        run: bash scripts/acceptance-file.sh
+
+      - name: sftp logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          docker logs loom-sftp || true
+          docker exec loom-sftp sh -c 'ls -la /home/loom/upload || true' || true
