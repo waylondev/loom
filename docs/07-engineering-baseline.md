@@ -62,15 +62,15 @@ loom/  (module github.com/loom-cli/loom)
 | `lint` | `gofmt -l .` 必须为空；`govulncheck ./...`；插件隔离 grep 门禁（插件 go.mod 不得 require 宿主/其他插件，源码不得 import 宿主 `internal`/`cmd`） |
 | `fuzz-smoke` | `go test ./internal/pathroot/ -fuzz=FuzzWithin`，60s（路径边界不变量：不 panic、成功结论必须在 root 内、失败只能是 `PluginError`） |
 | `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；构建 9 个插件；`go vet` / `go test` 覆盖宿主 + SDK + 10 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`） |
+| `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.17 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）全绿才可合并（N11/N12）。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `e2e-backends` 全绿才可合并（N11/N12）。
 
 ### 3.1 计划中（未接入 CI，不当门禁）
 
 | 项 | 现状 |
 |---|---|
 | golangci-lint | 未引入；当前以 `gofmt -l` + `go vet` 覆盖，引入需先补配置与门槛 |
-| testcontainers 起的真实后端 E2E | 未接入；真实服务端验证走本机脚本（`scripts/acceptance-db.sh` / `acceptance-pg.ps1`），结论记录在 09 §5/§7 |
 | goreleaser 发布（checksum / SBOM） | 未接入；`make release` 目标保留但未在 CI 运行 |
 | RTM 覆盖检查 | 未接入；`TestDocsConsistentWithTree` 只做目录树/清单/链接，不解析追溯矩阵 |
 

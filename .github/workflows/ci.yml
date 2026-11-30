@@ -200,3 +200,68 @@ jobs:
       - name: golden envelope shape
         shell: bash
         run: go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin' -count=1
+  # 真实后端 E2E（09 §7 #1/#2 的 CI 侧闭环）：services 容器 + 冒烟脚本。
+  # 只断言最小闭环（连/读/写/错误原文/协议契约），完整客户端验收仍由 acceptance-db.sh 承担。
+  e2e-backends:
+    name: e2e real backends (postgres / mysql / redis)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: loom
+          POSTGRES_PASSWORD: loom
+          POSTGRES_DB: loom
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U loom -d loom"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: loom
+          MYSQL_USER: loom
+          MYSQL_PASSWORD: loom
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u loom -ploom --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+          --health-start-period 30s
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: postgres e2e
+        shell: bash
+        env:
+          PG_DSN: postgres://loom:loom@127.0.0.1:5432/loom?sslmode=disable
+        run: bash scripts/acceptance-backend.sh postgres
+
+      - name: mysql e2e
+        shell: bash
+        env:
+          MYSQL_DSN: "loom:loom@tcp(127.0.0.1:3306)/loom?parseTime=true"
+        run: bash scripts/acceptance-backend.sh mysql
+
+      - name: redis e2e
+        shell: bash
+        env:
+          REDIS_DSN: redis://127.0.0.1:6379/0
+        run: bash scripts/acceptance-backend.sh redis

@@ -1,0 +1,4 @@
+# bash 脚本必须 LF：CI 在 Linux runner 上直接 `bash scripts/*.sh` 执行，
+# 若被签出成 CRLF，shebang 后带 \r 会令解释器找不到 `bash\r`。
+# 仅在 Windows 且 core.autocrlf=true 的机器上才有这个风险，故显式钉死。
+*.sh text eol=lf
