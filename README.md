@@ -97,7 +97,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 触发器体复合语句 / 多语句 / 错误保真 |
 | `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
 | `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ CI `e2e-backends`（真实 mysql:8.0 容器）：连 / 读 / 写 / 错误原文 / 协议契约；`multiStatements` + `AllRowsAffected` 逐句累加有单测（09 §8.18） |
-| `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ⚠️ 单测 + 编译（保持 CGO=0）；CI `e2e-oracle`（真 `gvenzl/oracle-free` 容器）已真跑一次（10/11 job 绿，唯一失败是 Oracle `NUMBER` 的断言口径，已修），待复跑绿（09 §8.33） |
+| `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ **真实服务端闭环**：CI `e2e-oracle` 用真 `gvenzl/oracle-free` 容器跑通（run `46425102003`，11 job 全绿；无需授权凭据，09 §8.33） |
 | `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（redis:7）冒烟 + 本地 `CONNECT_FAILED`；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（09 §7 #5） |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28） |
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28） |
@@ -126,10 +126,10 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 ## 安装（发布产物）
 
-每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.1.2](https://github.com/waylondev/loom/releases/tag/v0.1.2)。
+每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.1.3](https://github.com/waylondev/loom/releases/tag/v0.1.3)。
 
 ```bash
-tar -xzf loom-0.1.2-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
+tar -xzf loom-0.1.3-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
 sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
 mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
 loom init                                      # 生成 $LOOM_HOME/config.yaml 骨架 + plugins/
@@ -138,7 +138,7 @@ loom version && loom status                    # 版本 / 注册状态（JSON �
 
 包内 `INSTALL.txt` 是同一条路径的离线副本。宿主是**纯净版**：不含任何协议实现，能力全部来自 `plugins/`。
 
-从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.1.2 linux arm64`。
+从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.1.3 linux arm64`。
 
 ---
 
@@ -201,7 +201,7 @@ instances:
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
 | Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **已实测（PLAINTEXT）** | CI `e2e-mq` 跑通真 KRaft broker（09 §8.28）；SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS 已实现，托管实例（SASL_SSL）未接（09 §7 #8） |
 | MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ✅ **已实测（容器）** | `go-sql-driver/mysql`，DSN 需 `multiStatements=true`（插件自动追加）；CI `e2e-backends` 跑通 mysql:8.0（09 §8.18） |
-| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；CI `e2e-oracle` 用 `gvenzl/oracle-free:23-slim` 真跑（已跑过一次，断言口径已修，待复跑绿，09 §8.33） |
+| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；CI `e2e-oracle` 用 `gvenzl/oracle-free:23-slim` 真跑绿（`46425102003`，09 §8.33） |
 | MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto（自建） | ✅ **已实测** | `paho.mqtt.golang`，broker `tcp://host:1883` 或 `ssl://host:8883`；CI `e2e-mq` 跑通真 Mosquitto（09 §8.28）；无 offset 语义，游标退化为观测值 |
 | SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
 
@@ -344,7 +344,7 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
 | **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
-| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG Neon / MySQL+Redis 容器 / Kafka+MQTT 真 broker / SFTP 真 sshd 均已有真实闭环；仅 Oracle 待复跑绿（`e2e-oracle` 已真跑一次，10/11 job 绿，失败项已修），见 09 §5） |
+| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG Neon / MySQL+Redis 容器 / Kafka+MQTT 真 broker / SFTP 真 sshd 均已有真实闭环；Oracle 也已真跑绿（`e2e-oracle`，run `46425102003`），见 09 §5） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall` + sdk/testing mock host + SHA-256 完整性校验 + plugin-guide | ✅ |
 | **M5** | 凭据 / 审计闭环 | ✅ 凭据 provider 链 + 审计 6 事件接线（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`，ADR-054）+ 脱敏 + 哈希链 verify |
 

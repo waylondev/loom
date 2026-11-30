@@ -2,21 +2,22 @@
 
 ## 未发布
 
-- **`e2e-oracle` 接入 CI**：`scripts/acceptance-backend.sh` 新增 `oracle` 分支（`SELECT 1 FROM DUAL` 读 /
-  `NUMBER`+`VARCHAR2` 写 / 表不存在错误原文 / 协议契约；Oracle 无 `DROP TABLE IF EXISTS`，清理失败即忽略），
-  `ci.yml` 起 `gvenzl/oracle-free:23-slim` 真实例（免授权凭据，`timeout-minutes: 25`）。
-  **状态**：已真跑一次（run `46417733583`，11 个 job 里 10 绿）。唯一失败是 `3.4 写后读回` 的断言口径：Oracle 的
-  `NUMBER` 经 go-ora 以**字符串**呈现（`[["1"]]` 而非 `[[1]]`），断言把验收绑在了数值类型上。
-  已改为按主键取回当初写入的字符串列（三后端同一口径）；待复跑绿后补进 09 §8.33。
+（暂无）
+
+## v0.1.3 — `file` 在真 SFTP 上不可用（修复）+ 后端覆盖闭环（2026-11-30）
+
+- **补上最后一块后端缺口：`e2e-oracle` 接入 CI 并真跑绿**（run `46425102003`，十一 job 全绿）。
+  `scripts/acceptance-backend.sh` 新增 `oracle` 分支（`SELECT 1 FROM DUAL` 读 / `NUMBER`+`VARCHAR2` 写 /
+  表不存在错误原文 / 协议契约；Oracle 无 `DROP TABLE IF EXISTS`，清理失败即忽略；实例就绪由脚本轮询
+  `DUAL` 判定，因为端口通 ≠ 可查询），`ci.yml` 起 `gvenzl/oracle-free:23-slim`（**真 Oracle Database Free**，
+  免授权凭据）。**首次真跑是红的**（`46417733583`，10/11）：Oracle 的 `NUMBER` 经 go-ora 以字符串呈现
+  （`[["1"]]` 而非 `[[1]]`），断言把验收绑在了数值类型上——改为按主键取回写入的字符串列，三后端同口径（09 §8.33）。
 - **新增 `loom audit export --out <path>`（ADR-058）**：审计链的**逐字节副本**（不裁剪/不过滤/不重排/不重签），
   副本 `0600`、临时文件 + `rename` 原子落盘，信封自证 `records` / `bytes` / `sha256` / `first_hash` /
   `last_hash` / `chain_valid`。副本可脱离原路径用 `loom audit verify` 重放校验。
-  **留存策略明确不做**：轮转、删除、OTel 汇聚归外部工具（05 §4.3 / 09 §8.34），此前"轮转未实现"的
-  表述是含糊的，现已定案为设计选择而不是缺口。
+  **留存策略明确不做**：轮转、删除、OTel 汇聚归外部工具（05 §4.3 / 09 §8.34）。
 - **新增 CI YAML 门禁 `TestCIWorkflowIsValidYAML`**：`ci.yml` 用 `yaml.v3` 真解析，解析结果与文本 job 集合交叉比对
   —— 缩进写坏在本地就红，不必等 GitHub（09 §8.18 记过一次这类事故）。
-
-## v0.1.3 — `file` 在真 SFTP 上不可用（修复）+ `e2e-file` 闭环（2026-11-30）
 
 - **修复（真 bug，用户可感知）：`file` 的请求路径语义**（`file-sftp` 0.2.1）。SFTP 的请求路径由服务端按
   **会话初始目录**解释，而 `root` 只是 instance 的边界声明，两者不必然相同。插件原来只发 root 内相对路径
@@ -38,8 +39,8 @@
   后两处未跟上，导致按文档会误判"只有 SQLite/PG/SFTP 可信任"。现统一：事实源 = 09 的实跑记录 + `ci.yml`
   job 存在性；新增 `TestDocsBackendStatus` 盯住 ①CI job ↔ 07 §3.1 ②e2e job ↔ README/09 §5 对应行
   ③`e2e-file` 必须有 §8.31 ④插件 module 计数与磁盘一致 ⑤§8.31 记下绿 run 后状态行不得再写"待补"。
-- **docs/03 §5.4 补并发模型、docs/05 §4.3 补审计导出**：一次调用 = 一个插件进程、无队列、无背压协商
-  （并发度 = 并发 CLI 进程数，各自带 deadline），以及审计是 JSONL、OTel 走旁路、轮转未实现——既有事实的文档化，不是新行为。
+- **docs/03 §5.4 补并发模型、docs/05 §4.3 补审计导出与留存归属**：一次调用 = 一个插件进程、无队列、无背压协商
+  （并发度 = 并发 CLI 进程数，各自带 deadline）；审计留存的归属划分见 ADR-058——既有事实的文档化，不是新行为。
 
 ## v0.1.2 — 能力面补宽 + 真后端 e2e 进 CI（2026-11-30）
 
