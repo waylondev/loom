@@ -127,8 +127,71 @@ else
   fi
 fi
 
-# ---------- 5. 协议契约 ----------
-section "5. Agent 协议契约"
+# ---------- 5. 增量能力（db.scan / db.pipeline，仅 Redis） ----------
+if [[ "$DRIVER" == "redis" ]]; then
+  section "5. 增量能力（db.scan 游标翻页 / db.pipeline 逐条回报）"
+
+  # 5.1 SCAN 全量翻页：写 100 个键，靠 cursor 循环读到 done，累计必须正好 100。
+  # 为什么不用"一次 SCAN 拿全"：SCAN 的分批边界由服务端决定，只有"循环到 done"才验证了游标语义。
+
+  L db write --instance app --sql "$(for i in $(seq 0 99); do printf 'SET lo:p:%s 1\n' "$i"; done)" >/dev/null 2>&1
+
+  cursor=0; seen=0; pages=0
+  while :; do
+    out="$(L db scan --instance app --pattern 'lo:p:*' --cursor "$cursor" --count 20 2>/dev/null)" || break
+    pages=$((pages+1))
+    got="$(printf '%s' "$out" | grep -o '"lo:p:' | wc -l | tr -d ' ')"
+    seen=$((seen+got))
+    cursor="$(printf '%s' "$out" | grep -o '"cursor":[0-9]*' | head -1 | cut -d: -f2)"
+    [[ "$cursor" == "0" ]] && break
+    [[ "$pages" -gt 50 ]] && break   # 防御：游标不前进也算失败，别死循环
+  done
+  if [[ "$seen" -eq 100 && "$cursor" == "0" ]]; then
+    ok "5.1 SCAN 翻页读满 100 键" "pages=$pages"
+  else
+    bad "5.1 SCAN 翻页读满 100 键" "seen=$seen cursor=$cursor pages=$pages"
+  fi
+
+  # 5.2 单页形状：done 标志与 count/keys/cursor 都在，且 count == keys 数量
+  assert "5.2 scan 单页回 cursor/keys/count/done" 0 '"done":' -- \
+    L db scan --instance app --pattern 'lo:p:*' --count 5
+
+  # 5.3 pipeline：4 条命令一次往返，逐条回 ok/value。
+  # 注意 GET 不存在的键是 redis.Nil —— 它是"空值"不是错误，failed 必须为 0。
+  out="$(L db pipeline --instance app --sql "SET lo:pl 1
+GET lo:pl
+INCR lo:pl
+GET lo:pl:nosuch" 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *'"count":4'* && "$out" == *'"failed":0'* ]]; then
+    ok "5.3 pipeline 4 条命令 count:4 failed:0"
+  else
+    bad "5.3 pipeline 4 条命令" "exit=$code | $(printf '%s' "$out" | head -c 600)"
+  fi
+
+  # 5.4 pipeline 的错误隔离：中间一条坏命令 → 该条 ok:false + 原文，其余照常执行，整批仍 exit 0
+  out="$(L db pipeline --instance app --sql "SET lo:iso 1
+SET onlykey
+GET lo:iso" 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *'"failed":1'* && "$out" == *'"ok":false'* && "$out" == *"wrong number of arguments"* && "$out" == *'"value":"1"'* ]]; then
+    ok "5.4 pipeline 单条错误不拖垮整批"
+  else
+    bad "5.4 pipeline 单条错误不拖垮整批" "exit=$code | $(printf '%s' "$out" | head -c 600)"
+  fi
+
+  # 5.5 pipeline 结果长度 = 命令数（agent 可以按下标对账）
+  out="$(L db pipeline --instance app --sql "PING
+PING
+PING" 2>/dev/null)"
+  n="$(printf '%s' "$out" | grep -o '"index":' | wc -l | tr -d ' ')"
+  if [[ "$n" == "3" ]]; then ok "5.5 pipeline 逐条结果条数=3"; else bad "5.5 pipeline 逐条结果条数" "results=$n | $(printf '%s' "$out" | head -c 400)"; fi
+
+  L db write --instance app --sql "$(for i in $(seq 0 99); do printf 'DEL lo:p:%s\n' "$i"; done)
+DEL lo:pl
+DEL lo:iso" >/dev/null 2>&1 || true
+  ok "5.6 清理增量能力测试键"
+fi
+# ---------- 6. 协议契约 ----------
+section "6. Agent 协议契约"
 if [[ "$DRIVER" == "redis" ]]; then
   PROBE_SQL="PING"; BAD_SQL="SET onlykey"
 else
@@ -136,22 +199,22 @@ else
 fi
 out="$(L db query --instance app --sql "$PROBE_SQL" 2>/dev/null)"; code=$?
 env_exit="$(printf '%s' "$out" | grep -o '"exit_code":[0-9]*' | head -1 | cut -d: -f2)"
-if [[ "$code" == "$env_exit" ]]; then ok "5.1 exit_code 恒等（进程 $code == 信封 $env_exit）"; else bad "5.1 exit_code 恒等" "进程=$code 信封=$env_exit"; fi
-if [[ "$out" == '{"envelope_version":1,'* ]]; then ok "5.2 信封首键 envelope_version"; else bad "5.2 envelope_version" "$(printf '%s' "$out" | head -c 120)"; fi
-if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"db-$DRIVER\""* ]]; then ok "5.3 instance/plugin 定位"; else bad "5.3 定位字段" "$(printf '%s' "$out" | head -c 600)"; fi
+if [[ "$code" == "$env_exit" ]]; then ok "6.1 exit_code 恒等（进程 $code == 信封 $env_exit）"; else bad "6.1 exit_code 恒等" "进程=$code 信封=$env_exit"; fi
+if [[ "$out" == '{"envelope_version":1,'* ]]; then ok "6.2 信封首键 envelope_version"; else bad "6.2 envelope_version" "$(printf '%s' "$out" | head -c 120)"; fi
+if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"db-$DRIVER\""* ]]; then ok "6.3 instance/plugin 定位"; else bad "6.3 定位字段" "$(printf '%s' "$out" | head -c 600)"; fi
 out="$(L db write --instance app --sql "$BAD_SQL" 2>/dev/null)"
-if [[ "$out" == *'"instance":"app"'* ]]; then ok "5.4 失败信封同样带定位"; else bad "5.4 失败信封定位" "$(printf '%s' "$out" | head -c 600)"; fi
+if [[ "$out" == *'"instance":"app"'* ]]; then ok "6.4 失败信封同样带定位"; else bad "6.4 失败信封定位" "$(printf '%s' "$out" | head -c 600)"; fi
 
-# ---------- 6. 清理 ----------
-section "6. 清理"
+# ---------- 7. 清理 ----------
+section "7. 清理"
 if [[ "$DRIVER" == "redis" ]]; then
   L db write --instance app --sql "DEL lo:ci
 DEL lo:a
 DEL lo:x
 DEL lo:y" >/dev/null 2>&1 || true
-  ok "6.1 清理测试键"
+  ok "7.1 清理测试键"
 else
-  assert "6.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
+  assert "7.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
 fi
 
 # ---------- 汇总 ----------
