@@ -79,10 +79,15 @@ func TestBuiltinFallbacksAreData(t *testing.T) {
 	if !ok {
 		t.Fatal(`builtinFallbacks 缺少 "file" 兜底`)
 	}
-	for _, cap := range []string{"file.list", "file.open", "file.write", "file.delete"} {
+	for _, cap := range []string{"file.list", "file.open", "file.write", "file.delete", "file.stat", "file.rename", "file.mkdir", "file.chmod"} {
 		if _, ok := fileSpecs[cap]; !ok {
 			t.Fatalf("file 兜底缺少 %s", cap)
 		}
+	}
+	// rename 的两个路径参数都必须兜底声明 root 边界（插件缺失时也要先判越界）。
+	if bs := fileSpecs["file.rename"].boundaries; len(bs) != 2 ||
+		bs[0].Param != "from" || bs[1].Param != "to" {
+		t.Fatalf("file.rename 的边界声明错: %#v", bs)
 	}
 	// 路径边界由数据声明，不是代码里的 kind 分支。
 	if bs := fileSpecs["file.open"].boundaries; len(bs) != 1 || bs[0].Param != "path" || bs[0].Source != "root" {

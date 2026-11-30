@@ -200,6 +200,42 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
 			write:      true, writeKnown: true,
 		},
+		"file.stat": {
+			capability: "file.stat", name: "stat", kind: "file",
+			required:   []string{"path"},
+			props:      map[string]any{"path": map[string]any{"type": "string"}},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
+		},
+		"file.rename": {
+			capability: "file.rename", name: "rename", kind: "file",
+			required: []string{"from", "to"},
+			props: map[string]any{
+				"from": map[string]any{"type": "string"},
+				"to":   map[string]any{"type": "string"},
+			},
+			boundaries: []*registry.Boundary{
+				{Capability: "file.rename", Param: "from", Source: "root"},
+				{Capability: "file.rename", Param: "to", Source: "root"},
+			},
+			write: true, writeKnown: true,
+		},
+		"file.mkdir": {
+			capability: "file.mkdir", name: "mkdir", kind: "file",
+			required:   []string{"path"},
+			props:      map[string]any{"path": map[string]any{"type": "string"}},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
+			write:      true, writeKnown: true,
+		},
+		"file.chmod": {
+			capability: "file.chmod", name: "chmod", kind: "file",
+			required: []string{"path", "mode"},
+			props: map[string]any{
+				"path": map[string]any{"type": "string"},
+				"mode": map[string]any{"type": "integer"},
+			},
+			boundaries: []*registry.Boundary{{Param: "path", Source: "root"}},
+			write:      true, writeKnown: true,
+		},
 	},
 }
 

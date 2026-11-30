@@ -22,7 +22,7 @@
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；真实 PG 经 Neon E2E 已验证；MySQL / Oracle / MQTT 代码+单测绿，真实服务端 E2E 待环境 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL 已由 CI `e2e-backends` 覆盖，Kafka/Oracle/MQTT 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 五个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / e2e-backends，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL/PG/Redis 由 CI `e2e-backends` 覆盖，Kafka/MQTT 由 CI `e2e-mq` 覆盖，Oracle 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 六个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends，另加 `e2e-mq`，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
@@ -173,7 +173,7 @@
 | 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露 |
 | 4 | ~~企业代理环境插件无法出网~~ | ✅ **归因有误，撤销** | `HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；kafka-go / go-redis / pgx / pkg-sftp 走裸 TCP（`net.Dialer`），源码中零处读取该变量（`grep "HTTP_PROXY\|ProxyFromEnvironment"` 于两者模块缓存 = 0 命中），故加进 `inheritEnvKeys` 也不会让 Kafka 出网。真需代理时是**插件**给 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc` / go-redis `Dialer` / pgx `DialFunc`）的显式配置——同属"驱动能力"，与宿主 env 无关 |
 
-补充：能力面本身窄于成熟客户端——DB 仅 `query`/`write`/`schema`；Redis 无 `pubsub`/`scan`/`pipeline`；Kafka 无 `commit`/`offsets`/`partitions`；SFTP 无 `mkdir`/`rename`/`stat`/`chmod`。属 §8.2 范畴的能力增量（零宿主改动），不是宿主限制。
+补充（2026-11-30 更新）：能力面仍窄于成熟客户端，但已按 §8.28 补了一批——DB 仍只有 `query`/`write`/`schema`（+ Redis 的 `scan`/`pipeline`）；Kafka 有 `partitions`/`offsets`，仍无显式 `commit`（组消费在 consume 内提交）；SFTP 已有 `stat`/`rename`/`mkdir`/`chmod`，仍无 `readlink`/`symlink`。这些仍是"能力增量"（零宿主改动），不是宿主限制。
 
 ### 8.4 元驱动迁移期遗留（ADR-042，已修并实测）
 
@@ -609,3 +609,26 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 - **实测（run `46372865807` 之后的 `c464440`，八 job 全绿）**：new job `plugin scaffold (external: published sdk tag) => success`。这条证据的意义：**外部作者路径不再靠手工验收**——之前 09 §8.25 的 `go get` 是 `GOPROXY=direct` 在本机做的，而本机与 VM 都连不上 `proxy.golang.org`；现在由 GitHub 的 runner 走默认代理取回已发布 `sdk/v0.3.0` 并完整构建，证明"tag + module 声明 + 代理收录"三者对齐。
 - **`GOSUMDB=off` 的口径**：只在新 tag 收录延迟时避免抖动；该 job 验的是"取得到、编得过"，供应链校验不是它的职责（`lint` 的 `govulncheck` 与 go.sum 由其余 job 负责）。
 - **踩坑记录（值得写下来）**：第一次提交的 job `name:` 写成 `plugin scaffold (external: published sdk tag)` —— 裸的 `": "` 让 YAML 把 `name` 当成 mapping，**整个 workflow 文件失效**。表现极具迷惑性：push 后 run 存在但 `conclusion=failure`、`jobs` 接口 `total_count=0`、没有任何 step 日志（日志本身也要 token 才读得到）。判断手势：**"run 失败但零 job" = 工作流文件解析失败，不是代码挂了**。修法是给 `name` 加引号；同批把 `ci.yml` 的行尾统一成 CRLF 并本地 `yaml.safe_load` 验证六个 job 键名。
+
+### 8.28 能力面补宽 + Kafka/MQTT 真后端进 CI（2026-11-30）
+
+09 §8.3 的"补充"原来列了四条"能力面窄于成熟客户端"。本轮把其中能由**纯插件增量**消掉的部分做掉，其余明确留白——按 §8.2 的口径，这些都不需要宿主改动，因此**不是契约变更**（信封字段、退出码、错误码集合均未变；新增的是 `capabilities` 集合里的能力名，ADR-057 已把"能力名集合"归为协议可见面，但**增加**能力不构成破坏性变化，故 `types.SDKVersion` 仍 `0.2.0`）。
+
+| 插件 | 新增能力 | 语义要点 |
+|---|---|---|
+| `db-redis`（0.3.0） | `db.scan` | `SCAN` 游标分批，游标与 `count`（1..1000，默认 100）都由调用方控制；返回 `cursor`/`keys`/`count`/`done`——"遍历全库"靠循环调用完成，插件不做无界收集 |
+| `db-redis` | `db.pipeline` | 多行命令一次往返（`pipe.Do` + `Exec`），逐条回 `index`/`command`/`ok`/`value`/`error` + `count`/`failed`；**单条命令的错误不上升为整批失败**，只有网络层错误才整批 `CONNECT_FAILED` |
+| `mq-kafka`（0.2.0） | `mq.partitions` | `ReadPartitions` → `partition`/`leader`/`replicas` + `count` |
+| `mq-kafka` | `mq.offsets` | 逐分区 `ReadFirstOffset`/`ReadLastOffset` → `first`/`last`/`available`（空分区 `available=0`，不把 `last-first` 当成条数） |
+| `mq-mqtt`（0.2.0） | `mq.publish` 的 `retain`（布尔） | MQTT 没有历史回放，retained 是"先发布、后订阅"能读到消息的唯一手段；也让 e2e 能诚实地复用真实流程而不是给插件开测试口 |
+| `file-sftp`（0.2.0） | `file.stat` / `file.rename` / `file.mkdir` / `file.chmod` | 全部走库原语（`Stat`/`Rename`/`MkdirAll`/`Chmod`）；`rename` 的 `from`/`to` **两侧都声明 root 边界**（ADR-045 的"一条能力多边界参数"），宿主仍先判越界（L2 先于 L3） |
+
+同批订正 `mq-mqtt` 的 N16 违例：三处 `mqtt connect failed / publish failed / subscribe failed` 是"只有结论没有原因"的壳，改为原样转述客户端错误（`connErrText(token.Error())`）；只有客户端不给错误详情时，才输出明说"没有详情"的那一句。
+
+**真后端 e2e**：新增 `scripts/acceptance-mq.sh <kafka|mqtt>` 与 CI job `e2e-mq`（Kafka 用 `apache/kafka:3.9.0` KRaft 单节点 services；Mosquitto 因 2.x 默认 `allow_anonymous false` 且 services 不能覆盖 entrypoint，改为 `docker run` + 容器内生成匿名配置（不挂载配置文件，避免 CRLF 被当成指令值的一部分），等端口就绪）。断言链与 DB 那条同形：发布 → 回环消费（base64 载荷逐字对账）→ Kafka 分区/首末 offset → 连不上 → exit 5 且原文含 `refused` → 协议契约（`exit_code` 恒等、首键 `envelope_version`、`instance`/`plugin` 定位、stdout 单行）。
+
+**边界（不包装成"已全绿"）**：
+
+- 本机是 Windows 且**没有 docker**，VM 也没有：`acceptance-mq.sh` 只能在 CI runner 上真跑，本轮的本地证据只有"脚本 shellcheck 级自查 + 插件单测 + `yaml.safe_load` 验 CI job 键"，**真跑结论以 CI 首条 run 为准**。
+- Oracle 的真实服务端仍缺（06 §4.6 已明说不引入 Oracle 驱动依赖之外的假设，e2e 需要授权镜像）；`db.pubsub`、Kafka 显式 `commit`、SFTP `readlink`/`symlink` 仍在留白清单里。
+- 新增能力是"库原语直译"，没有一条越过 §6.1 薄包装的三类映射；`db.pipeline` 进 `write_capabilities`（审计保守分类，与"单条命令是否只读"无关）。

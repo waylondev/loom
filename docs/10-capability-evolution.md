@@ -168,7 +168,7 @@ Kafka 用 `next_offset` 游标模拟续读，PG 用 `--timeout` 硬上限。
    因为它动 N1（信封字段集恒定）。**必须先写 ADR 再动代码**，并给出 agent 侧的迁移面。
 
 **第三步（纯插件增量，宿主零改动）**
-4. 补协议深度：`file.mkdir/rename/stat`、`mq.offsets/partitions`、`db.*` 保持文本透传
+4. 补协议深度——**已完成（09 §8.28）**：`file.mkdir/rename/stat/chmod`、`mq.offsets/partitions`、`db.scan/pipeline`；`db.*` 其余仍保持文本透传
 5. 新协议族按需接入（S3 / Mongo / MQTT 增强 / 向量库），每个 = 一个独立 module + manifest
 
 **不做**（会削弱优势）：宿主侧的能力白名单、结果截断、连接池、会话保持、流式通道。

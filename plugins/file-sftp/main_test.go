@@ -335,8 +335,21 @@ func TestManifestContract(t *testing.T) {
 	if m.Kind != "file" || m.Driver != "sftp" {
 		t.Errorf("kind/driver=%s/%s", m.Kind, m.Driver)
 	}
-	if len(m.Capabilities) != 4 {
+	if len(m.Capabilities) != 8 {
 		t.Errorf("capabilities=%v", m.Capabilities)
+	}
+	// rename 两个路径参数都在 root 内（ADR-045：一条能力可声明多个边界参数）。
+	seenFrom, seenTo := false, false
+	for _, b := range m.Boundaries {
+		if b.Capability == "file.rename" && b.Param == "from" && b.Source == "root" {
+			seenFrom = true
+		}
+		if b.Capability == "file.rename" && b.Param == "to" && b.Source == "root" {
+			seenTo = true
+		}
+	}
+	if !seenFrom || !seenTo {
+		t.Errorf("rename 的 from/to 都要声明 root 边界：%+v", m.Boundaries)
 	}
 	for _, c := range m.Capabilities {
 		if _, ok := m.ConfigSchemas[c]; !ok {

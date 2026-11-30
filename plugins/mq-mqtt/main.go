@@ -5,7 +5,7 @@
 // 调用语义（一次性有界，与 mq-kafka 同构）：
 //   - consume 在 `--wait` 窗口内订阅主题、最多收 MaxMessages 条后返回一个信封；
 //     窗口内无消息 → 返回空列表（合法结果，不是错误）；
-//   - publish 向主题发布一条消息。
+//   - publish 向主题发布一条消息（可带 retain：订阅者上线即收到最后一条）。
 //
 // MQTT 与 Kafka 的本质差异（如实反映，不做虚假的 offset 抽象）：
 //   - MQTT 是 pub/sub 广播模型，**没有 offset / partition / consumer-group 概念**；
@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.1.0"
+	version    = "0.2.0"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -218,7 +218,7 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 	cli := mqtt.NewClient(c.opts())
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
-		return nil, types.E(types.ErrConnectFailed, "mqtt connect failed")
+		return nil, types.E(types.ErrConnectFailed, connErrText(token.Error()))
 	}
 	defer cli.Disconnect(100)
 
@@ -234,7 +234,7 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 	}
 	subToken := cli.Subscribe(topic, c.qos, handler)
 	if !subToken.WaitTimeout(5*time.Second) || subToken.Error() != nil {
-		return nil, types.E(types.ErrGeneric, "mqtt subscribe failed")
+		return nil, types.E(types.ErrGeneric, connErrText(token.Error()))
 	}
 
 	deadline := time.After(wait)
@@ -273,15 +273,16 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	cli := mqtt.NewClient(c.opts())
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
-		return nil, types.E(types.ErrConnectFailed, "mqtt connect failed")
+		return nil, types.E(types.ErrConnectFailed, connErrText(token.Error()))
 	}
 	defer cli.Disconnect(100)
 
-	token = cli.Publish(topic, c.qos, false, []byte(value))
+	retain, _ := params["retain"].(bool)
+	token = cli.Publish(topic, c.qos, retain, []byte(value))
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
-		return nil, types.E(types.ErrGeneric, "mqtt publish failed")
+		return nil, types.E(types.ErrGeneric, connErrText(token.Error()))
 	}
-	return map[string]any{"partition": 0, "offset": 0}, nil
+	return map[string]any{"partition": 0, "offset": 0, "retain": retain}, nil
 }
 
 func (i *impl) Close(ctx context.Context, instanceID string) error {
@@ -326,8 +327,9 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["topic"],
 				"properties": {
-					"topic": { "type": "string", "description": "发布主题" },
-					"value": { "type": "string", "description": "消息载荷" }
+					"topic":  { "type": "string", "description": "发布主题" },
+					"value":  { "type": "string", "description": "消息载荷" },
+					"retain": { "type": "boolean", "description": "保留消息（订阅者上线即收到最后一条；MQTT 无历史回放，retained 是唯一补位手段）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -353,9 +355,10 @@ func manifestJSON() manifest {
 				"type": "object",
 				"properties": {
 					"partition": { "type": "integer" },
-					"offset":    { "type": "integer" }
+					"offset":    { "type": "integer" },
+					"retain":    { "type": "boolean", "description": "本次发布是否请求 retained" }
 				},
-				"required": ["partition", "offset"]
+				"required": ["partition", "offset", "retain"]
 			}`),
 		},
 	}
@@ -368,4 +371,12 @@ func mustJSON(v any) []byte {
 		os.Exit(1)
 	}
 	return b
+}
+
+// connErrText 原样转述客户端错误（N16：不写"mqtt connect failed"这种只有结论、没有原因的壳）。
+func connErrText(err error) string {
+	if err == nil {
+		return "mqtt: no error detail from client"
+	}
+	return err.Error()
 }
