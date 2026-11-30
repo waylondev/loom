@@ -571,3 +571,18 @@ tag `v0.1.0`（提交 `fafe38c`）触发 `release.yml`，五档打包 + `publish
 - `./loom init` 在全新 `$LOOM_HOME` 下生成 `config.yaml` + `plugins/`（空目录），安装路径闭环
 
 已知遗留：`SHA256SUMS.txt` 的行序是 `sort` 的字典序（`windows` 排在最前），不是按平台名习惯排序——纯粹观感，校验不受影响；`sdk/v0.2.0` 已作废、改为 `sdk/v0.3.0` 且可 `go get`（§8.25）。
+
+### 8.25 SDK 真能被外部 `go get`（ADR-056 验收）
+
+改名后的验收不是"CI 还是绿的"——CI 用的是仓库内 `replace`，它证明不了外部作者的第一步。所以单独测了三件事：
+
+| 检查 | 做法 | 结果 |
+|---|---|---|
+| module 路径与 tag 合法 | `go get github.com/waylondev/loom/sdk@v0.3.0`（`GOPROXY=direct`，直连 VCS） | 解析到 `v0.3.0`，返回的真实约束是 `requires go >= 1.26.11`——说明**仓库、tag、module 声明三者对齐**（改名前同一命令报的是 `git ls-remote ... Username`，即仓库不存在） |
+| 真能编译、能用 | 全新空 module 里 `require github.com/waylondev/loom/sdk v0.3.0`，写一个 `main` 调 `types.Canonical([][]any{{"hello"}})` 与 `types.Canonical(nil)` | `go list -m` → `github.com/waylondev/loom/sdk v0.3.0`；`go build` 通过；运行输出 `sdk=0.2.0 canonical=[]interface{} <nil>`（协议版本仍是 `0.2.0`，`Canonical` 把二维切片规整成 `[]any`、`nil` 保持 `nil`） |
+| 仓库内构建不依赖 tag | 宿主与 10 个插件 module、SDK 各自 `go test ./...` | 全绿（CI 六个 job 同源复跑亦全绿） |
+
+**边界（不包装成"全绿"）**：
+
+- 本次验证环境**无法直连 `proxy.golang.org`**（连接超时），`goproxy.cn` 的模块端点在本沙箱里会落回本机 `go`（`git ls-remote` 到 GitHub，而 GitHub 间歇不可连）。因此上面用的是 `GOPROXY=direct` / `GONOSUMDB` 两条路径；**默认 `GOSUMDB` 校验对刚发布的版本存在分钟级～小时级的收录延迟**（`sum.golang.org` 首次没有条目时会回 `not found: temporarily unavailable`）。这属于外部基础设施的时间窗，不是 module 声明问题——`v0.3.0` 的 `go.mod`/`module` 行已由上面的 direct 解析证实。
+- 宿主与第一方插件**不承诺 `go install`**：对外分发是归档里的二进制（07 §3.2）。`go get` 只对 SDK 成立，这一条写进 CHANGELOG 的已知边界。
