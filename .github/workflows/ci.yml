@@ -232,7 +232,7 @@ jobs:
   # 外部作者路径：只拿**已发布的** SDK module（最新 sdk/v* tag）建骨架，不 replace 本机目录。
   # 与 plugin-scaffold 互补：那个验 init/build/check 工具链自身的 replace 形态，这个验 go get 真能用（ADR-057）。
   plugin-scaffold-external:
-    name: plugin scaffold (external: published sdk tag)
+    name: "plugin scaffold (external: published sdk tag)"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
