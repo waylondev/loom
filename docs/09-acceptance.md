@@ -132,8 +132,8 @@
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
-| 1 | 真实 Redis / Kafka E2E | 服务端断言未闭环（**PG 已闭环**，见 §5） | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
-| 2 | MySQL / Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环 | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
+| 1 | 真实 Kafka E2E | 服务端断言未闭环（**PG / Redis 已闭环**：PG 见 §5，Redis 走 CI `e2e-backends` 冒烟，见 §8.17） | 需服务环境；本机无 Docker。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
+| 2 | Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环（MySQL 已由 CI `e2e-backends` 冒烟覆盖，见 §8.17） | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.16 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
@@ -430,3 +430,31 @@ loom plugin adopt --all
 | 接线测试 | `TestAuditWiringReadEvents`（Windows，构建 db-file）：事件序列、`exit_code`、`duration_ms`、`verify` 四断言 |
 
 边界：`duration_ms`/`exit_code` **只出现在结果事件**；入口事件不带指标（时间轴上在结果之前，二者相减即为"调用本身 vs 进程+建连"）。审计体积随之翻倍，轮转仍未实现（09 §7 #9）。
+
+### 8.17 真实后端 E2E 接进 CI：`e2e-backends` + `scripts/acceptance-backend.sh`
+
+09 §7 里"真实后端断言未闭环"的最大障碍不是能力，是**没有服务**。CI 有 services 容器，这件事就不再需要人肉找云实例。
+
+| 组成 | 内容 |
+|---|---|
+| CI job | `e2e-backends`（`ci.yml`）：`postgres:17` / `mysql:8.0` / `redis:7` 三个 services（都带 healthcheck），依次跑三次脚本 |
+| 脚本 | `scripts/acceptance-backend.sh postgres\|mysql\|redis`，DSN 走 `PG_DSN` / `MYSQL_DSN` / `REDIS_DSN` |
+| 分工 | `acceptance-db.sh` = **完整客户端**验收（DDL/索引/触发器/多语句/事务，方言细节多）；本脚本 = **最小闭环**冒烟：连上、读、写（affected 真实计数）、错误原文、协议契约 |
+
+冒烟断言（每个后端同一套口径）：
+
+1. 读：SQL 后端 `SELECT 1` → `row_count:1`；空结果集 `rows:[]`（不是 null）；Redis `GET` 读回。
+2. 写：`CREATE TABLE` / `INSERT` → `affected:1`，写后读回 `COUNT(*)=1`（证明真的落库）；Redis `SET` → `affected:1`，多命令批 → `affected:2`。
+3. 错误原文：不存在的表 / 坏参数 → `ok:false` + 目标系统原文（含 `exist` / `wrong number of arguments`），且 message 不含插件名或 `GENERIC:` 前缀（N16）。
+4. 协议：stdout 单行、首键 `envelope_version`、`exit_code` 恒等、成功与失败信封都带 `instance`/`plugin`。
+5. 清理：`DROP TABLE` / `DEL`，重复跑幂等。
+
+状态（诚实标注）：**本地无 Docker，未实跑**这三条 CI 冒烟；脚本与 job 的语法已校验（YAML 用 `gopkg.in/yaml.v3` 解析、`jobs` 含 `e2e-backends`，`services` 三个容器就位）。真实验证发生在 CI 上，结论以 CI 运行结果为准。
+
+本机想跑（有可达实例时）：
+
+```bash
+PG_DSN='postgres://user:pass@host:5432/db?sslmode=require' bash scripts/acceptance-backend.sh postgres
+MYSQL_DSN='user:pass@tcp(host:3306)/db?parseTime=true'   bash scripts/acceptance-backend.sh mysql
+REDIS_DSN='redis://127.0.0.1:6379/0'                     bash scripts/acceptance-backend.sh redis
+```

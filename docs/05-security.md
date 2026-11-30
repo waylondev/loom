@@ -147,9 +147,14 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 
 - **触发点**：① 每次凭据加载（`credential_load`，只记键名不含明文）；② 每次写调用与其结果
   （`write_invoke` / `write_result`，成功记 `ok`，失败含驱动原始错误文本）；③ 声明式边界拒绝
-  （`boundary_deny`，如 `PATH_VIOLATION`）。
+  （`boundary_deny`，如 `PATH_VIOLATION`）；④ **每次非写能力调用与其结果**（`invoke` / `invoke_result`，
+  ADR-054——读调用同样是事后追责要回答的问题，不能只记写）。
 - **落点**：`~/.loom/audit.jsonl`（仅宿主可写；0600）；`loom audit [--limit ...]` 检索。
-- **字段**：`version`、`time`（RFC3339Nano）、`event`、`instance`、`plugin`、`command`、`detail`（脱敏摘要）、`prev_hash`、`hash`。
+- **字段**：`version`、`time`（RFC3339Nano）、`event`、`instance`、`plugin`、`command`、`detail`（脱敏摘要）、
+  `duration_ms`、`exit_code`、`prev_hash`、`hash`。
+  - `duration_ms` / `exit_code` **只出现在结果事件**（`write_result` / `invoke_result`）：前者只算能力调用本身
+    （不含拉起进程与建连），后者与信封的 `exit_code` 同源映射。两项用"缺失 ≠ 0"的形态（ADR-054），
+    因此历史审计文件（无这两项）在升级后仍能通过 `loom audit verify`。
 - **脱敏**：`detail` 由审计层统一脱敏——200 字符截断 + 常见 secret 形态（`sk-*`、`password=`、`Bearer`、JWT）替换为 `***`。
 - 普通日志（slog）不承载审计；审计独立文件。
 
