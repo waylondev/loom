@@ -224,7 +224,9 @@ discovered → manifest 校验通过 → spawned（进程拉起）→ handshake�
 | `loom plugin init --kind db --driver mydb [--dir ./mydb]` | 生成 plugin.yaml + `go.mod` + `main.go` 骨架（含 mock 连接与测试）。**骨架即契约**：`output_schemas`/`write_capabilities`/`boundaries` 按 kind 预置完整，入参示范 `array`/`object`/`enum`/`default`，`.go` 写出前过 `go/format`，`go.mod` 的 `go` 指令取宿主自身版本 | 生成即 gofmt 合规；自带 `TestHostInvoke`（遍历全部能力 Invoke）与 `TestOutputSchemasMatchInvoke`（ADR-044 插件侧 golden 对账） |
 | `loom plugin build [--dir ./mydb]` | 构建出 `loom-plugin-db-mydb[.exe]`（CGO_ENABLED=0，-ldflags -s -w） | 产物命名合法、体积有上限告警 |
 | `loom plugin install [--dir ./mydb]` | 校验 manifest → 复制二进制到插件目录 → 写 `~/.loom/plugins/index.json` | sdkVersion 匹配、二进制可执行、capabilities 合法；**并对账 `plugin.yaml` ↔ 二进制 manifest**（kind/driver/version/sdkVersion/capabilities 集合，不一致 → `MANIFEST_MISMATCH` exit 4，不落盘，ADR-048） |
+| `loom plugin check [--dir ./mydb] [--strict]` | 只读体检：manifest 自洽、sdkVersion、`plugin.yaml` ↔ manifest、schema 覆盖、**边界参数是否真的在入参里**、写能力分类（ADR-052） | 默认只报告（`ok=true` exit 0，逐项 `pass/warn/fail`）；`--strict` 有 fail 项 → `MANIFEST_MISMATCH` exit 4。不建连、不执行能力、不写目录 |
 | `loom plugin uninstall <plugin>` | 从目录与 index 移除 | — |
+| `loom plugin adopt [<kind:driver>\|--all] [--dir <plugin-dir>]` | 为**已部署但未登记**的二进制建立哈希基线（ADR-051）：文件名 ↔ manifest 自述对账、sdk 兼容校验、已登记不覆盖；幂等 | 身份不符/版本不符 → 落 `skipped` 带理由；一次落盘，报告与写入同源 |
 | `loom status` | 展示插件发现/加载/存活/版本/健康；并输出 `registry` 段对账 `index.json` ↔ 插件目录（missing/orphan/sha256_mismatch，偏差进 `warnings`，ADR-049） | — |
 | `loom doctor` | 检查 go 版本、插件目录权限、配置权限、keyring 可用性 | — |
 

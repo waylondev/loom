@@ -181,7 +181,7 @@ instances:
   - 流序：依次 Open control / stdout / stderr；`Control.Ping` → `Dispenser.Dispense("loom")` 取 broker id → broker 新流写 id(LE32) 读 ack(==id)；
   - 业务 RPC 服务名 `"Plugin"`（`Plugin.Query` 等，不是 `loom.*`）；首个业务 RPC 为 `SdkVersion` 握手（0.x 全等）；
   - stdout 双信道监视（yamux 流 0 + fd1 管道尾部）→ 单 JSON 信封校验（ADR-006）。
-- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**（本 ADR 落地时）；**当前实测 7,179,264 B ≈ 6.85 MiB**（2026-11-29，Go 1.26.11；`plugin init` 引入标准库 `go/format` 定形生成代码后较上一版 +0.65 MiB），见 [09 §1](09-acceptance.md)。
+- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**（本 ADR 落地时）；**当前实测 7,219,712 B ≈ 6.89 MiB**（2026-11-29，Go 1.26.11；`plugin init` 引入标准库 `go/format` 定形生成代码后较上一版 +0.65 MiB），见 [09 §1](09-acceptance.md)。
 - **退出条件**：上游出现不依赖 gRPC 的轻量客户端时，整个 `internal/runtime` 客户端删除，改用上游。
 - **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，回环传输：tcp 或 unix socket）。
 
@@ -630,6 +630,47 @@ instances:
 - **代价**：一个顶层 int 键（恒定出现，不占可变长度）；golden 快照需同步；agent 若忽略该键，行为与今日完全一致（纯向后兼容新增）。
 - **实测**：`loom version` / `loom schema db.query` / echo 信封首行均为 `{"envelope_version":1, ...}`；`go test ./internal/cli -run 'TestEnvelopeVersion|TestGoldenFiles'` 覆盖恒在且为 1。
 - **否决**：让 agent 通过"字段是否存在"猜测代数——那正是本次要消除的隐性契约；只在文档里写版本号而不在信封里带——agent 读不到就等于没有。
+
+### ADR-052 插件声明体检：`loom plugin check` 只读报告，宿主仍然只做闸门
+
+- **背景**：ADR-047 让 `plugin init` 生成的骨架本身成为契约，ADR-048 让安装期对账 `plugin.yaml` ↔ 二进制 manifest。缺的是**装之前**那一步：作者想知道"我的声明是否互相兑现"，现在只能真的装一次、再从 `status` / `loom schema` 的异常里倒推。更麻烦的是**静默失效**——例如 `boundaries` 声明了 `param: path`，但该能力的 `config_schemas.properties` 里根本没有 `path`：插件能装、能调，边界声明却永远不会被触发，声明与效果脱节且没有任何一方报错。
+- **决策**：新增只读子命令 `loom plugin check [--dir ./mydb] [--strict]`（04 §7）。
+  - 检查项固定六类：`manifest-validate`（`validate` 可读且 `Validate` 通过）、`sdk-version`（与宿主 `types.SDKVersion` 相等）、`yaml-manifest`（复用 ADR-048 的同一条对账规则）、`capabilities`（汇总 `<kind>.<name>`）、`input-schema` / `output-schema`（覆盖缺口只 **warn**，因为 03 §4.2 明确允许省略）、`boundary-param`（边界参数必须在**适用能力**的 `properties` 中声明，否则 **fail**：声明存在但永不生效）、`write-audit`（汇总写能力审计分类）。
+  - 规则唯一住处是 `internal/registry` 的 `Manifest.Audit() []Issue`：manifest 语义只有 registry 一个来源；`internal/cli` 只做聚合与信封，不新增判断。
+  - **默认只报告**：`ok=true`、exit 0，`result.checks` 逐项给 `pass|warn|fail`——与零号原则一致，判断权留给作者；`--strict` 才在 `failed>0` 时以 `MANIFEST_MISMATCH`(4) 失败退出，供 CI 当闸门。
+  - 运行期行为**零变化**：宿主加载 manifest 仍只跑 `Validate`，Audit 不参与任何拦截。
+- **为什么不是别的**：
+  - 把 `boundary-param` 并入 `Validate` → 会让既有插件在宿主升级后突然装不进去（行为破坏），而这条规则只说明"声明有没有效"，不该升格为安装闸门；
+  - 让 check 顺便真调一遍能力 → 会执行 `DROP`/写文件等真实副作用，与"只读"冲突，也把体检变成一次未声明的写操作；
+  - 宿主在运行期替作者判断"这条声明可疑" → 第二真相 + 越界（§1.1：宿主不判断该不该做）。
+- **代价**：一个只读命令 + 若干诊断文本；不新增任何契约字段（信封形状不变）。作者忽略它，行为与今日完全一致。
+- **实测**（本机，2026-11-30，`dist\consistency\loom.exe`，临时目录内放 file-sftp 已构建二进制 + `plugin.yaml`）：
+  - 一致时：`failed=0 warned=0`，8 项全 `pass`，`duration_ms≈2916`（首次含 spawn），exit 0；
+  - `plugin.yaml` 多写一个 `file.stat`：`yaml-manifest fail: capabilities: 仅在 plugin.yaml file.stat`，仍 `ok=true` exit 0（报告模式）；
+  - 同一目录加 `--strict`：`ok=false`、`error.code=MANIFEST_MISMATCH`、exit 4，message 为 `1 项检查未通过: yaml-manifest: …`；
+  - 单测覆盖边界失效两种形态：声明了能力但入参里没这个 param、能力压根没有入参 schema（`go test ./internal/registry -run TestAudit`）。
+- **否决**：把体检塞进 `status`（status 是**运行时**视图，装之前没有 index 项可查）；让 check 顺手修复目录（修复是 `install` / `adopt`（ADR-051）的职责，check 一旦写盘就不再可安全重复执行）。
+
+
+### ADR-051 `plugin adopt`：从物理事实反补登记事实（哈希基线可修复）
+
+- **背景**：ADR-049 让 `status` 能看见 `orphan`（文件在目录、`index.json` 无登记），但**看见**不等于**可修**。本机实测的 10 个孤儿插件就是活例：它们是历史手工部署的，既没有源码目录（`plugin install --dir` 用不了，那条路径要求 `plugin.yaml`），也没有哈希登记——于是 06 §3 的"spawn 前校验二进制"对它们**从未生效**，被替换只有靠人肉比对才发现。缺的是一条"从已部署产物回到登记表"的路径。
+- **决策**：新增 `loom plugin adopt [<kind:driver>|--all] [--dir <plugin-dir>]`，为已部署但未登记的二进制建立哈希基线。
+  - **唯一能对账的身份事实是"文件名 ↔ manifest 自述"**：adopt 没有 `plugin.yaml`（那属于 install 的输入），所以它把 `BinaryName(m.Kind, m.Driver)` 与磁盘文件名相比。不做这一步，一个改名过的二进制就能把 index 里的 `kind:driver` 键顶掉。
+  - **三条裁决**（`adoptSkip`，纯函数，可单测）：身份不符 → 拒；`sdk_version` 与宿主不符 → 拒（不登记跑不起来的插件）；已登记 → 哈希一致算"无事可做"、哈希不同**拒绝**（那属于"该重装"，install 会重新对账 yaml ↔ manifest，信息量更大），`sha256:""` 的旧条目**允许补基线**（那正是它最没保护的场景）。
+  - **幂等**：重复跑 `adopt --all` 全部落 `skipped`，不产生新写入。
+- **adopt 登记的是什么**：登记**当下这个文件的内容哈希**。它不证明来源可信（06 §3 已明说哈希不是签名，恶意插件与宿主同权限时仍可改 index 与二进制）——它只建立一个"此后不许悄悄变"的基线。因此 adopt 的价值是可测量的：**它让原本完全不受校验的那批插件进入校验范围**（实测篡改 `db:file` 的 exe 后，`db query` 立刻被拒：`PLUGIN_UNAVAILABLE ... sha256 mismatch (index=…, disk=…)`，而 adopt 之前同一篡改不会被发现）。
+- **为什么不做成 `install --force`**：`install` 的语义是"从源码安装并**校验**产物"，它的输入是 `plugin.yaml`；把"无 yaml 的补登记"塞进去会让一条命令有两种前提（有/无 yaml）和两套校验强度，agent 无法从命令名预判。职责分开：install = 源码 → 部署（强校验），adopt = 部署 → 登记（弱校验但幂等）。
+- **为什么不做成"自动修复"**：`status` 发现 orphan 就自动 adopt 看似省事，但那等于宿主**替用户承认**一个来路不明的二进制为"正式安装"。是否接纳一个文件，是人的决定（与 AGENTS §1.1 不替用户决策同源）。
+- **实测**（本机真实 `~/.loom/plugins`，12 个 exe / 2 个登记）：
+  ```json
+  {"ok":true,"command":"plugin.adopt","result":{"dir":"C:\\Users\\Administrator\\.loom\\plugins",
+   "adopted":[{"plugin":"cache:memory","version":"0.1.0","sha256":"29e10a323ebd…"}, …共 10 项],
+   "skipped":[{"plugin":"demo:mem","reason":"已登记且哈希一致"},
+              {"plugin":"file:sk","reason":"已登记且哈希一致"}]},"exit_code":0}
+  ```
+  采纳后 `loom status` → `consistent=true, registered=12, on_disk=12, warnings=[]`；再跑一次 `adopt --all` → `adopted=0, skipped=12`（幂等）。
+- **反面验证**：把 `loom-plugin-echo-echo.exe` 拷成 `loom-plugin-foo-bar.exe`，`adopt --all` → `skipped: "文件名与 manifest 不符：应为 loom-plugin-echo-echo.exe（manifest 自述 echo:echo）"`，`adopted=0`；该文件随后仍被 `status` 报为 orphan（拒绝不等于删除，宿主不擅自清理）。
 
 ## 6. 架构对需求的覆盖自查
 

@@ -72,13 +72,8 @@ func Reconcile(dir string, idx *Index) ReconcileReport {
 
 	// 盘上的插件文件（相对名 → 绝对路径）
 	onDisk := map[string]string{}
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !pluginFilePattern.MatchString(e.Name()) {
-				continue
-			}
-			onDisk[e.Name()] = filepath.Join(dir, e.Name())
-		}
+	for _, p := range PluginBinaries(dir) {
+		onDisk[filepath.Base(p)] = p
 	}
 	r.OnDisk = len(onDisk)
 
@@ -121,6 +116,31 @@ func Reconcile(dir string, idx *Index) ReconcileReport {
 		}
 	}
 	return r
+}
+
+// PluginBinaries 返回目录里"看起来是插件二进制"的文件绝对路径（按文件名排序）。
+//
+// 与 Reconcile 共用同一条命名规则：识别插件文件是**一处事实**，`status` 的对账与
+// `plugin adopt` 的补登记必须用同一把尺子，否则两边会各自认为对方是孤儿。
+// 目录不存在 → 空列表 + nil（首次运行前就是空的，不是错误）。
+func PluginBinaries(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !pluginFilePattern.MatchString(e.Name()) {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, filepath.Join(dir, n))
+	}
+	return out
 }
 
 // sortedRefs 返回稳定顺序的 "kind:driver" 键（map 迭代顺序随机，报告要可 diff）。

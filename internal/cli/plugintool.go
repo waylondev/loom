@@ -29,13 +29,15 @@ type pluginYAML struct {
 
 // ---- plugin 生态子命令（04 §7 权威）----
 
-// addPluginTools 把 init/build/install/uninstall 挂到 plugin 命令下。
+// addPluginTools 把 init/build/install/uninstall/check/adopt 挂到 plugin 命令下。
 func addPluginTools(root *cobra.Command) {
 	root.AddCommand(
 		newPluginInitCmd(),
 		newPluginBuildCmd(),
 		newPluginInstallCmd(),
 		newPluginUninstallCmd(),
+		newPluginCheckCmd(),
+		newPluginAdoptCmd(),
 	)
 }
 
