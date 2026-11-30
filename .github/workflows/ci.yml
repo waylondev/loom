@@ -316,6 +316,16 @@ jobs:
           docker logs loom-mqtt || true
           exit 1
 
+      - name: prepare kafka topic (1 partition, explicit)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KC="$(docker ps -q --filter 'ancestor=apache/kafka:3.9.0' | head -1)"
+          if [ -z "$KC" ]; then echo "::error::找不到 kafka 服务容器"; docker ps -a; exit 1; fi
+          docker exec "$KC" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+            --create --if-not-exists --topic loom-ci-kafka --partitions 1 --replication-factor 1
+          docker exec "$KC" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+            --describe --topic loom-ci-kafka
       - name: kafka acceptance (publish / consume / partitions / offsets / 错误原文 / 协议)
         env:
           KAFKA_BROKERS: 127.0.0.1:9092
