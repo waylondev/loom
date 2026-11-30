@@ -42,14 +42,15 @@ section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 # assert <desc> <want_exit> <want_substr> -- <cmd...>
 assert() {
   local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
-  local out code lines
-  out="$("$@" 2>/dev/null)"; code=$?
+  local out code lines diag
+  out="$("$@" 2>"$WORK/last.err")"; code=$?
+  diag="$(tr '\n' ' ' < "$WORK/last.err" 2>/dev/null | head -c 300)"
   lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
   if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600)"; return
+    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600) | stderr: $diag"; return
   fi
   if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
+    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600) | stderr: $diag"; return
   fi
   if [[ "$lines" != "0" ]]; then
     bad "$desc" "stdout 非单行（$lines 行）"; return
