@@ -794,3 +794,23 @@ job 与脚本的语法已在本地校验（`bash -n` 于云主机、`ci.yml` 由
 （宿主不变成网络客户端，旁路由外部采集器读副本）。
 
 **真跑**：本地 `go test ./internal/cli -run TestAuditExport` 全绿（Windows）。
+
+### 8.35 v0.1.3 发布：`file` 修复 + 后端覆盖闭环
+
+**顺序**（07 §3.2 的口径：先 main 绿，再打 tag，`release.yml` 由 tag 触发）：
+
+| 步骤 | 事实 | 证据 |
+|---|---|---|
+| main 绿（含 `e2e-oracle`） | ci run `46425102003`（`6e49071`）：十一 job 全绿 | API `actions/runs/46425102003` |
+| 发版提交（状态收口 + CHANGELOG 归并 + README 安装段切版本） | ci run `46428706806`（`cb56315`）：success | API `actions/runs/46428706806` |
+| 打 tag 并推 | `v0.1.3` → `cb56315`（annotated） | `git tag --list 'v0.1.*'` = v0.1.0…v0.1.3 |
+| release 产物 | run `46429719715`：success；Release `v0.1.3` 六件产物（linux/darwin × amd64/arm64、windows-amd64、`SHA256SUMS.txt`） | API `releases/latest` |
+
+**内容边界**（读者视角）：这一版没有新增能力，只有三类东西——
+① 一个**真 bug 修复**（`file` 的路径语义，v0.1.2 在真 sshd 上全部能力不可用）；
+② **后端覆盖闭环**（Oracle 进 CI 并真跑绿，此前 "Oracle 需授权环境" 的结论作废）；
+③ 契约补全（`audit export` + ADR-058、CI YAML 门禁、状态列机械化）。
+`envelope_version` 未变（无破坏性形状变更，ADR-050 / 03 §6）。
+
+**边界**：本机能验证的只有宿主侧（`gofmt` / `vet` / 单测 / golden）；产物由 CI 的 release 矩阵构建，
+本地 `dist/` 与根目录旧二进制**不代表** v0.1.3。
