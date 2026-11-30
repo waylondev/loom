@@ -144,7 +144,7 @@
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖。PLAINTEXT 真 broker 已由 `e2e-mq` 闭环（§8.28），**托管 SASL_SSL 形态未接真实实例** | 能力已具备；托管实例（Aiven Free / Confluent 试用）待接入 |
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
-| 9 | 审计轮转 / 上限 | 现在**每次能力调用写 2 条**（读也记，ADR-054），`audit.jsonl` 无轮转、无上限；长跑高频读会无界增长 | 需一条保留策略 ADR（"删哪一段"是决策不是实现细节）；当前不做，只记录 |
+| 9 | 审计轮转 / 上限 | 每次能力调用写 2 条（读也记，ADR-054），`audit.jsonl` 只追加；**ADR-058 已定为设计选择**：loom 只提供 `audit export`（逐字节副本 + 自证）与 `audit verify`，轮转/删除归外部工具 | 不是缺口；文档已显式写明"磁盘管理是使用者责任"（05 §4.3），不再列为待办 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -752,3 +752,29 @@ job 与脚本的语法已在本地校验（`bash -n` 于云主机、`ci.yml` 由
 **在首次绿 run 出现之前，Oracle 一律按"未闭环"计**（§5 / §7 #1 的措辞即按此写），不把"接好了"当成"跑过了"。
 真跑失败时按以下顺序取证：① `docker logs loom-oracle` 里是否 `Database is ready to use`；② 脚本 1.x 的探测输出
 （区分"实例没起来"与"DSN 写错"）；③ 若 3.2 的 `CREATE TABLE` 失败，先看 `loom_ci` 是否残留自上一次失败的 run。
+
+### 8.34 审计留存定案：`audit export` 逐字节副本 + 自证（ADR-058）
+
+**问题**：05 §4.3 一直写"轮转未实现"，读起来像待办；但真做轮转要先发明"段锚点 / 重签名"协议，
+否则删段即断链。审计的价值恰恰是"事后可检测"，把它做成一堆看起来像审计、其实验不了的 JSON 行，
+比不做更糟。
+
+**决策**（ADR-058）：把生命周期与权限分开——loom 只保证**完整导出 + 链尾可校验**，删除/轮转/汇聚归外部工具。
+
+**实现**：`loom audit export --out <path>`（`internal/cli/auditcmd.go`）。
+
+| 事项 | 口径 | 判据 |
+|---|---|---|
+| 副本内容 | **逐字节**复制，不裁剪/不过滤/不重排/不重签 | `TestAuditExportByteIdentical` 断言 `src == dst` 字节相等 |
+| 可重放校验 | 副本脱离原路径仍可 `audit verify` | 同上：对副本新建 Store 后 `Verify()` → 2 条、无错 |
+| 自证字段 | `records` / `bytes` / `sha256` / `first_hash` / `last_hash` / `chain_valid` / `chain_bad_line` | 信封断言 |
+| 原子落盘 | 临时文件 + `rename`；`0600`（POSIX） | 权限断言只在非 Windows 生效（Windows 的 `os.Chmod` 只保证只读位） |
+| 空链 | 无审计文件 → 导出 0 记录 0 字节的空副本，**不算错误** | `TestAuditExportMissingSource` |
+| 自身覆盖 | `--out == 审计文件` → `USAGE` 退出，原件必须完好 | `TestAuditExportRejectsSelf` |
+| 缺参 | 缺 `--out` → `USAGE` | `TestAuditExportRequiresOut` |
+
+**没做什么（明确）**：不做 `--since/--until` 过滤（会让副本 `prev_hash` 断在窗口边界、从此无法自证；
+要过滤用 `jq` 读副本）；不做保留上限（05 §4.3 已写明"磁盘管理是使用者责任"）；不内置 OTel 推送
+（宿主不变成网络客户端，旁路由外部采集器读副本）。
+
+**真跑**：本地 `go test ./internal/cli -run TestAuditExport` 全绿（Windows）。
