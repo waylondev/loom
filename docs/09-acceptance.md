@@ -22,7 +22,7 @@
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；真实 PG 经 Neon E2E 已验证；MySQL / Oracle / MQTT 代码+单测绿，真实服务端 E2E 待环境 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL/PG/Redis 由 CI `e2e-backends` 覆盖，Kafka/MQTT 由 CI `e2e-mq` 覆盖，Oracle 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 六个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends，另加 `e2e-mq`，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL/PG/Redis 由 CI `e2e-backends` 覆盖，Kafka/MQTT 由 CI `e2e-mq` 覆盖，Oracle 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 六个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends，另加 `e2e-mq`，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
@@ -651,3 +651,19 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 
 **闭环证据**：run `46385461793`（commit `0cfce35`）里 `e2e real brokers (kafka / mqtt)` 的两个验收 step 全绿——kafka: publish（partition 0 / 真实 offset）→ consume 的 base64 载荷逐字对上 → partitions `count=1` → offsets `available≥1` → 连不上 exit 5 且原文含 `refused`、message 无 code 前缀 → 信封三项契约；mqtt: retained publish → consume 回读 → 同样的错误原文与契约断言。同一条 run 的其余八个 job 也全绿。
 **边界**：	ypes.Canonical 仍然**不翻译 struct**（这是刻意设计：翻译会掩盖插件一侧的类型错误，见 04 §4.2）。所以新增能力时，"库返回的结构体要自己拆成标量"是一条必须记住的规则，只能靠 04 的条款 + 插件测试守，SDK 不兜底。
+### 8.30 v0.1.2 发布：把"能力面补宽 + 真后端 e2e"发出去
+
+v0.1.1 之后的两批改动（09 §8.28 能力面、§8.29 出参 bug）都属于"用户拿到的二进制要变"的范畴，所以按 07 §3.2 发第二版。
+
+| 项 | 结果 |
+|---|---|
+| 前置门禁 | commit `54aad70` 的 `ci.yml` 九 job 全绿（run `46388722596`，含 `e2e-backends` 与 `e2e-mq`） |
+| tag | `v0.1.2`（注解 tag `ff633aa` → commit `54aad70`） |
+| 发布流水线 | `release.yml` run `46389476710`：5 档 package + publish 全绿 |
+| 产物 | <https://github.com/waylondev/loom/releases/tag/v0.1.2>：darwin/amd64 62,080,277 B、darwin/arm64 57,501,828 B、linux/amd64 61,034,648 B、linux/arm64 55,191,985 B、windows/amd64 62,522,245 B、`SHA256SUMS.txt` 483 B |
+| 下载复核 | windows/amd64 实下载 → `sha256=e1bfca29577fdaf7fc97fdf3f09b76aaefbb27e3ba741eaf81fcd5b8c9a8e64e`，与 `SHA256SUMS.txt` 逐字一致 |
+| 解包自检 | `loom version` → `{"version":"0.1.2"}`；`loom init` 正常建 home；包内 10 个插件齐全（`loom-plugin-db-redis` / `mq-kafka` / `mq-mqtt` / `file-sftp` …） |
+| 新能力随包生效 | `loom schema`（带 `--plugin-dir`）里出现 `file.stat` / `file.mkdir` / `file.chmod` / `file.rename`，且 `file.rename` 的 `boundaries` 是 `from` 与 `to` **两条**——正是 §8.28 新增的那批 |
+| 语义版本口径 | 只加能力与修复 ⇒ 次版本（07 §4）；SDK 导出面未变，`sdk/v0.3.0` 仍是当前可 `go get` 的 tag（ADR-057：不随宿主版本走） |
+
+**下载侧的坑（值得记）**：`github.com:443` 在本环境持续抖动——windows 资产前三次 `curl` 分别 `Connection reset` 与超时，第 4 次才拿到完整的 62 MB；`Invoke-WebRequest` 更早就断在传输层。所以"release 发布成功"**不等于**"用户能下载到"，复核必须真下载 + 校验 sha256，别只信 API 里的资产列表。
