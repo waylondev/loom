@@ -167,3 +167,55 @@ func readAuditRecords(t *testing.T, path string) []audit.Record {
 	}
 	return out
 }
+
+// TestAuditWiringReadEvents 验证非写调用的审计（05 §4 触发点④，ADR-054）：
+// db.query 落 invoke + invoke_result，结果事件带 duration_ms 与 exit_code。
+func TestAuditWiringReadEvents(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
+	}
+	home := newTestHome(t)
+	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
+	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+
+	dbPath := filepath.Join(home, "demo.db")
+	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
+	writeConfig(t, home, "version: 1\ninstances:\n  - id: demo\n    plugin: \"db:file\"\n    config:\n      dsn: '"+dsn+"'\n")
+	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
+		t.Fatalf("initdb: %v\n%s", err, b)
+	}
+
+	out, code := runCLI("--home", home, "db", "query", "--instance", "demo", "--sql", "SELECT 1 AS one")
+	if code != 0 {
+		t.Fatalf("db.query exit=%d out=%s", code, out)
+	}
+
+	recs := readAuditRecords(t, filepath.Join(home, "audit.jsonl"))
+	if len(recs) < 2 {
+		t.Fatalf("want >=2 audit records, got %d: %+v", len(recs), recs)
+	}
+	inv, res := recs[0], recs[1]
+	if inv.Event != audit.EventInvoke {
+		t.Errorf("rec[0].event = %q, want invoke", inv.Event)
+	}
+	if res.Event != audit.EventInvokeResult {
+		t.Errorf("rec[1].event = %q, want invoke_result", res.Event)
+	}
+	if res.ExitCode == nil || *res.ExitCode != 0 {
+		t.Errorf("invoke_result exit_code = %v, want 0", res.ExitCode)
+	}
+	if res.DurationMS == nil || *res.DurationMS < 0 {
+		t.Errorf("invoke_result duration_ms = %v, want >=0", res.DurationMS)
+	}
+	if !strings.Contains(inv.Detail, "SELECT 1") {
+		t.Errorf("invoke detail = %q, want SQL 摘要", inv.Detail)
+	}
+
+	st, err := audit.New(filepath.Join(home, "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	if _, _, err := st.Verify(); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+}
