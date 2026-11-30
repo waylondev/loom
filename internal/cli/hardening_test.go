@@ -128,6 +128,11 @@ instances:
 	if code != 5 {
 		t.Errorf("process exit=%d (want 5, code→exit 映射)", code)
 	}
+	// N16 / I4：error.message 是目标系统原文，线协议里的 `<CODE>: ` 前缀不能漏进信封。
+	msg, _ := errObj["message"].(string)
+	if strings.HasPrefix(msg, "CONNECT_FAILED: ") {
+		t.Errorf("error.message 带了 code 前缀：%q", msg)
+	}
 
 	// 语句执行失败（表不存在）→ GENERIC(1)：语句错误不是连接错误，agent 不应重试连接
 	writeConfig(t, home, fmt.Sprintf(`version: 1
