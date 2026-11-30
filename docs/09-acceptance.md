@@ -486,3 +486,34 @@ rpc: gob error encoding body: gob: type not registered for interface: [][]interf
 结论：这正是真实后端 E2E 该有的收益——**能力对、通道对，却在编码层把结果与错误原文一起丢掉**（N16 的隐形失效），只有真连真跑才看得见。也暴露出以前没人写下来的一条出参约束：gob 只认注册过的具体类型。
 
 后续（ADR-055）：这条约束已经从插件侧收回 SDK——`types.Canonical` 在写进 wire 前递归规整容器，所以"容器只写 `[]any`"不再是所有插件必须遵守的规则，只是本插件这一处的形状映射写法。本节的 `db-redis` 转换与 `TestResultWireEncodable` 保留：它们仍钉住"这个插件自己的出参形状没有退化"，只是不再是每个新插件的记忆负担。
+
+### 8.20 生态工具自检：`plugin init` 生成的骨架真能走到"可安装"（CI `plugin-scaffold`）
+
+`init` / `build` / `check` 三个命令此前只在手工验收里跑过；CI 里没有任何一条路径证明"新作者照骨架做出来的东西装得进去"。新增 job `plugin-scaffold`：仓库外建骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`。
+
+实测（Linux 云主机，2026-11-30，`--kind db --driver smoke`）：
+
+| 步骤 | 结果 |
+|---|---|
+| `plugin init` | 生成 `plugin.yaml` / `go.mod` / `main.go` / `main_test.go` / `plugin.example.yaml`；`next` 里给出 build → install 的下一步 |
+| `plugin build` | `ok:true`，产物 `loom-plugin-db-smoke`，`duration_ms≈18723`（首次含依赖下载） |
+| `plugin check --strict` | 8 项全 pass：`manifest-validate` / `sdk-version=0.2.0` / `yaml-manifest`（ADR-048 对账）/ `capabilities` / `input-schema` / `output-schema` / `boundary-param` / `write-audit` |
+| 骨架 `go test` | `ok`（自带 `TestHostInvoke` + `TestOutputSchemasMatchInvoke`） |
+
+边界（为什么 CI 里用 `go mod edit -replace`）：骨架的 `go.mod` 故意把 `loom-sdk` 写成 `v0.0.0` 占位——SDK 尚未发布成 Go module 前，`require` 真实版本号既解析不到也会让 `go mod tidy` 失败。CI job 只验证**工具链本身**（init/build/check），故把 replace 指向仓库内 `sdk/`；外部作者独立开发要么用 `replace` 指向本机 SDK 目录，要么等 `loom-sdk` module 发布后直接 `require`（04 §7）。这条差异写在这里，不假装"外部作者路径已验证"。
+
+### 8.21 首发产物：宿主与插件同包（`release.yml` + `scripts/release-package.sh`）
+
+首个 release 的判据不是"能构建"，而是"用户拿到一个包就能跑"。故打包把宿主与 10 个第一方插件放在同一归档里，并在发布前解包自检。
+
+实测（Linux 云主机，2026-11-30，`bash scripts/release-package.sh 0.1.0 linux amd64`）：
+
+| 检查点 | 结果 |
+|---|---|
+| 归档 | `loom-0.1.0-linux-amd64.tar.gz`，`sha256=0a486aed030887437a529cdb03006c2e2209bf010663295104f1dad41106797b` |
+| 内容 | `loom`（6.9 MB）+ `plugins/` 10 个（`loom-plugin-echo-echo` / `cache-memory` / `db-file` / `db-redis` / `db-postgres` / `db-mysql` / `db-oracle` / `mq-kafka` / `mq-mqtt` / `file-sftp`）+ `INSTALL.txt` |
+| 版本注入 | 解包后 `loom version` → `{"version":"0.1.0","go":"go1.26.11"}`（`-X internal/cli.version` 生效） |
+| 真的能用 | 把 `plugins/*` 放进 `$LOOM_HOME/plugins`、config 声明 `db-file` 实例：`status` 报 `state:"ready"`；`CREATE TABLE`/`INSERT`/`SELECT COUNT(*)` → `affected:1` / `rows:[[1]]`；坏表 → `GENERIC:"SQL logic error: no such table: nope (1)"` exit 1（错误原文保真） |
+| 交叉编译 | `windows/amd64` 同脚本出 `loom-0.1.0-windows-amd64.tar.gz`（`sha256=3b33b9f869e601f1abac084b2dddf6cfe0fc99610158829c1255ba53cfbde1a4`），插件均带 `.exe` |
+
+CI 侧（`release.yml`，tag `v*` 触发）矩阵为 linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64；本平台原生可执行的一档跑 `loom version` 断言版本等于 tag，`publish` 再用 linux/amd64 产物复核"能运行 + 插件数 ≥10"，最后汇总 `SHA256SUMS.txt` 并创建 Release。

@@ -202,6 +202,33 @@ jobs:
         run: go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin' -count=1
   # 真实后端 E2E（09 §7 #1/#2 的 CI 侧闭环）：services 容器 + 冒烟脚本。
   # 只断言最小闭环（连/读/写/错误原文/协议契约），完整客户端验收仍由 acceptance-db.sh 承担。
+  # 生态工具自检：`plugin init` 生成的骨架能不能一路走到"可安装"。
+  # 骨架建在仓库外（不污染工作树）；SDK 用仓库内 sdk 的 replace 解析——
+  # 这只验证 init/build/check 工具链本身；第三方作者独立开发需要已发布的 loom-sdk module（04 §7）。
+  plugin-scaffold:
+    name: plugin scaffold (init → build → check --strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: init → build → check --strict
+        shell: bash
+        run: |
+          set -uo pipefail
+          repo="$PWD"
+          CGO_ENABLED=0 go build -o /tmp/loom ./cmd/loom
+          work="$(mktemp -d)"
+          /tmp/loom plugin init --kind db --driver smoke --dir "$work/smoke"
+          ( cd "$work/smoke" && GOWORK=off go mod edit -replace github.com/loom-cli/loom-sdk="$repo/sdk" \
+              && GOWORK=off go mod tidy )
+          /tmp/loom plugin build --dir "$work/smoke"
+          /tmp/loom plugin check --dir "$work/smoke" --strict
+          ( cd "$work/smoke" && GOWORK=off go test ./... )
   e2e-backends:
     name: e2e real backends (postgres / mysql / redis)
     runs-on: ubuntu-latest
