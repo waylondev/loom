@@ -364,13 +364,8 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 			return nil, types.E(types.ErrGeneric, rerr.Error())
 		}
 		consumed = append(consumed, m)
-		messages = append(messages, map[string]any{
-			"key":       string(m.Key),
-			"value":     base64.StdEncoding.EncodeToString(m.Value),
-			"partition": int32(m.Partition),
-			"offset":    m.Offset,
-			"timestamp": m.Time,
-		})
+		messages = append(messages, messageOut(m))
+
 		lastOffset = m.Offset
 	}
 	// 组消费：提交已返回的 offset（at-least-once；一次性语义下的唯一合理选择）
@@ -435,11 +430,8 @@ func (i *impl) partitions(ctx context.Context, instanceID string, params map[str
 	}
 	out := make([]any, 0, len(parts))
 	for _, p := range parts {
-		out = append(out, map[string]any{
-			"partition": p.ID,
-			"leader":    p.Leader,
-			"replicas":  len(p.Replicas),
-		})
+		out = append(out, partitionOut(p))
+
 	}
 	return map[string]any{"partitions": out, "count": len(out)}, nil
 }
@@ -673,5 +665,36 @@ func manifestJSON() manifest {
 				"required": ["offsets", "count"]
 			}`),
 		},
+	}
+}
+
+// messageOut 把一条消息映射为 JSON 友好值（04 §4.2 / sdk/types.Canonical 的边界）。
+//
+// 关键：`timestamp` 必须是**字符串**。kafka-go 给的 `m.Time` 是 time.Time 结构体，
+// 直接塞进 map[string]any 会在 gob 编码端失败（`gob: type not registered for interface: time.Time`），
+// 宿主只看到 "reading body unexpected EOF"。SDK 明确不翻译结构体，映射责任在插件这一层。
+func messageOut(m kafka.Message) map[string]any {
+	ts := ""
+	if !m.Time.IsZero() {
+		ts = m.Time.UTC().Format(time.RFC3339Nano)
+	}
+	return map[string]any{
+		"key":       string(m.Key),
+		"value":     base64.StdEncoding.EncodeToString(m.Value),
+		"partition": int32(m.Partition),
+		"offset":    m.Offset,
+		"timestamp": ts,
+	}
+}
+
+// partitionOut 把分区元数据映射为 JSON 友好值：`leader` 取 broker **ID**。
+//
+// kafka.Partition.Leader 是 kafka.Broker 结构体（同样上不了 wire，症状同上），
+// 而 schema 里 leader 声明为 integer。
+func partitionOut(p kafka.Partition) map[string]any {
+	return map[string]any{
+		"partition": p.ID,
+		"leader":    p.Leader.ID,
+		"replicas":  len(p.Replicas),
 	}
 }

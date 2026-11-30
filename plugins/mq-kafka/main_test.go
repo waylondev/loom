@@ -322,3 +322,57 @@ func TestOffsetSpan(t *testing.T) {
 		}
 	}
 }
+
+// 出参必须能被 gob 编上 wire：任何结构体（time.Time / kafka.Broker）都会让 RPC
+// 编码端失败，宿主只看到 "reading body unexpected EOF"（09 §8.29 的真实事故）。
+// 这三条盯的就是"映射层把结构体换成了 JSON 友好值"。
+func TestMessageOutIsWireSafe(t *testing.T) {
+	m := kafka.Message{
+		Key:   []byte("k"),
+		Value: []byte("hello-kafka"),
+		Time:  time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC),
+	}
+	out := messageOut(m)
+	if out["value"] != "aGVsbG8ta2Fma2E=" {
+		t.Fatalf("value=%v want base64(hello-kafka)", out["value"])
+	}
+	ts, ok := out["timestamp"].(string)
+	if !ok || ts != "2026-11-30T08:00:00Z" {
+		t.Fatalf("timestamp=%v (%T) 必须是 RFC3339 字符串", out["timestamp"], out["timestamp"])
+	}
+	if _, ok := out["offset"].(int64); !ok {
+		t.Fatalf("offset 类型=%T（schema 声明 integer）", out["offset"])
+	}
+	assertWireSafe(t, out)
+}
+
+func TestPartitionOutUsesBrokerID(t *testing.T) {
+	p := kafka.Partition{ID: 0, Leader: kafka.Broker{ID: 1}, Replicas: []kafka.Broker{{ID: 1}}}
+	out := partitionOut(p)
+	if out["leader"] != 1 {
+		t.Fatalf("leader=%v (%T) 必须是 broker ID 而不是 kafka.Broker", out["leader"], out["leader"])
+	}
+	if out["replicas"] != 1 {
+		t.Fatalf("replicas=%v want 1", out["replicas"])
+	}
+	assertWireSafe(t, out)
+}
+
+// assertWireSafe 用 json 编码近似"上得上 wire"：只要值里还有结构体/时间对象，
+// 这里就会显形（json 会把 time.Time 悄悄写成字符串，所以 timestamp 另有显式断言）。
+func assertWireSafe(t *testing.T, v any) {
+	t.Helper()
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			switch e.(type) {
+			case string, int, int32, int64, float64, bool, nil:
+			case []any, map[string]any:
+			default:
+				t.Fatalf("字段 %s 类型 %T 不是 JSON 友好值", k, e)
+			}
+		}
+	default:
+		t.Fatalf("结果必须是 map[string]any，收到 %T", v)
+	}
+}
