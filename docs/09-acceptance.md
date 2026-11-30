@@ -631,7 +631,7 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 
 **边界（不包装成"已全绿"）**：
 
-- 本机是 Windows 且**没有 docker**，VM 也没有：`acceptance-mq.sh` 只能在 CI runner 上真跑，本轮的本地证据只有"脚本 shellcheck 级自查 + 插件单测 + `yaml.safe_load` 验 CI job 键"，**真跑结论以 CI 首条 run 为准**。
+- 本机是 Windows 且**没有 docker**，VM 也没有：`acceptance-mq.sh` 只能在 CI runner 上真跑。真跑证据是 run `46385461793`（commit `0cfce35`）：`e2e-mq` 的 7 个 step 全绿（Kafka 与 MQTT 各 9~10 条断言），整条 workflow 九 job 全绿。
 - Oracle 的真实服务端仍缺（06 §4.6 已明说不引入 Oracle 驱动依赖之外的假设，e2e 需要授权镜像）；`db.pubsub`、Kafka 显式 `commit`、SFTP `readlink`/`symlink` 仍在留白清单里。
 - 新增能力是"库原语直译"，没有一条越过 §6.1 薄包装的三类映射；`db.pipeline` 进 `write_capabilities`（审计保守分类，与"单条命令是否只读"无关）。
 ### 8.29 真后端 e2e 揪出的三个出参 bug（Kafka / MQTT）
@@ -648,4 +648,6 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 
 补的测试（钉住"结果是 JSON 友好值"，而不是等 CI 才发现）：`plugins/mq-kafka` 的 `TestMessageOutIsWireSafe` / `TestPartitionOutUsesBrokerID`，两者都过一遍 `assertWireSafe`（字段只允许标量/容器，出现结构体即失败）。之所以留在插件 module 而不是宿主：这是"映射到信封形状"的职责，落在插件层才符合 §6.1.1 的三层归属。
 
-**边界**：`types.Canonical` 仍然**不翻译 struct**（这是刻意设计：翻译会掩盖插件一侧的类型错误，见 04 §4.2）。所以新增能力时，"库返回的结构体要自己拆成标量"是一条必须记住的规则，只能靠 04 的条款 + 插件测试守，SDK 不兜底。
+
+**闭环证据**：run `46385461793`（commit `0cfce35`）里 `e2e real brokers (kafka / mqtt)` 的两个验收 step 全绿——kafka: publish（partition 0 / 真实 offset）→ consume 的 base64 载荷逐字对上 → partitions `count=1` → offsets `available≥1` → 连不上 exit 5 且原文含 `refused`、message 无 code 前缀 → 信封三项契约；mqtt: retained publish → consume 回读 → 同样的错误原文与契约断言。同一条 run 的其余八个 job 也全绿。
+**边界**：	ypes.Canonical 仍然**不翻译 struct**（这是刻意设计：翻译会掩盖插件一侧的类型错误，见 04 §4.2）。所以新增能力时，"库返回的结构体要自己拆成标量"是一条必须记住的规则，只能靠 04 的条款 + 插件测试守，SDK 不兜底。
