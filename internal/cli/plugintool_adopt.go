@@ -161,7 +161,12 @@ func adoptSkip(base string, m *registry.Manifest, prev *registry.IndexEntry, sum
 	}
 	if prev != nil {
 		if prev.SHA256 == sum {
-			return "已登记且哈希一致"
+			// 哈希一致但元数据不同 = 版本漂移（ADR-053）：二进制没变，登记表里的
+			// version/sdk_version 是旧快照。这正是 adopt 该修的形态（不换文件，只刷新登记）。
+			if prev.Version == m.Version && prev.SDKVersion == m.SDKVersion {
+				return "已登记且哈希一致"
+			}
+			return ""
 		}
 		// 空哈希 = 旧条目/手工放置，从未校验过（06 §3 的校验对它形同虚设）。
 		// 这正是 adopt 最有价值的场景：补一个基线，不改版本号之外的任何声明。

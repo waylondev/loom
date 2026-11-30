@@ -672,6 +672,48 @@ instances:
   - 单测覆盖边界失效两种形态：声明了能力但入参里没这个 param、能力压根没有入参 schema（`go test ./internal/registry -run TestAudit`）。
 - **否决**：把体检塞进 `status`（status 是**运行时**视图，装之前没有 index 项可查）；让 check 顺手修复目录（修复是 `install` / `adopt`（ADR-051）的职责，check 一旦写盘就不再可安全重复执行）。
 
+### ADR-053 登记元数据 ↔ manifest 自述：第三处漂移，顺手比掉
+
+- **背景**：`index.json` 里的 `version` / `sdk_version` 是 `install`/`adopt` 那一刻从 manifest **抄下来的快照**，而插件真正的版本只有 spawn 时读 manifest 才知道。于是存在第三种漂移（前两种是 ADR-048 的 yaml↔manifest、ADR-049 的 index↔磁盘）：
+  - `install` 之后二进制被别的版本替换、哈希又恰好重登（或旧条目 `sha256:""` 不校验）→ index 说 `0.1.0`，二进制是 `0.2.0`；
+  - 手工改 index 排障后忘了改回。
+  这类漂移不会让任何调用失败，只会让 `status`/`plugin show` 的版本信息永久失真——而 agent 正是靠它判断"我面对的是哪个插件"。
+- **决策**：`status` 在**已经为实例 spawn 过**的那批插件上顺手比对 `version`/`sdk_version`，差异进 `registry.manifest_drift` 与 `warnings`（不改 exit code）。格式两侧都给，因为"登记表说 A、二进制说 B"两句话同等重要：
+  ```
+  "manifest_drift": ["db:file index=0.9.9/0.2.0 manifest=0.1.0/0.2.0"]
+  ```
+- **覆盖率的诚实边界**：只比 `probes` 里有的 ref，即**被实例引用过的插件**。不为对账额外启动进程——ADR-049 已明确拒绝"为 12 个孤儿各起一次 validate"的开销；没有实例引用的插件，其真实版本无从轻量获得，报告里也不假装覆盖。这一点写进函数的文档注释，而不是留给读者猜。
+- **顺带的性能修正**：`probes` 同时是 manifest 缓存，多个实例引用同一插件时只 spawn 一次（原实现每个实例都 `ReadManifest`，本机 12 实例 ≈ 12 次进程启动）。
+- **修复动作**：`adopt` 的裁决随之放宽一条——**哈希一致但 `version`/`sdk_version` 不同**时允许采纳（只刷新登记元数据，不动二进制）。这正是本 ADR 该被修的形态：文件没换过，登记表是旧快照。哈希不同仍拒绝（那属于"该重装"，install 的信息量更大）。
+- **实测**（本机 `db:file` 二进制 0.1.0 / sdk 0.2.0）：
+  - 把 index 里 `db:file.version` 改成 `0.9.9` → `manifest_drift: ["db:file index=0.9.9/0.2.0 manifest=0.1.0/0.2.0"]`，`warnings` 一条"1 个已引用插件的登记版本与 manifest 自述不符…（用 plugin install/adopt 重登）"；
+  - `loom plugin adopt db:file` → `adopted=1`（`version=0.1.0`），随后 `status` 回到 `manifest_drift=0, consistent=true`；
+  - 复原 index 后同样为 0——即"发现 → 修复 → 复验"三段都成立。
+- **否决**：① 让 `status` 为全部已登记插件 spawn 取版本——12 个进程、秒级开销，且与"自省要便宜"冲突；② 把 index 的版本字段删掉、运行期一律以 manifest 为准——`install` 与 `adopt` 需要在不 spawn 的前提下登记（`index.json` 是静态可读的），删了它就没有"无需启动进程即可知道版本"的能力；③ 漂移直接报错（exit 非 0）——版本失真不影响任何调用，封杀它只会让 `status` 在历史遗留不干净时不可用。
+
+### ADR-054 审计补齐读调用，结果事件带 `duration_ms` / `exit_code`
+
+- **背景**：05 §4 只定义了三类触发点——凭据装载、**写**调用、边界拒绝。后果有二：
+  - **读调用不可见**：`db.query` 是最常被调用的能力，却一条审计都不留。"谁在什么时候读了哪张表"无法回答；出数据泄露事故时，审计只能证明"没发生过写"，不能回答"发生过什么读"。
+  - **结果事件没有可对账的指标**：`write_result` 的 detail 只有 `ok` / `failed: …`，没有耗时也没有退出码，无法证明"这次调用真的执行了 N 毫秒"，也无法与信封 `metrics.duration_ms` / `exit_code` 交叉验证——审计与信封各说各话。
+- **决策**：
+  1. **新增触发点④**：非写能力调用记 `invoke`（入口，detail 为能力与入参摘要）+ `invoke_result`（结果）。与写路径的 `write_invoke` / `write_result` 是同一对形状、各用一套事件名（写/非写不混用，读事件量不会污染写事件查询）。
+  2. **结果事件新增两个结构化字段**：`duration_ms`（只算 `InvokeOn` 本身，不含拉起进程与建连——`invoke` 事件在时间轴上游，二者相减即可分出"插件慢"还是"进程/连接慢"）、`exit_code`（与信封同源，取 `envelope.ExitForError` 的映射）。
+  3. **字段是 `*int` + `omitempty`**：缺失 ≠ 0。历史审计文件没有这两个字段，升级后 `loom audit verify` 必须原样通过——否则一次升级会让全部历史记录"集体变成被篡改"。
+- **顺带修复的既有缺陷**：`tailHash` 只在"文件内部有 `\n`"时才解析最后一行，**只有一条记录的文件**（第一次运行只写了一行）取不到链尾 → 第二个进程追加的首条记录 `prev_hash` 为空，链被切断。修复后单条记录文件也能续链；`TestLegacyRecordStaysVerifiable` 用一条旧格式记录同时覆盖"兼容"与"续链"两件事。
+- **为什么不是别的**：
+  - 把耗时塞进 `detail` 字符串 → 不可机读，且 `detail` 的语义是"消息摘要"，塞进指标后两种事实互相挤压；
+  - 给读另发明 `read_begin/read_end` 词表 → 与 `write_*` 重复，agent 要记两套；
+  - 只在信封里给 `metrics`、审计不给 → 信封是"这次调用的答复"，审计是"事后追责的账本"，后者不能依赖前者存在（信封可能被丢弃、被改写）。
+- **代价**：审计体积翻倍（每次能力调用 2 条）。**未解决**：轮转/上限仍未实现，长跑高频读会让 `audit.jsonl` 无界增长——轮转牵涉"删哪一段"的保留策略，需另写 ADR，已记入 09 §7。
+- **实测**（本机，2026-11-30，`db:file`，`SELECT 1` 与不存在的表）：
+  ```json
+  {"event":"invoke","instance":"demo","plugin":"db-file","command":"db.query","detail":"db.query sql=SELECT 1 AS one",…}
+  {"event":"invoke_result","…","detail":"ok","duration_ms":57,"exit_code":0,…}
+  {"event":"invoke_result","…","detail":"failed: SQL logic error: no such table: nope (1)","duration_ms":2,"exit_code":1,…}
+  ```
+  `loom audit verify` 继续通过；同一次成功请求的信封 `metrics.duration_ms` 为 1555，与审计 57 的差额来自拉起进程与建连——这正好是"两个字段各测一段"的用途。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

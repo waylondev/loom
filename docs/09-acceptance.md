@@ -134,12 +134,13 @@
 |---|---|---|---|
 | 1 | 真实 Redis / Kafka E2E | 服务端断言未闭环（**PG 已闭环**，见 §5） | 需服务环境；本机无 Docker。免费云实例可用性见 README「用免费云端实例验证」。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
 | 2 | MySQL / Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环 | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
-| 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：4 事件（+`write_result`）从执行路径写入，`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 |
+| 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.16 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖，**未接真实托管 broker** | 能力已具备，真实 E2E 待服务环境 |
+| 9 | 审计轮转 / 上限 | 现在**每次能力调用写 2 条**（读也记，ADR-054），`audit.jsonl` 无轮转、无上限；长跑高频读会无界增长 | 需一条保留策略 ADR（"删哪一段"是决策不是实现细节）；当前不做，只记录 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -373,6 +374,20 @@ loom plugin adopt --all
 
 最后一项是 adopt 的全部价值所在：**同一篡改在 adopt 之前不会被发现**（无登记 = 不校验 = 06 §3 形同虚设）。单测 `TestAdoptSkip` 6 组（可采纳 / 身份不符 / sdk 不符 / 已登记一致 / 已登记哈希不同 / 旧条目空哈希允许补基线）。
 
+### 8.15 登记元数据 ↔ manifest 自述对账（ADR-053）
+
+第三种漂移：`index.json` 的 `version`/`sdk_version` 是 install/adopt 时的快照，二进制真实版本只有 spawn 才读得到。`status` 在**已为实例 spawn 过**的插件上顺手比一遍，差异进 `registry.manifest_drift` + `warnings`，不改 exit code。
+
+| 步骤 | 输出 |
+|---|---|
+| 基线 | `{"consistent":true,"manifest_drift":[],"registered":12,"on_disk":12,...}`，`warnings=[]` |
+| 把 `db:file` 登记版本改成 `0.9.9`（二进制实为 0.1.0） | `manifest_drift:["db:file index=0.9.9/0.2.0 manifest=0.1.0/0.2.0"]`；warnings：`1 个已引用插件的登记版本与 manifest 自述不符…（用 plugin install/adopt 重登）` |
+| `plugin adopt db:file` | `adopted=1`，`version=0.1.0`（哈希未变，只刷新登记元数据） |
+| 再查 `status` | `manifest_drift=0`、`consistent=true`、`warnings=[]` |
+
+覆盖边界（写进代码注释，不留给读者猜）：只比被实例引用过的插件，**不为对账额外启动进程**（12 个孤儿各起一次 validate 的开销在 ADR-049 已拒绝）。顺带修正：`probes` 兼作 manifest 缓存，同插件多实例只 spawn 一次。单测 `TestManifestDrift` 5 组（一致 / 未探测不参与 / 版本漂移 / sdk 漂移 / 多条按 ref 排序）。
+
+
 ### 8.15 装之前的声明体检：`plugin check` 只读报告（ADR-052）
 
 `install` 是对账的**闸门**（不通过就装不进去），`check` 是同一套事实的**体检报告**（装之前就能看见）。两者共用 ADR-048 的对账规则，另外 check 多了"声明是否互相兑现"的三项（schema 覆盖、边界参数、写能力分类）。
@@ -395,3 +410,23 @@ loom plugin adopt --all
 
 
 
+
+### 8.16 读调用也进审计，结果事件带耗时与退出码（ADR-054）
+
+05 §4 原来只记"凭据 / 写 / 边界拒绝"，读调用一条不留；结果事件也没有可对账的指标。补完后的实测（本机 2026-11-30，`db:file`，一次成功 + 一次失败）：
+
+```json
+{"event":"invoke","instance":"demo","plugin":"db-file","command":"db.query","detail":"db.query sql=SELECT 1 AS one",…}
+{"event":"invoke_result","…","detail":"ok","duration_ms":57,"exit_code":0,…}
+{"event":"invoke_result","…","detail":"failed: SQL logic error: no such table: nope (1)","duration_ms":2,"exit_code":1,…}
+```
+
+| 检查点 | 结果 |
+|---|---|
+| 读调用留痕 | `db.query` → `invoke` + `invoke_result`（与写路径同一对形状，事件名分开） |
+| 指标可对账 | `exit_code` 与信封一致（成功 0 / `GENERIC` 1）；`duration_ms` 只算调用本身（同一次请求信封 `metrics.duration_ms`=1555，差额=拉起进程+建连） |
+| 历史文件兼容 | 旧记录无这两个字段 → 字段用 `*int`+`omitempty`（缺失≠0），`loom audit verify` 升级后仍通过（`TestLegacyRecordStaysVerifiable`） |
+| 顺带修的缺陷 | `tailHash` 在**只有一条记录**的文件上取不到链尾 → 第二个进程首条记录 `prev_hash` 为空、链断；修复后单条记录文件也能续链（同一条测试覆盖） |
+| 接线测试 | `TestAuditWiringReadEvents`（Windows，构建 db-file）：事件序列、`exit_code`、`duration_ms`、`verify` 四断言 |
+
+边界：`duration_ms`/`exit_code` **只出现在结果事件**；入口事件不带指标（时间轴上在结果之前，二者相减即为"调用本身 vs 进程+建连"）。审计体积随之翻倍，轮转仍未实现（09 §7 #9）。
