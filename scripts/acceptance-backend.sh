@@ -33,7 +33,14 @@ PLUGDIR="$WORK/plugins"
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
-bad() { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"; }
+# bad 同时在 GitHub Actions 上发一条 annotation：CI 里失败原因不必翻日志就能看见
+# （Actions 只对 ::error:: 行做标注，普通 stdout 要登录后才能读）。
+bad() {
+  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 300)"
+  fi
+}
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # assert <desc> <want_exit> <want_substr> -- <cmd...>
