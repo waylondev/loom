@@ -4,6 +4,8 @@
 
 ## v0.1.0 — 首个发布（2026-11-30）
 
+已发布：<https://github.com/waylondev/loom/releases/tag/v0.1.0>（5 个平台归档 + `SHA256SUMS.txt`）。
+
 第一个可发布版本：**薄宿主 + SDK + 10 个第一方插件 + 生态工具 + 审计/凭据闭环 + 真后端 CI**。
 
 ### 宿主与契约
