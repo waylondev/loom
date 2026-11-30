@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // newPluginBuildCmd: `loom plugin build [--dir ./mydb]`（04 §7）。

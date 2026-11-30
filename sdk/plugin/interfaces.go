@@ -11,7 +11,7 @@
 // ADR-041（元驱动）：能力接口从「每 kind 一个」收敛为「唯一 Handler」。
 package plugin
 
-import "github.com/loom-cli/loom-sdk/types"
+import "github.com/waylondev/loom/sdk/types"
 
 // 能力接口（权威定义见 sdk/types；这里仅是转发别名，宿主侧用 sdk/client）。
 type (

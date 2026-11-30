@@ -25,9 +25,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
 	_ "github.com/sijms/go-ora/v3"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 const (

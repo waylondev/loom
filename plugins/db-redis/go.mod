@@ -1,10 +1,10 @@
-module github.com/loom-cli/loom-plugin-db-redis
+module github.com/waylondev/loom/plugins/db-redis
 
 go 1.26.11
 
 require (
 	github.com/alicebob/miniredis/v2 v2.35.0
-	github.com/loom-cli/loom-sdk v0.0.0
+	github.com/waylondev/loom/sdk v0.0.0
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
@@ -28,4 +28,4 @@ require (
 	google.golang.org/protobuf v1.36.6 // indirect
 )
 
-replace github.com/loom-cli/loom-sdk => ../../sdk
+replace github.com/waylondev/loom/sdk => ../../sdk

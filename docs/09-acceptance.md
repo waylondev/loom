@@ -140,7 +140,7 @@
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖，**未接真实托管 broker** | 能力已具备，真实 E2E 待服务环境 |
-| 10 | SDK 不能 `go get` | module path `github.com/loom-cli/loom-sdk` 与代码托管地址（`waylondev/loom` 的 `sdk/` 子目录）不匹配，`go get ...@v0.2.0` 去找不存在的仓库（`git ls-remote` 匿名 404）；`sdk/v0.2.0` tag 因此只是版本标记 | 外部作者只能 `replace` 到本地 clone（`plugin-scaffold` job 同理）。解法定在下一版 ADR：vanity import（域名 `go-import` meta）／改 module path 为 `github.com/waylondev/loom/sdk`／独立发布仓库 |
+| 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 9 | 审计轮转 / 上限 | 现在**每次能力调用写 2 条**（读也记，ADR-054），`audit.jsonl` 无轮转、无上限；长跑高频读会无界增长 | 需一条保留策略 ADR（"删哪一段"是决策不是实现细节）；当前不做，只记录 |
 
 ## 8. 扩展性与能力边界（实测口径）
@@ -570,4 +570,4 @@ tag `v0.1.0`（提交 `fafe38c`）触发 `release.yml`，五档打包 + `publish
 - `./loom version` → `{"envelope_version":1,"ok":true,...,"result":{"go":"go1.26.11","version":"0.1.0"},"exit_code":0}`：信封版本化（ADR-050）、版本注入（`-X internal/cli.version`）、单行信封三者同时成立
 - `./loom init` 在全新 `$LOOM_HOME` 下生成 `config.yaml` + `plugins/`（空目录），安装路径闭环
 
-已知遗留：`SHA256SUMS.txt` 的行序是 `sort` 的字典序（`windows` 排在最前），不是按平台名习惯排序——纯粹观感，校验不受影响；`sdk/v0.2.0` tag 存在但不可 `go get`（§7 #10）。
+已知遗留：`SHA256SUMS.txt` 的行序是 `sort` 的字典序（`windows` 排在最前），不是按平台名习惯排序——纯粹观感，校验不受影响；`sdk/v0.2.0` 已作废、改为 `sdk/v0.3.0` 且可 `go get`（§8.25）。

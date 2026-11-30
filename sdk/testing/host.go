@@ -16,7 +16,7 @@ package testing
 import (
 	"context"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // Host 是插件单测的 mock host：挂载实现、探测能力、调用接口。

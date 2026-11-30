@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // TestWithinRemote root 是远端路径（SFTP）时必须按 slash 语义判定，

@@ -23,13 +23,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/loom-cli/loom/internal/audit"
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/pathroot"
-	"github.com/loom-cli/loom/internal/registry"
-	"github.com/loom-cli/loom/internal/schemacheck"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/audit"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/pathroot"
+	"github.com/waylondev/loom/internal/registry"
+	"github.com/waylondev/loom/internal/schemacheck"
 )
 
 // capabilitySpec 是一个能力的完整自述（供命令生成与 schema 自省共用）。

@@ -36,12 +36,12 @@
 ## 2. 仓库与模块布局（ADR-007）
 
 ```
-loom/  (module github.com/loom-cli/loom)
+loom/  (module github.com/waylondev/loom)
 ├── go.work                 # 串联 ./、./sdk、./plugins/*
 ├── go.mod                  # 宿主（零协议依赖）
 ├── cmd/loom/main.go
 ├── internal/{cli,config,registry,runtime,envelope,credentials,audit,pathroot,schemacheck}
-├── sdk/                    # module github.com/loom-cli/loom-sdk
+├── sdk/                    # module github.com/waylondev/loom/sdk
 │   ├── plugin/  types/  client/  testing/
 ├── plugins/
 │   ├── db-file/  db-postgres/  db-mysql/  db-oracle/  db-redis/
@@ -81,7 +81,7 @@ loom/  (module github.com/loom-cli/loom)
 | 自检 | 本平台原生可执行的一档跑 `loom version` 断言版本注入等于 tag；发布前再解包 linux/amd64、断言 `loom version` 与插件数量 ≥10 |
 | 产物 | GitHub Release 附 5 个 tar.gz + `SHA256SUMS.txt`（由各平台 `.sha256` 汇总排序） |
 | 本地复现 | `make release` / `task release` / 直接 `bash scripts/release-package.sh`（无参数 = 当前平台 + `internal/cli/misc.go` 里的版本） |
-| SDK 模块 tag | SDK 是独立 module（`github.com/loom-cli/loom-sdk`），单独打 `sdk/vX.Y.Z` tag 作版本标记（本次 `sdk/v0.2.0`），不产二进制、不参与宿主版本号。**它还不是可用分发点**：module path 与仓库地址（`waylondev/loom` 的 `sdk/`）不匹配，`go get` 解析不到（09 §7 #10）；外部作者暂用 `replace`，下一版再定 vanity import 或改 module path |
+| SDK 模块 tag | SDK 是独立 module（`github.com/waylondev/loom/sdk`，ADR-056 已对齐托管地址），单独打 `sdk/vX.Y.Z` tag（本次 `sdk/v0.3.0`），不产二进制、不参与宿主版本号。它现在是**真的可用分发点**：`go get github.com/waylondev/loom/sdk@v0.3.0` 可解析（09 §8.25）。宿主与第一方插件仍以二进制分发，`go install` 不是受支持的安装路径 |
 | 不用 goreleaser | 插件是各自的独立 module，goreleaser 的 `builds` 不跨 module；一个脚本能让"宿主 + 插件"的版本与文件名在同处决定，本地可复现，CI 与本地同一条路径 |
 
 ### 3.1 计划中（未接入 CI，不当门禁）

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom/internal/registry"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // TestAdoptSkip 覆盖 adopt 的三条判据（ADR-051）：身份（文件名 ↔ manifest）、

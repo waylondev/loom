@@ -1,10 +1,10 @@
-module github.com/loom-cli/loom-plugin-db-mysql
+module github.com/waylondev/loom/plugins/db-mysql
 
 go 1.26.11
 
 require (
 	github.com/go-sql-driver/mysql v1.9.3
-	github.com/loom-cli/loom-sdk v0.0.0
+	github.com/waylondev/loom/sdk v0.0.0
 )
 
 require (
@@ -25,4 +25,4 @@ require (
 	google.golang.org/protobuf v1.36.6 // indirect
 )
 
-replace github.com/loom-cli/loom-sdk => ../../sdk
+replace github.com/waylondev/loom/sdk => ../../sdk

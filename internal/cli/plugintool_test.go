@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom/internal/registry"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // TestValidatePluginYAML 校验 plugin.yaml 自洽检查。

@@ -39,19 +39,19 @@ jobs:
       - name: "plugin isolation (04 §8: 插件不得依赖宿主/其他插件)"
         shell: bash
         run: |
-          # 1) 插件 go.mod 不得 require 宿主 module github.com/loom-cli/loom（注意 trailing space，避免误匹配 loom-sdk）
-          if grep -rE 'github.com/loom-cli/loom +' plugins/*/go.mod; then
-            echo "::error::plugin go.mod must not require host module github.com/loom-cli/loom"
+          # 1) 插件 go.mod 不得 require 宿主 module github.com/waylondev/loom（注意 trailing space，避免误匹配 loom-sdk）
+          if grep -rE 'github.com/waylondev/loom +' plugins/*/go.mod; then
+            echo "::error::plugin go.mod must not require host module github.com/waylondev/loom"
             exit 1
           fi
-          # 2) 插件 go.mod 不得 require 其他插件 module github.com/loom-cli/loom-plugin-*
+          # 2) 插件 go.mod 不得 require 其他插件 module github.com/waylondev/loom-plugin-*
           #    （排除本插件自身的 module 声明行）
-          if grep -rE 'github.com/loom-cli/loom-plugin-' plugins/*/go.mod | grep -v ':module '; then
+          if grep -rE 'github.com/waylondev/loom-plugin-' plugins/*/go.mod | grep -v ':module '; then
             echo "::error::plugin go.mod must not require another plugin module"
             exit 1
           fi
           # 3) 插件源码不得 import 宿主 internal/cmd 包
-          if grep -rE 'github.com/loom-cli/loom/(internal|cmd)' plugins/*/*.go; then
+          if grep -rE 'github.com/waylondev/loom/(internal|cmd)' plugins/*/*.go; then
             echo "::error::plugin imports host internal/cmd package"
             exit 1
           fi
@@ -224,7 +224,7 @@ jobs:
           CGO_ENABLED=0 go build -o /tmp/loom ./cmd/loom
           work="$(mktemp -d)"
           /tmp/loom plugin init --kind db --driver smoke --dir "$work/smoke"
-          ( cd "$work/smoke" && GOWORK=off go mod edit -replace github.com/loom-cli/loom-sdk="$repo/sdk" \
+          ( cd "$work/smoke" && GOWORK=off go mod edit -replace github.com/waylondev/loom/sdk="$repo/sdk" \
               && GOWORK=off go mod tidy )
           /tmp/loom plugin build --dir "$work/smoke"
           /tmp/loom plugin check --dir "$work/smoke" --strict

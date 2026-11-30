@@ -46,7 +46,7 @@ trap 'rm -rf "$stage"' EXIT
 
 echo "== 宿主（${GOOS}/${GOARCH}, version=${VERSION}）"
 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
-  -ldflags="-s -w -X github.com/loom-cli/loom/internal/cli.version=$VERSION" \
+  -ldflags="-s -w -X github.com/waylondev/loom/internal/cli.version=$VERSION" \
   -o "$stage/loom$exe" ./cmd/loom || exit 1
 
 mkdir -p "$stage/plugins"

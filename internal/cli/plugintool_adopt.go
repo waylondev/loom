@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/types"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // newPluginAdoptCmd: `loom plugin adopt [<kind:driver>|--all] [--dir <plugin-dir>]`（ADR-051）。

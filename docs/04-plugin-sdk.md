@@ -244,9 +244,9 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 
 ## 8. 与宿主零耦合（N8）+ 插件间完全独立（强制）
 
-- 插件 `go.mod` **只能** require `github.com/loom-cli/loom-sdk`（+ 所需协议驱动），**不得** require 宿主（路径或 module）。仓库内 10 个第一方插件与 `plugin init` 骨架都用 `require v0.0.0` + `replace => ../sdk`，不依赖任何已发布版本即可构建（07 §3.2）。
-- **SDK 目前还不能 `go get`**（09 §7 #10）：module path 是 vanity 路径 `github.com/loom-cli/loom-sdk`，而代码实际托管在 `github.com/waylondev/loom` 的 `sdk/` 子目录，两者不匹配——`go get github.com/loom-cli/loom-sdk@v0.2.0` 会去找一个不存在的仓库。`sdk/v0.2.0` tag 只是版本标记，不是可用分发点。外部作者独立开发只有一条路：`replace github.com/loom-cli/loom-sdk => <本机 clone>/loom/sdk`。要真正可分发，得二选一（下一版写 ADR）：加 vanity import（域名提供 `go-import` meta）或把 module path 改成 `github.com/waylondev/loom/sdk`。
-- **插件间零依赖（完全独立）**：每个插件是独立的 Go module（`github.com/loom-cli/loom-plugin-<kind>-<driver>`）与独立二进制，**不得** import 其他插件（module 或包路径）、不得共享状态/全局变量/文件；插件间唯一的交流面是宿主（config/信封），插件彼此不可见、不可调用、不可感知对方存在。删除/替换任一插件不影响其余插件与宿主。
+- 插件 `go.mod` **只能** require `github.com/waylondev/loom/sdk`（+ 所需协议驱动），**不得** require 宿主（路径或 module）。仓库内 10 个第一方插件与 `plugin init` 骨架都用 `require v0.0.0` + `replace => ../sdk`，不依赖任何已发布版本即可构建（07 §3.2）。
+- **SDK 可 `go get`（ADR-056）**：module 地址就是托管地址 `github.com/waylondev/loom/sdk`，随仓库打 `sdk/vX.Y.Z` tag（当前 `sdk/v0.3.0`）。外部作者独立开发两种接法：`require github.com/waylondev/loom/sdk v0.3.0`（走 proxy），或 `replace` 指向本机 clone 的 `sdk/`（离线/改 SDK 时用）。仓库内 10 个第一方插件与 `plugin init` 骨架一律用后者的仓库内形态（`require v0.0.0` + `replace => ../../sdk`），因此本地与 CI 构建**不依赖已发布 tag**。`sdk/v0.2.0` 已作废：它指向的 `go.mod` 里 module 声明是早期那条不存在的路径。
+- **插件间零依赖（完全独立）**：每个插件是独立的 Go module（`github.com/waylondev/loom/plugins/<dir>`）与独立二进制，**不得** import 其他插件（module 或包路径）、不得共享状态/全局变量/文件；插件间唯一的交流面是宿主（config/信封），插件彼此不可见、不可调用、不可感知对方存在。删除/替换任一插件不影响其余插件与宿主。插件的对外身份是二进制名 `loom-plugin-<kind>-<driver>`，module 路径只是构建期身份（不承诺 `go get`）。
 - CI 对插件模块做 import 审查：包路径不得匹配 `cmd/loom` / `internal/*`（宿主内部），亦不得匹配 `loom-plugin-*`（其他插件）。
 - SDK 本身不含任何协议驱动；插件自行引入（DRY，N8）。
 

@@ -3,9 +3,9 @@ package cli
 import (
 	"time"
 
-	"github.com/loom-cli/loom-sdk/types"
-	"github.com/loom-cli/loom/internal/config"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // 本文件是命令面的**协议级辅助函数**（不绑定任何具体能力）。

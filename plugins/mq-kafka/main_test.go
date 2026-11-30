@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/segmentio/kafka-go"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 func TestParseBrokers(t *testing.T) {

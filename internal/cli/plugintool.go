@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/envelope"
 	"gopkg.in/yaml.v3"
 )
 

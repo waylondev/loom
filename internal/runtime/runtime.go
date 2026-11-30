@@ -30,8 +30,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
-	sdkclient "github.com/loom-cli/loom-sdk/client"
-	"github.com/loom-cli/loom-sdk/types"
+	sdkclient "github.com/waylondev/loom/sdk/client"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // ---- 握手与协议常量（必须与 go-plugin v1.7.0 服务端一致；types 为唯一来源） ----

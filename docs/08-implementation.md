@@ -10,7 +10,7 @@
 ```
 loom/
 ├── go.work                  # use . ./sdk ./plugins/*
-├── go.mod                   # module github.com/loom-cli/loom；require loom-sdk（唯一共享类型源，ADR-007）
+├── go.mod                   # module github.com/waylondev/loom；require loom-sdk（唯一共享类型源，ADR-007）
 ├── cmd/loom/main.go         # 入口：解析 → 路由 → 信封
 ├── internal/
 │   ├── cli/                 # Cobra 命令树 + **唯一执行路径**（session.go：L1–L5）
@@ -22,7 +22,7 @@ loom/
 │   ├── credentials/         # env:/file:/keyring: 解析（zalando/go-keyring）、最小环境（05 §3）
 │   └── audit/               # 审计 JSONL + prev_hash 链 + verify（05 §4）
 ├── sdk/
-│   ├── go.mod               # module github.com/loom-cli/loom-sdk
+│   ├── go.mod               # module github.com/waylondev/loom/sdk
 │   ├── plugin/              # Serve(meta, map)、handshake、stdout 保护、错误封装
 │   ├── types/               # ConnConfig/QueryResult/PluginError/Consume/Publish/File 类型
 │   └── testing/             # mock host / mock plugin（M4）

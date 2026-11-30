@@ -21,9 +21,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/pkg/sftp"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 	"golang.org/x/crypto/ssh"
 )
 

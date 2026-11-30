@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loom-cli/loom/internal/audit"
-	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/audit"
+	"github.com/waylondev/loom/internal/envelope"
 )
 
 // newAuditCmd: `loom audit verify` 与 `loom audit`（豁免命令）。

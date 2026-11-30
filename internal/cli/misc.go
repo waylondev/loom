@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/envelope"
 )
 
 // version 在构建期注入（-ldflags "-X main.version=..." 未必可用，内联默认即可）。

@@ -3,8 +3,8 @@ package cli
 import (
 	"os"
 
-	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/envelope"
 )
 
 // newEchoCmd: `loom echo <message> --instance <name>`（M1 链路验证）。

@@ -24,8 +24,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 	_ "modernc.org/sqlite"
 )
 
