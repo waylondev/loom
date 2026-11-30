@@ -36,7 +36,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           v="${TAG#v}"
-          bash scripts/release-package.sh "$v" "${{ matrix.goos }}" "${{ matrix.goarch }}" dist/release
+          # 打包脚本的失败要能在 Actions 页面直接读到（job logs 需登录）。
+          # 故把输出收进 pkg.log，失败时逐行发 annotation，再以原退出码失败。
+          if ! bash scripts/release-package.sh "$v" "${{ matrix.goos }}" "${{ matrix.goarch }}" dist/release >pkg.log 2>&1; then
+            echo "::error::release-package 失败（${{ matrix.goos }}/${{ matrix.goarch }}）"
+            tail -n 40 pkg.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          tail -n 20 pkg.log
           # 本平台原生可执行时才自检版本注入（交叉编译的产物在这里跑不起来）
           case "${{ matrix.goos }}/${{ matrix.goarch }}/${{ runner.os }}/${{ runner.arch }}" in
             linux/amd64/Linux/X64|darwin/arm64/macOS/ARM64|windows/amd64/Windows/X64)
