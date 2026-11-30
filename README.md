@@ -78,9 +78,9 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 | 命令 | 说明 |
 |---|---|
-| `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表/视图 + 列定义） |
-| `mq` | `consume` / `publish` |
-| `file` | `list` / `open` / `write` / `delete` |
+| `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表/视图 + 列定义）；插件可在 kind 内追加（如 `db-redis` 的 `scan` / `pipeline`） |
+| `mq` | `consume` / `publish`（Kafka 另有 `offsets` / `partitions`） |
+| `file` | `list` / `open` / `write` / `delete` / `stat` / `rename` / `mkdir` / `chmod` |
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall`（生态工具，04 §7） |
 | `schema` | 能力自省（JSON Schema 合成） |
 | `status` | 实例与插件状态 |
@@ -96,14 +96,18 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 |---|---|---|---|
 | `db.*` | `db-file` | `modernc.org/sqlite`（纯 Go，CGO=0） | ✅ 端到端实测：CRUD / DDL / 触发器体复合语句 / 多语句 / 错误保真 |
 | `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
-| `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ 单测 + 编译；多语句 `multiStatements` + `AllRowsAffected` 逐句累加；真实实例 E2E 待服务环境 |
-| `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ 单测 + 编译（保持 CGO=0）；真实实例 E2E 待服务环境 |
-| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ 单测（miniredis 仅作测试服务端）+ `CONNECT_FAILED`；真实实例往返待 `REDIS_DSN` / `LOOM_TEST_REDIS_DSN` |
-| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ 配置 / 有界消费单测；真实 broker 断言待服务环境补测 |
-| `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ 单测 + 编译；无 offset 语义如实退化为观测游标；真实 broker E2E 待服务环境 |
-| `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 端到端（读写列删 / 截断 / root 越界 / host key pinning） |
+| `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ CI `e2e-backends`（真实 mysql:8.0 容器）：连 / 读 / 写 / 错误原文 / 协议契约；`multiStatements` + `AllRowsAffected` 逐句累加有单测（09 §8.18） |
+| `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ⚠️ 单测 + 编译（保持 CGO=0）；真实服务端 E2E 待授权环境（09 §7 #1） |
+| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（redis:7）冒烟 + 本地 `CONNECT_FAILED`；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（09 §7 #5） |
+| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28） |
+| `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28） |
+| `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）；CI `e2e-file`（atmoz/sftp 真 sshd）已接入，真跑记录待补 run id（09 §8.31） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 | `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件 |
+
+> **状态列只是指针，不是事实源。** 判定依据只有两处：`docs/09` 的实跑记录（§5 / §8.x）与
+> `.github/workflows/ci.yml` 里对应 e2e job 的存在性——两者由 `internal/cli` 的
+> `TestDocsBackendStatus` 机械对齐（09 §8.32）。本表与 `docs/09` 冲突时，以 09 为准并回改本表。
 
 **result 的形状由 `loom schema` 自己交代**，而且是同一份定义生成的（不是两份人工维护的文档）：
 
@@ -195,10 +199,10 @@ instances:
 | SQLite | 无需服务，本地文件 | ✅ **完整验证** | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
 | PostgreSQL | Neon（免账号免卡，见下）、Supabase、Aiven for PostgreSQL | ✅ **已实测** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS；CRUD/DDL/事务/列自省/多语句/错误保真全过 |
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
-| Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **可用** | 已支持 SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS，覆盖托管商的 SASL_SSL 要求 |
-| MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ✅ **已实现** | `go-sql-driver/mysql`，DSN 需 `multiStatements=true`（插件自动追加）；真实实例 E2E 待服务环境 |
-| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；真实实例 E2E 待服务环境 |
-| MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto（自建） | ✅ **已实现** | `paho.mqtt.golang`，broker `tcp://host:1883` 或 `ssl://host:8883`；无 offset 语义，游标退化为观测值 |
+| Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **已实测（PLAINTEXT）** | CI `e2e-mq` 跑通真 KRaft broker（09 §8.28）；SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS 已实现，托管实例（SASL_SSL）未接（09 §7 #8） |
+| MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ✅ **已实测（容器）** | `go-sql-driver/mysql`，DSN 需 `multiStatements=true`（插件自动追加）；CI `e2e-backends` 跑通 mysql:8.0（09 §8.18） |
+| Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；真实服务端 E2E 待授权环境（09 §7 #1） |
+| MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto（自建） | ✅ **已实测** | `paho.mqtt.golang`，broker `tcp://host:1883` 或 `ssl://host:8883`；CI `e2e-mq` 跑通真 Mosquitto（09 §8.28）；无 offset 语义，游标退化为观测值 |
 | SFTP | 任意 Linux 主机 / 容器 | ✅ **可用** | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
 
 PG 与 Redis 的配置形态：
@@ -340,9 +344,9 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
 | **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
-| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG 真实 Neon E2E 已验证；其余真实服务端断言待环境） |
+| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG Neon / MySQL+Redis 容器 / Kafka+MQTT 真 broker 已有闭环；SFTP 有进程内真 sshd 单测 + `e2e-file` 已接入；仅 Oracle 真实服务端待授权环境，见 09 §5） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall` + sdk/testing mock host + SHA-256 完整性校验 + plugin-guide | ✅ |
-| **M5** | 凭据 / 审计闭环 | ✅ 凭据 provider 链 + 审计 4 事件接线（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`）+ 脱敏 + 哈希链 verify |
+| **M5** | 凭据 / 审计闭环 | ✅ 凭据 provider 链 + 审计 6 事件接线（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`，ADR-054）+ 脱敏 + 哈希链 verify |
 
 > 验收报告：[docs/09-acceptance.md](docs/09-acceptance.md)。
 

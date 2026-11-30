@@ -19,10 +19,10 @@
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；真实 PG 经 Neon E2E 已验证；MySQL / Oracle / MQTT 代码+单测绿，真实服务端 E2E 待环境 |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（进程内真 sshd 单测 + CI `e2e-file` 已接入，§8.31）；**未闭环只剩 Oracle**（需授权环境，§7 #1） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL/PG/Redis 由 CI `e2e-backends` 覆盖，Kafka/MQTT 由 CI `e2e-mq` 覆盖，Oracle 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 六个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends，另加 `e2e-mq`，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-file；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
@@ -78,14 +78,17 @@
 |---|---|---|---|
 | `db-file` | modernc.org/sqlite（纯 Go） | ✅ 全绿 | ✅ 本地文件库，见 §4 |
 | `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ✅ **真实 Neon PG 17.12**：`acceptance-pg.ps1` 48 PASS / 0 FAIL / 2 WARN（CRUD / DDL / 事务回滚 / 列自省 / 多语句 affected / 错误保真；WARN 为 COPY 输入流与 pooler 会话断言） |
-| `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ⚠️ 本机 6379 无监听：`CONNECT_FAILED`(5) 已验；真实实例往返未验（需 `REDIS_DSN` / `LOOM_TEST_REDIS_DSN`） |
-| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ⚠️ 本机无 broker：`CONNECT_FAILED`(5) 已验 |
-| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 单测即真实协议 |
-| `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ⚠️ 真实 MySQL E2E 待服务环境（DSN `multiStatements` + `AllRowsAffected` 逐句累加已单测） |
-| `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实 Oracle E2E 待服务环境（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测） |
-| `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ⚠️ 真实 broker E2E 待服务环境（无 offset 语义如实退化为观测游标） |
+| `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ✅ CI `e2e-backends`（redis:7 容器）冒烟：连 / 读 / 写 / 错误原文 / 协议契约（§8.18）；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（§7 #5） |
+| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`） |
+| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测；CI `e2e-file`（`atmoz/sftp` 真 sshd）**已接入**，脚本覆盖 写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约（§8.31；真跑记录待补 run id） |
+| `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ✅ CI `e2e-backends`（mysql:8.0 容器）冒烟（§8.18）；`multiStatements` + `AllRowsAffected` 逐句累加已单测 |
+| `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实服务端 E2E 未闭环：需授权镜像 / OCI 实例（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测）——§7 #1 |
+| `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ✅ CI `e2e-mq`（真实 Mosquitto 2.x）：retained 发布 → 回读 → 连不上原文 → 协议契约（§8.28，run `46385461793`）；无 offset 语义如实退化为观测游标 |
 
-插件独立性：9 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
+> **本表「真实服务 E2E」列的判定口径**：只写**有记录可查**的闭环——本机实跑（§8 编号）或 CI 实跑（run id）；
+> 代码 + 单测绿≠真实闭环，缺服务的如实标 ⚠️。README 的能力表是本表的指针，由 `TestDocsBackendStatus` 对齐。
+
+插件独立性：10 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
 
 ## 6. 协议契约实测
 
@@ -132,14 +135,14 @@
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
-| 1 | 真实 Kafka E2E | 服务端断言未闭环（**PG / Redis 已闭环**：PG 见 §5，Redis 走 CI `e2e-backends` 冒烟，见 §8.18） | 需服务环境；本机无 Docker。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
-| 2 | Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环（MySQL 已由 CI `e2e-backends` 冒烟覆盖，见 §8.18） | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
+| 1 | Oracle 真实服务端 E2E | **唯一剩下的未闭环后端**：代码 + 单测绿，真实服务端断言缺授权环境。其余后端均已闭环：PG §5、MySQL/Redis §8.18、Kafka/MQTT §8.28、SFTP §8.31 | 需 OCI Always Free 实例或授权镜像（06 §4.6）；免费方案见 README「用免费云端实例验证」 |
+| 2 | 消息游标续读的真实翻页 | `--offset`/`--group` + `next_offset` 的纯函数单测已绿；CI `e2e-mq` 跑的是单批发布 → 消费，未在真 broker 上把一批批翻页读全 | 需一条有足够消息的真实 topic；能力面已具备，不是天花板（§8.3 #2） |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.17 |
-| 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
+| 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实翻页 E2E 见 #2 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
-| 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖，**未接真实托管 broker** | 能力已具备，真实 E2E 待服务环境 |
+| 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖。PLAINTEXT 真 broker 已由 `e2e-mq` 闭环（§8.28），**托管 SASL_SSL 形态未接真实实例** | 能力已具备；托管实例（Aiven Free / Confluent 试用）待接入 |
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 9 | 审计轮转 / 上限 | 现在**每次能力调用写 2 条**（读也记，ADR-054），`audit.jsonl` 无轮转、无上限；长跑高频读会无界增长 | 需一条保留策略 ADR（"删哪一段"是决策不是实现细节）；当前不做，只记录 |
 
@@ -621,7 +624,7 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 | `mq-kafka`（0.2.0） | `mq.partitions` | `ReadPartitions` → `partition`/`leader`/`replicas` + `count` |
 | `mq-kafka` | `mq.offsets` | 逐分区 `ReadFirstOffset`/`ReadLastOffset` → `first`/`last`/`available`（空分区 `available=0`，不把 `last-first` 当成条数） |
 | `mq-mqtt`（0.2.0） | `mq.publish` 的 `retain`（布尔） | MQTT 没有历史回放，retained 是"先发布、后订阅"能读到消息的唯一手段；也让 e2e 能诚实地复用真实流程而不是给插件开测试口 |
-| `file-sftp`（0.2.0） | `file.stat` / `file.rename` / `file.mkdir` / `file.chmod` | 全部走库原语（`Stat`/`Rename`/`MkdirAll`/`Chmod`）；`rename` 的 `from`/`to` **两侧都声明 root 边界**（ADR-045 的"一条能力多边界参数"），宿主仍先判越界（L2 先于 L3） |
+| `file-sftp`（0.2.1） | `file.stat` / `file.rename` / `file.mkdir` / `file.chmod` | 全部走库原语（`Stat`/`Rename`/`MkdirAll`/`Chmod`）；`rename` 的 `from`/`to` **两侧都声明 root 边界**（ADR-045 的"一条能力多边界参数"），宿主仍先判越界（L2 先于 L3） |
 
 **顺带修掉一个真 bug（I4 / N16）**：连接阶段的失败走的是 `session.go` 里 `failed(connectCode(err), err.Error())`——`types.PluginError.Error()` 是**线协议文本** `<CODE>: <message>`，于是信封 `error.message` 里带着 `CONNECT_FAILED: ` 前缀，而 `Invoke` 路径（`typesMsg`）是干净的。同一条命令"连不上"和"连上但语句错"两种失败的消息形态不一致，agent 侧会拿不到纯粹的驱动原文。改为 `typesMsg(err)`，并在 `hardening_test.go` 的 `TestPluginErrorCodeSurvivesRPC` 加断言：`message` 不得以 `CONNECT_FAILED: ` 开头。这条不是行为"新增"，是**实现向 03 §2 的既有条款收敛**，不需要 ADR。
 
@@ -667,3 +670,56 @@ v0.1.1 之后的两批改动（09 §8.28 能力面、§8.29 出参 bug）都属�
 | 语义版本口径 | 只加能力与修复 ⇒ 次版本（07 §4）；SDK 导出面未变，`sdk/v0.3.0` 仍是当前可 `go get` 的 tag（ADR-057：不随宿主版本走） |
 
 **下载侧的坑（值得记）**：`github.com:443` 在本环境持续抖动——windows 资产前三次 `curl` 分别 `Connection reset` 与超时，第 4 次才拿到完整的 62 MB；`Invoke-WebRequest` 更早就断在传输层。所以"release 发布成功"**不等于**"用户能下载到"，复核必须真下载 + 校验 sha256，别只信 API 里的资产列表。
+
+### 8.31 SFTP 真服务端覆盖：`e2e-file` + `scripts/acceptance-file.sh`
+
+v0.1.2 把 `file` 的能力面补宽（`file.stat` / `file.rename` / `file.mkdir` / `file.chmod`）时，这四条只有单测——
+单测里的"真实 SSH 服务端"是**进程内**起的（`x/crypto/ssh` + `pkg/sftp` 的 server 端），它证明协议实现正确，
+但证明不了"外来的真 sshd 也吃同一套参数"。缺口的形状与 §8.18 完全一样：不是能力不够，是没有服务。
+
+| 项 | 内容 |
+|---|---|
+| CI job | `e2e-file`（`ci.yml`）：`docker run` 起 `atmoz/sftp:alpine`（真 sshd），端口 2222；不用 `services` 是因为该镜像靠 entrypoint 参数建账号（`loom:loompass:::upload`），`services` 不能覆盖 `command` |
+| 脚本 | `scripts/acceptance-file.sh`：写 → 分块读（`max_bytes` / `offset`）→ `stat` → `mkdir` → `chmod` → `rename` → root 边界（含 `rename` 的 `to` 侧）→ 连不上 / 密码错原文 → 协议契约（`envelope_version` 首键、`exit_code` 恒等、instance/plugin 定位、stdout 单行） |
+| 同批修复 | `file.list` / `file.stat` 的 `mod_time` 原为 `time.Time`，gob 编码端失败（宿主只见 `reading body unexpected EOF`），且与 `output_schemas` 声明的 `string` 不符；现为 RFC3339Nano 字符串，并补 `assertGobSafe`（gob 能编码 == 能跨 RPC）与进程内真 sshd 的 `TestStructureOpsOnRealServer`（`file-sftp` 0.2.1） |
+
+**三次真跑（每次红都改掉了真问题，不是"写完就绿"）**
+
+| run | 结果 | 揪出 |
+|---|---|---|
+| `46398649609` | 红（9/10 job 绿，`e2e-file` 红） | 插件**路径语义**：全部能力在真 sshd 上报 `file does not exist` / `permission denied` |
+| `46399864706` | 红（同上） | 只剩两条**脚本自查错**：写的是 10 字节却断言 `affected:11`；把 `rename` 的 `{}` 出参当成 stat 结果来断言 |
+| `46401497119` | **绿**（10 job 全绿，含 `e2e-file` 与 `e2e-backends`） | — |
+
+**根因（真 bug，不是环境问题）**：SFTP 的请求路径由服务端按**会话初始目录**解释，`root` 只是我们对 instance 的边界声明。
+插件原来只发 `root` 内相对路径，隐含假设"cwd 就是 root"——单测的进程内服务端恰好把 working dir 设成 root，所以这个假设从未被证伪。
+`atmoz/sftp` 把用户 `chroot` 到 `/home/loom`，会话里 `cwd = "/"`，相对路径于是落到了 jail 根：写 `sub/hello.txt` 落在 `/`（`file does not exist`）、
+`mkdir sub` 落在 `/`（`permission denied`）。这正是"只有真服务端才会炸"的那类缺口。
+
+修法：`Connect` 用 `Getwd()` 取会话 cwd（取不到 fail-closed，不猜），`remotePrefix(cwd, root)` 算出"cwd → root"前缀
+（root 在 cwd 之下 → 相对；恒等 → 空；不在其下 → 回退绝对路径），`rel()` 在边界校验之后 `path.Join(prefix, rel)`。
+回归测试：`TestRemotePrefix`（四种关系）+ `TestSFTPRootIsSubdirOfSessionCwd`（root 是 cwd 子目录时的写/读落点与越界拒绝）。
+验收侧相应把 `root` 改成 jail 内视角的 `/upload`。
+
+**顺带被真后端验证的**：同一次绿 run 里 `e2e-backends` 的 redis 模式新增 section 5——`db.scan` 按 cursor 循环读满 100 键
+（SCAN 允许重复返回，按唯一键计数）、`db.pipeline` 的 `count` / `failed` / 逐条 `index`、"单条坏命令不拖垮整批"。
+这三条此前只有单测。
+
+**诚实边界**：本机（Windows）与云主机均无 Docker，`acceptance-file.sh` **只在 CI runner 上真跑**；
+脚本与 job 的语法已本地校验，结论以 CI 运行结果为准（与 §8.18 同一口径，不把"脚本写好了"当成"跑过了"）。
+
+### 8.32 文档状态列机械化：`TestDocsBackendStatus`
+
+**问题**：同一件事（"哪个后端有真实闭环"）在本仓出现过至少四处表达——README 能力表、README 里程碑、
+09 §1 里程碑、09 §5 表、09 §7 缺口表。v0.1.2 把 Kafka / MQTT / MySQL 接进 CI 后，四处里有两处没跟上，
+于是外部审计者按文档得出"可信任链路只有三条"的结论，而仓库里其实已有五条。这不是文案问题，是 DRY 失效。
+
+**决策**：状态列降级为**指针**，事实源只有两处——09 的实跑记录（§5 / §8.x）与 `ci.yml` 的 job 存在性。
+新增 `internal/cli` 的 `TestDocsBackendStatus`，只断言可按文件系统与 YAML 直接判定的四件事：
+
+1. `ci.yml` 的每个 job 必须出现在 07 §3.1 的 job 表（新增 CI job 必须同时写进门禁文档）；
+2. `e2e-backends` 存在 ⇒ README 与 09 §5 的 `db-mysql` / `db-redis` 行必须引用该 job，且不得再写"待服务环境"；
+3. `e2e-mq` 存在 ⇒ `mq-kafka` / `mq-mqtt` 行同理；`e2e-file` 存在 ⇒ `file-sftp` 行必须引用 `e2e-file`，且 09 必须有 §8.31（禁止悬空引用）；
+4. 文档里"N 个插件 module"/"构建 N 个插件"的数字必须等于磁盘上 `plugins/*/go.mod` 的真实数量。
+
+**边界**：只挡机械漂移（job 增删、计数、状态措辞），不判断文案好坏；能力面的语义判断仍由 09 §5 的口径说明承担。
