@@ -5,7 +5,9 @@
 - **`e2e-oracle` 接入 CI**：`scripts/acceptance-backend.sh` 新增 `oracle` 分支（`SELECT 1 FROM DUAL` 读 /
   `NUMBER`+`VARCHAR2` 写 / 表不存在错误原文 / 协议契约；Oracle 无 `DROP TABLE IF EXISTS`，清理失败即忽略），
   `ci.yml` 起 `gvenzl/oracle-free:23-slim` 真实例（免授权凭据，`timeout-minutes: 25`）。
-  **状态：已接入、待首次真跑**——真跑记录补进 09 §8.33 之前，Oracle 仍按"未闭环"计（09 §7 #1）。
+  **状态**：已真跑一次（run `46417733583`，11 个 job 里 10 绿）。唯一失败是 `3.4 写后读回` 的断言口径：Oracle 的
+  `NUMBER` 经 go-ora 以**字符串**呈现（`[["1"]]` 而非 `[[1]]`），断言把验收绑在了数值类型上。
+  已改为按主键取回当初写入的字符串列（三后端同一口径）；待复跑绿后补进 09 §8.33。
 - **新增 `loom audit export --out <path>`（ADR-058）**：审计链的**逐字节副本**（不裁剪/不过滤/不重排/不重签），
   副本 `0600`、临时文件 + `rename` 原子落盘，信封自证 `records` / `bytes` / `sha256` / `first_hash` /
   `last_hash` / `chain_valid`。副本可脱离原路径用 `loom audit verify` 重放校验。
