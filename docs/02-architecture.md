@@ -756,6 +756,35 @@ instances:
 - **代价**：一次全量 import 路径改名（74 个文件：11 个 `go.mod`、宿主与插件源码 import、`-X` 注入符号、CI 与发布脚本、docs）；`sdk/v0.2.0` 作废，需要重新打 `sdk/v0.3.0`；已经 clone 过的第三方仓库要改一行 import 前缀。对外可见行为无变化。
 - **实测**：改名后宿主 `go build` / `go vet` / `go test ./...` 全绿，10 个插件 module 与 SDK 各自 `go test` 全绿；`sdk/v0.3.0` tag 上 `go get github.com/waylondev/loom/sdk@v0.3.0` 经 `goproxy.cn` 成功解析，外部最小 module 能编译并调用 `types.Canonical`（09 §8.25）。
 
+### ADR-057 两条版本轴分离：module 版本管分发，协议版本管契约
+
+- **背景**：ADR-056 之后 SDK 有了两个都叫"版本"的东西，而它们从来不是同一个事实：
+
+  | 轴 | 载体 | 谁读它 | 现状 |
+  |---|---|---|---|
+  | **module 版本** | `go.mod` 的 `module` + tag `sdk/vX.Y.Z` | `go get` / `go mod tidy` / 代理 | `sdk/v0.3.0` |
+  | **协议版本** | `types.SDKVersion` → 握手 `SdkVersion` RPC + manifest `sdk_version` | 宿主与插件在**连上时**比对 | `0.2.0` |
+
+  宿主侧判定是**精确相等**（`plugintool_adopt.go`：`m.SDKVersion != types.SDKVersion` → 拒绝，`SDK_VERSION_MISMATCH`），不做区间兼容。一个按 v0.3.0 module 编译的插件，manifest 里写的仍是 `0.2.0` —— 这正是 `plugin init` 骨架注释里那句话的由来。不写清楚，接下来必然有人问"SDK 到底是 0.2.0 还是 0.3.0"，或者按直觉把两者绑在一起，于是改一句注释也要连带给宿主和 10 个插件发一次版。
+- **决策**：两条轴**独立演进**，各自只有一个含义。
+
+  | | module 版本（`sdk/vX.Y.Z`） | 协议版本（`types.SDKVersion`） |
+  |---|---|---|
+  | 何时 +1 | SDK 源码**任何**变化（含注释、内部 helper、文档修正），因为它只在分发层面标识"你拿到的是哪份代码" | 仅当**跨进程可见面**变化：信封字段集、能力名、错误码集合、`sdk/types` 中跨 wire 的类型或 `Canonical` 语义、握手字段 |
+  | 谁需要跟进 | 没人。仓库内仍 `require v0.0.0` + `replace`（ADR-056），外部作者按需升级 | 宿主 + **全部 10 个插件**一起发版，`plugin adopt/check` 会拒绝不匹配者 |
+  | 变更门槛 | 与普通代码提交相同 | 必须先有 ADR（AGENTS §8"改不变量/对外行为"），且**批量攒着一次改** |
+  | 现状 | `sdk/v0.3.0` | `0.2.0`（ADR-056 明确"契约面零变化"，故改名不发协议版本） |
+
+  - 推论一：**协议版本升级是昂贵动作**。既然只做精确匹配、不做跨版本迁移，一次协议 bump 等于"生态里所有插件都得重建重发"。所以不能在顺手改接口时 bump，要攒成一个有 ADR 的批次。
+  - 推论二：**module 版本升级是廉价动作**。它不改变任何人已编译插件的可用性，只是让 `go get` 能取到新代码。
+  - 推论三：manifest 的 `sdk_version` 永远填 `types.SDKVersion`（由 `plugin.go` 从常量生成，手写会漂移），**不得**填 module 版本。
+- **为什么不是别的**：
+  - **让协议版本 = module 版本**：一句注释修正就逼宿主 + 10 插件同时发版，等于把最贵的动作绑在最便宜的变更上；而且"协议没变却宣告变了"会训练使用者忽略 `SDK_VERSION_MISMATCH`。
+  - **给协议版本加 SemVer 兼容区间**（宿主接受 `0.2.x`）：要维护一张兼容矩阵并逐一测跨版本组合，收益是"少发几次版"，代价是一条没人真跑过的判定路径——与 AGENTS §1.1"重复且更弱的安全控制 = 负资产"同型。
+  - **干脆去掉协议版本，只用 module 版本比对**：那就退回到"按编译期依赖判兼容"，而真正决定能不能互通的是 wire 形状；用旧 SDK 编的插件会被判为"新"，用新 SDK 编的老代码会被判为"旧"。
+- **代价**：文档里必须**同时**出现两个数字并说清各自指什么（README 安装段、04 §8、plugin-guide §1 已按此改）；`plugin init` 骨架的 go.mod 仍是 `v0.0.0` 占位（那是仓库内的接法，不是"SDK 真实版本"）。
+- **实测**：`sdk/v0.3.0` 可被外部 module `go get`，产物 `types.SDKVersion` 仍为 `0.2.0`，两端 `sdk_version` 精确相等 → `plugin check --strict` 通过（09 §8.25、§8.27）。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- **文档/CI（无对外行为变化）**：ADR-057 明确 module 版本（`sdk/vX.Y.Z`）与协议版本（`types.SDKVersion` = manifest `sdkVersion`，现 `0.2.0`）是两条独立版本轴——协议版本只在 wire 可见面变化时 bump，且须宿主与全部插件同批发布。
+- 新增 CI job `plugin-scaffold-external`：用**已发布的最新 `sdk/v*` tag** 建骨架（不 replace 本机 sdk），验的就是外部作者 `go get` 的真实路径。
+
 按 SemVer（docs/07 §4）。每条对外可见的行为都对应 `docs/` 里的条款与测试；细节见 `docs/09-acceptance.md`。
 
 ## v0.1.1 — module 身份对齐托管地址（2026-11-30）
