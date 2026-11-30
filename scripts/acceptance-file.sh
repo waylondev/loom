@@ -109,7 +109,7 @@ ok "1.1 配置就绪" "app / dead / authfail"
 
 # ---------- 2. 写 → 读 → 元数据 ----------
 section "2. 写 / 读 / 元数据"
-assert "2.1 file.write → affected=11" 0 '"affected":11' -- \
+assert "2.1 file.write → affected=10" 0 '"affected":10' -- \
   L file write --instance app --path sub/hello.txt --data "hello-sftp"
 assert "2.2 file.list 认出条目" 0 '"name":"hello.txt"' -- \
   L file list --instance app --path sub
@@ -134,8 +134,10 @@ assert "3.3 file.chmod 0644（十进制 420）" 0 '' -- \
   L file chmod --instance app --path sub/hello.txt --mode 420
 assert "3.4 stat 权限位真的变了" 0 '"mode":420' -- \
   L file stat --instance app --path sub/hello.txt
-assert "3.5 file.rename → 新路径可达" 0 '"name":"renamed.txt"' -- \
+assert "3.5 file.rename → 旧名换新名" 0 '' -- \
   L file rename --instance app --from sub/hello.txt --to sub/renamed.txt
+assert "3.5b stat 新路径 name=renamed.txt" 0 '"name":"renamed.txt"' -- \
+  L file stat --instance app --path sub/renamed.txt
 out="$(L file list --instance app --path sub 2>/dev/null)"
 if [[ "$out" == *"renamed.txt"* && "$out" != *'"name":"hello.txt"'* ]]; then
   ok "3.6 旧路径已不存在"
