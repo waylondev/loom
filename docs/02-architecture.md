@@ -631,26 +631,6 @@ instances:
 - **实测**：`loom version` / `loom schema db.query` / echo 信封首行均为 `{"envelope_version":1, ...}`；`go test ./internal/cli -run 'TestEnvelopeVersion|TestGoldenFiles'` 覆盖恒在且为 1。
 - **否决**：让 agent 通过"字段是否存在"猜测代数——那正是本次要消除的隐性契约；只在文档里写版本号而不在信封里带——agent 读不到就等于没有。
 
-### ADR-052 插件声明体检：`loom plugin check` 只读报告，宿主仍然只做闸门
-
-- **背景**：ADR-047 让 `plugin init` 生成的骨架本身成为契约，ADR-048 让安装期对账 `plugin.yaml` ↔ 二进制 manifest。缺的是**装之前**那一步：作者想知道"我的声明是否互相兑现"，现在只能真的装一次、再从 `status` / `loom schema` 的异常里倒推。更麻烦的是**静默失效**——例如 `boundaries` 声明了 `param: path`，但该能力的 `config_schemas.properties` 里根本没有 `path`：插件能装、能调，边界声明却永远不会被触发，声明与效果脱节且没有任何一方报错。
-- **决策**：新增只读子命令 `loom plugin check [--dir ./mydb] [--strict]`（04 §7）。
-  - 检查项固定六类：`manifest-validate`（`validate` 可读且 `Validate` 通过）、`sdk-version`（与宿主 `types.SDKVersion` 相等）、`yaml-manifest`（复用 ADR-048 的同一条对账规则）、`capabilities`（汇总 `<kind>.<name>`）、`input-schema` / `output-schema`（覆盖缺口只 **warn**，因为 03 §4.2 明确允许省略）、`boundary-param`（边界参数必须在**适用能力**的 `properties` 中声明，否则 **fail**：声明存在但永不生效）、`write-audit`（汇总写能力审计分类）。
-  - 规则唯一住处是 `internal/registry` 的 `Manifest.Audit() []Issue`：manifest 语义只有 registry 一个来源；`internal/cli` 只做聚合与信封，不新增判断。
-  - **默认只报告**：`ok=true`、exit 0，`result.checks` 逐项给 `pass|warn|fail`——与零号原则一致，判断权留给作者；`--strict` 才在 `failed>0` 时以 `MANIFEST_MISMATCH`(4) 失败退出，供 CI 当闸门。
-  - 运行期行为**零变化**：宿主加载 manifest 仍只跑 `Validate`，Audit 不参与任何拦截。
-- **为什么不是别的**：
-  - 把 `boundary-param` 并入 `Validate` → 会让既有插件在宿主升级后突然装不进去（行为破坏），而这条规则只说明"声明有没有效"，不该升格为安装闸门；
-  - 让 check 顺便真调一遍能力 → 会执行 `DROP`/写文件等真实副作用，与"只读"冲突，也把体检变成一次未声明的写操作；
-  - 宿主在运行期替作者判断"这条声明可疑" → 第二真相 + 越界（§1.1：宿主不判断该不该做）。
-- **代价**：一个只读命令 + 若干诊断文本；不新增任何契约字段（信封形状不变）。作者忽略它，行为与今日完全一致。
-- **实测**（本机，2026-11-30，`dist\consistency\loom.exe`，临时目录内放 file-sftp 已构建二进制 + `plugin.yaml`）：
-  - 一致时：`failed=0 warned=0`，8 项全 `pass`，`duration_ms≈2916`（首次含 spawn），exit 0；
-  - `plugin.yaml` 多写一个 `file.stat`：`yaml-manifest fail: capabilities: 仅在 plugin.yaml file.stat`，仍 `ok=true` exit 0（报告模式）；
-  - 同一目录加 `--strict`：`ok=false`、`error.code=MANIFEST_MISMATCH`、exit 4，message 为 `1 项检查未通过: yaml-manifest: …`；
-  - 单测覆盖边界失效两种形态：声明了能力但入参里没这个 param、能力压根没有入参 schema（`go test ./internal/registry -run TestAudit`）。
-- **否决**：把体检塞进 `status`（status 是**运行时**视图，装之前没有 index 项可查）；让 check 顺手修复目录（修复是 `install` / `adopt`（ADR-051）的职责，check 一旦写盘就不再可安全重复执行）。
-
 
 ### ADR-051 `plugin adopt`：从物理事实反补登记事实（哈希基线可修复）
 
@@ -671,6 +651,26 @@ instances:
   ```
   采纳后 `loom status` → `consistent=true, registered=12, on_disk=12, warnings=[]`；再跑一次 `adopt --all` → `adopted=0, skipped=12`（幂等）。
 - **反面验证**：把 `loom-plugin-echo-echo.exe` 拷成 `loom-plugin-foo-bar.exe`，`adopt --all` → `skipped: "文件名与 manifest 不符：应为 loom-plugin-echo-echo.exe（manifest 自述 echo:echo）"`，`adopted=0`；该文件随后仍被 `status` 报为 orphan（拒绝不等于删除，宿主不擅自清理）。
+
+### ADR-052 插件声明体检：`loom plugin check` 只读报告，宿主仍然只做闸门
+
+- **背景**：ADR-047 让 `plugin init` 生成的骨架本身成为契约，ADR-048 让安装期对账 `plugin.yaml` ↔ 二进制 manifest。缺的是**装之前**那一步：作者想知道"我的声明是否互相兑现"，现在只能真的装一次、再从 `status` / `loom schema` 的异常里倒推。更麻烦的是**静默失效**——例如 `boundaries` 声明了 `param: path`，但该能力的 `config_schemas.properties` 里根本没有 `path`：插件能装、能调，边界声明却永远不会被触发，声明与效果脱节且没有任何一方报错。
+- **决策**：新增只读子命令 `loom plugin check [--dir ./mydb] [--strict]`（04 §7）。
+  - 检查项固定八类：`manifest-validate`（`validate` 可读且 `Validate` 通过）、`sdk-version`（与宿主 `types.SDKVersion` 相等）、`yaml-manifest`（复用 ADR-048 的同一条对账规则）、`capabilities`（汇总 `<kind>.<name>`）、`input-schema` / `output-schema`（覆盖缺口只 **warn**，因为 03 §4.2 明确允许省略）、`boundary-param`（边界参数必须在**适用能力**的 `properties` 中声明，否则 **fail**：声明存在但永不生效）、`write-audit`（汇总写能力审计分类）。
+  - 规则唯一住处是 `internal/registry` 的 `Manifest.Audit() []Issue`：manifest 语义只有 registry 一个来源；`internal/cli` 只做聚合与信封，不新增判断。
+  - **默认只报告**：`ok=true`、exit 0，`result.checks` 逐项给 `pass|warn|fail`——与零号原则一致，判断权留给作者；`--strict` 才在 `failed>0` 时以 `MANIFEST_MISMATCH`(4) 失败退出，供 CI 当闸门。
+  - 运行期行为**零变化**：宿主加载 manifest 仍只跑 `Validate`，Audit 不参与任何拦截。
+- **为什么不是别的**：
+  - 把 `boundary-param` 并入 `Validate` → 会让既有插件在宿主升级后突然装不进去（行为破坏），而这条规则只说明"声明有没有效"，不该升格为安装闸门；
+  - 让 check 顺便真调一遍能力 → 会执行 `DROP`/写文件等真实副作用，与"只读"冲突，也把体检变成一次未声明的写操作；
+  - 宿主在运行期替作者判断"这条声明可疑" → 第二真相 + 越界（§1.1：宿主不判断该不该做）。
+- **代价**：一个只读命令 + 若干诊断文本；不新增任何契约字段（信封形状不变）。作者忽略它，行为与今日完全一致。
+- **实测**（本机，2026-11-30，`dist\consistency\loom.exe`，临时目录内放 file-sftp 已构建二进制 + `plugin.yaml`）：
+  - 一致时：`failed=0 warned=0`，8 项全 `pass`，`duration_ms≈2916`（首次含 spawn），exit 0；
+  - `plugin.yaml` 多写一个 `file.stat`：`yaml-manifest fail: capabilities: 仅在 plugin.yaml file.stat`，仍 `ok=true` exit 0（报告模式）；
+  - 同一目录加 `--strict`：`ok=false`、`error.code=MANIFEST_MISMATCH`、exit 4，message 为 `1 项检查未通过: yaml-manifest: …`；
+  - 单测覆盖边界失效两种形态：声明了能力但入参里没这个 param、能力压根没有入参 schema（`go test ./internal/registry -run TestAudit`）。
+- **否决**：把体检塞进 `status`（status 是**运行时**视图，装之前没有 index 项可查）；让 check 顺手修复目录（修复是 `install` / `adopt`（ADR-051）的职责，check 一旦写盘就不再可安全重复执行）。
 
 ## 6. 架构对需求的覆盖自查
 
