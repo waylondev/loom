@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# 打一个平台的可分发产物：loom 宿主 + 全部第一方插件，tar.gz + sha256。
+#
+# 用法：bash scripts/release-package.sh [version] [goos] [goarch] [outdir]
+#   bash scripts/release-package.sh                     # 当前平台，版本取自 internal/cli/misc.go
+#   bash scripts/release-package.sh 0.1.0 linux amd64   # CI：显式平台矩阵
+#
+# 设计取舍：
+#   - 不用 goreleaser：插件是各自的独立 module，goreleaser 的 builds 不跨 module；
+#     而这里要保证"宿主 + 插件"同版本一起发，脚本比配置更直白、可本地复现。
+#   - 插件二进制名必须等于 manifest 自述的 loom-plugin-<kind>-<driver>（06 §3 完整性校验），
+#     故 kind/driver 从插件自己的 main.go 常量读——那是唯一的事实源，不在这里再抄一份。
+#   - 版本只注入宿主（-X internal/cli.version）；插件版本来自各自 manifest，不在打包时改写。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+
+ARG_VERSION="${1:-auto}"
+GOOS="${2:-auto}"
+GOARCH="${3:-auto}"
+OUT="${4:-dist/release}"
+
+if [ "$ARG_VERSION" = "auto" ]; then
+  # 版本唯一事实源：宿主自身的内联常量（`loom version` 读的就是它）。
+  VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' internal/cli/misc.go | head -1)"
+  if [ -z "$VERSION" ]; then
+    echo "读不到 internal/cli/misc.go 的 version 常量（也可显式传 <version>）" >&2
+    exit 1
+  fi
+else
+  VERSION="$ARG_VERSION"
+fi
+[ "$GOOS" = "auto" ] && GOOS="$(go env GOOS)"
+[ "$GOARCH" = "auto" ] && GOARCH="$(go env GOARCH)"
+
+export CGO_ENABLED=0
+export GOWORK=off
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+
+exe=""
+[ "$GOOS" = "windows" ] && exe=".exe"
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+
+echo "== 宿主（$GOOS/$GOARCH, version=$VERSION）"
+GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
+  -ldflags="-s -w -X github.com/loom-cli/loom/internal/cli.version=$VERSION" \
+  -o "$stage/loom$exe" ./cmd/loom || exit 1
+
+mkdir -p "$stage/plugins"
+for dir in plugins/*/; do
+  name="$(basename "$dir")"
+  kind="$(sed -n 's/^[[:space:]]*kind[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/main.go" | head -1)"
+  driver="$(sed -n 's/^[[:space:]]*driver[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/main.go" | head -1)"
+  if [ -z "$kind" ] || [ -z "$driver" ]; then
+    echo "无法从 $dir/main.go 读出 kind/driver（期望形如 kind = \"db\"）" >&2
+    exit 1
+  fi
+  bin="$stage/plugins/loom-plugin-$kind-$driver$exe"
+  echo "== 插件 $name → $(basename "$bin")"
+  ( cd "$dir" && GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$bin" . ) || exit 1
+done
+
+cat > "$stage/INSTALL.txt" <<EOF
+loom $VERSION（$GOOS/$GOARCH）
+================================
+
+1) 宿主：把 loom$exe 放到 PATH（如 ~/.local/bin 或 /usr/local/bin）。
+2) 插件：把 plugins/ 下的 loom-plugin-* 全部放进 \$LOOM_HOME/plugins（默认 ~/.loom/plugins）。
+3) 配置：\$LOOM_HOME/config.yaml 里为每个实例声明 plugin（kind-driver，如 db-file）与 config（dsn 等）。
+4) 自检：loom status（看注册/磁盘/漂移）、loom doctor、loom schema <kind>.<capability>。
+
+约定：授权在目标系统（数据库 GRANT/RLS、MQ ACL、SFTP chroot），loom 不做二次把关；
+stdout 恒为单行 JSON 信封，人类可读信息只走 stderr。
+EOF
+
+asset="loom-$VERSION-$GOOS-$GOARCH.tar.gz"
+mkdir -p "$OUT"
+tar -C "$stage" -czf "$OUT/$asset" .
+( cd "$OUT" && sha256sum "$asset" > "$asset.sha256" )
+echo "== 产物：$OUT/$asset"
+cat "$OUT/$asset.sha256"

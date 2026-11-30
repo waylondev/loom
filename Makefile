@@ -63,8 +63,10 @@ golden:
 size: build-host
 	ls -la $(HOST_BIN)
 
+# 发布产物：当前平台（宿主 + 全部第一方插件）→ dist/release/*.tar.gz + sha256
+# 三平台矩阵由 .github/workflows/release.yml 在 tag `v*` 上跑同一脚本（07 §3.2）。
 release:
-	goreleaser release --snapshot --clean
+	bash scripts/release-package.sh
 
 clean:
 	rm -f $(HOST_BIN)
