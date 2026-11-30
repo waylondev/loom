@@ -484,3 +484,5 @@ rpc: gob error encoding body: gob: type not registered for interface: [][]interf
 | 文档 | 04 §4.2 补写"容器只写 `[]any`，不要写别的具体切片"，并给出 `db.query` 的正确形状 |
 
 结论：这正是真实后端 E2E 该有的收益——**能力对、通道对，却在编码层把结果与错误原文一起丢掉**（N16 的隐形失效），只有真连真跑才看得见。也暴露出以前没人写下来的一条出参约束：gob 只认注册过的具体类型。
+
+后续（ADR-055）：这条约束已经从插件侧收回 SDK——`types.Canonical` 在写进 wire 前递归规整容器，所以"容器只写 `[]any`"不再是所有插件必须遵守的规则，只是本插件这一处的形状映射写法。本节的 `db-redis` 转换与 `TestResultWireEncodable` 保留：它们仍钉住"这个插件自己的出参形状没有退化"，只是不再是每个新插件的记忆负担。

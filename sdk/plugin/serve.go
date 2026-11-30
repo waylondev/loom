@@ -165,7 +165,10 @@ func (s *server) Invoke(req types.InvokeRequest, out *types.InvokeResult) error 
 	if err != nil {
 		return types.FromError(err)
 	}
-	out.Result = res
+	// 出参是"任意 JSON 值"，但 gob 只认 init 里注册过的具体类型：插件若返回
+	// [][]any / []string 这类合法的 JSON 数组，不规整就会在编码端失败，宿主
+	// 收到的是 `reading body unexpected EOF`（ADR-041 出参契约 / 04 §4.2）。
+	out.Result = types.Canonical(res)
 	return nil
 }
 
