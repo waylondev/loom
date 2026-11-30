@@ -533,3 +533,16 @@ CI 侧（`release.yml`，tag `v*` 触发）矩阵为 linux/amd64、linux/arm64�
 
 验证：`go vet` / `go test` 通过；CI postgres 步复跑转绿。这类"直调 `Invoke` 过不了、只有真连真跑才炸"
 的缺陷，正是把真实后端 E2E 接进 CI（§8.18）换来的收益。
+
+### 8.23 发布矩阵的两次"只有 macOS 才炸"
+
+`release.yml` 第一次真跑（tag `v0.1.0`）时，linux/amd64、linux/arm64、windows/amd64 三档成功，两个 darwin 档失败。两次都是脚本层的平台差异，宿主与插件代码没有问题：
+
+| 轮次 | 报错 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 打包步骤 exit 1，无更多信息 | 脚本用 `sha256sum`，macOS 只有 `shasum`；`cat` 读不到 `.sha256` 才把退出码带成 1（`set -uo pipefail` 没有 `-e`，前面失败一路滑过去） | 按平台选哈希工具（`sha256sum` / `shasum -a 256`，输出格式一致故 `SHA256SUMS.txt` 可直接汇总），并在 tar 后断言产物、断言哈希文件非空 |
+| 2 | `scripts/release-package.sh: line 47: VERSION?: unbound variable` | macOS 自带 bash 3.2 在 C locale 下把字节 ≥0x80 认作变量名字符，`echo "（$VERSION）"` 里的全角括号被吃进变量名 | 紧邻非 ASCII 字符时一律写 `${VERSION}`（脚本第 47、67 行两处） |
+
+第 1 轮暴露的另一个问题更值得记住：**打包脚本失败时 Actions 只给 "Process completed with exit code 1"**，job logs 需登录。故 `release.yml` 的打包步骤改为收 `pkg.log`、失败时把尾部 40 行逐条发成 `::error::` annotation——第 2 轮正是靠这条 annotation 一次拿到 `unbound variable` 原文，省掉一整轮猜测。
+
+防复发：`TestShellScriptsBraceVarsBeforeMultibyte`（`internal/cli/release_script_test.go`）扫描 `scripts/*.sh`，任何 `$VAR` 紧跟非 ASCII 字节即失败。这条规矩之所以能进 CI 门禁，是因为它属于"契约（脚本必须能在三平台 bash 上跑）"，不是某次实现的临时补丁。
