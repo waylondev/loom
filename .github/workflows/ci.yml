@@ -175,12 +175,12 @@ jobs:
       - name: unit tests (ubuntu race)
         if: runner.os == 'Linux'
         shell: bash
-        run: go test -race ./...
+        run: bash scripts/ci-go-test.sh -race ./...
 
       - name: unit tests (mac/windows)
         if: runner.os != 'Linux'
         shell: bash
-        run: go test ./...
+        run: bash scripts/ci-go-test.sh ./...
 
       - name: module tests (sdk + plugins)
         shell: bash

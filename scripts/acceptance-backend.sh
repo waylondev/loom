@@ -38,7 +38,7 @@ ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}
 bad() {
   fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 300)"
+    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
   fi
 }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
