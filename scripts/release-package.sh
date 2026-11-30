@@ -44,7 +44,7 @@ exe=""
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
-echo "== 宿主（$GOOS/$GOARCH, version=$VERSION）"
+echo "== 宿主（${GOOS}/${GOARCH}, version=${VERSION}）"
 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
   -ldflags="-s -w -X github.com/loom-cli/loom/internal/cli.version=$VERSION" \
   -o "$stage/loom$exe" ./cmd/loom || exit 1
@@ -64,7 +64,7 @@ for dir in plugins/*/; do
 done
 
 cat > "$stage/INSTALL.txt" <<EOF
-loom $VERSION（$GOOS/$GOARCH）
+loom ${VERSION}（${GOOS}/${GOARCH}）
 ================================
 
 1) 宿主：把 loom$exe 放到 PATH（如 ~/.local/bin 或 /usr/local/bin）。
