@@ -11,9 +11,12 @@
 # 1. 生成骨架（db 类，driver 名 mydb）
 loom plugin init --kind db --driver mydb --dir ./mydb
 
-# 2. 补依赖（sdk 是本地 module，指向你 clone 的 loom/sdk）
+# 2. 补依赖（SDK 两种接法，选一种）
 cd mydb
-# 编辑 go.mod：把 replace 那一行取消注释，路径指向 loom/sdk
+#   a) 依赖已发布版本（走你的 GOPROXY，无需 clone loom）：
+#      go mod edit -require=github.com/waylondev/loom/sdk@v0.3.0
+#   b) 指向本机 clone 的 loom/sdk（要改 SDK 或离线时用）：
+#      把 go.mod 里注释的 replace 取消注释并改成 replace github.com/waylondev/loom/sdk => /path/to/loom/sdk
 go mod tidy
 
 # 3. 构建（CGO_ENABLED=0，-ldflags "-s -w"）
