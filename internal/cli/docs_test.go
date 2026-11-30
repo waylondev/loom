@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -152,4 +154,163 @@ func containsAny(s string, subs ...string) bool {
 		}
 	}
 	return false
+}
+
+// TestDocsBackendStatus 是"后端状态只有一份事实源"的机械门禁（09 §8.32）。
+//
+// 背景：同一件事（哪个后端有真实闭环）曾在 README 能力表、README 里程碑、09 §1、09 §5、
+// 09 §7 五处各写一遍；v0.1.2 把 e2e-mq / e2e-backends 接进 CI 后有两处没跟上，外部按文档
+// 得出"只有三条可信链路"的错误结论。此处只断言可从 ci.yml 与磁盘直接判定的四件事：
+//
+//  1. ci.yml 的每个 job 都必须写进 07 §3.1 的门禁表（新增 CI job 不能只活在 workflow 里）；
+//  2. e2e-* job 存在时，README 与 09 §5 里对应后端的行必须引用该 job，且不得再写"待环境"；
+//  3. e2e-file 存在时 09 必须有 §8.31（防止跨文档引用悬空）；
+//  4. 文档里"N 个插件 module"/"构建 N 个插件"的数字必须等于 plugins/*/go.mod 的真实数量。
+//
+// 它挡的是机械漂移（job 增删、计数、状态措辞），不判断文案好坏。
+func TestDocsBackendStatus(t *testing.T) {
+	root := filepath.Join("..", "..")
+	ci := readDoc(t, filepath.Join(root, ".github", "workflows", "ci.yml"))
+	jobs := ciJobNames(t, ci)
+
+	doc07 := readDoc(t, filepath.Join(root, "docs", "07-engineering-baseline.md"))
+	doc09 := readDoc(t, filepath.Join(root, "docs", "09-acceptance.md"))
+	readme := readDoc(t, filepath.Join(root, "README.md"))
+
+	// 1. CI job ↔ 07 §3.1 门禁表
+	for _, job := range sortedKeys(jobs) {
+		if !strings.Contains(doc07, "| `"+job+"` |") {
+			t.Errorf("ci.yml 有 job %q，但 07 §3.1 的门禁表未记录", job)
+		}
+	}
+
+	// 2/3. e2e job ↔ 能力表行
+	links := []struct {
+		job  string
+		keys []string
+	}{
+		{"e2e-backends", []string{"`db-mysql`", "`db-redis`"}},
+		{"e2e-mq", []string{"`mq-kafka`", "`mq-mqtt`"}},
+		{"e2e-file", []string{"`file-sftp`"}},
+	}
+	// 09 的插件清单在 §2 也出现过一行（"全部 N 个 module：…"），故状态行只在 §5 表内找。
+	doc09Sec5 := section(doc09, "## 5. M3 第一方插件", "\n## 6.")
+
+	// README 的命令面表也提到 `db-redis`（"插件可追加 scan/pipeline"），故只扫能力表这一段。
+	readmeCaps := section(readme, "| 能力 | 插件 | 引擎 | 状态 |", "\n**result 的形状")
+
+	docs := []struct{ name, src string }{
+		{"README.md 能力表", readmeCaps},
+		{"docs/09 §5", doc09Sec5},
+	}
+	for _, l := range links {
+		if !jobs[l.job] {
+			continue
+		}
+		for _, doc := range docs {
+			for _, key := range l.keys {
+				row, ok := tableRow(doc.src, key)
+				if !ok {
+					t.Errorf("%s 里找不到 %s 所在的能力表行（表被改写？）", doc.name, key)
+					continue
+				}
+				if !strings.Contains(row, l.job) {
+					t.Errorf("%s 的 %s 行未引用 CI job %q（证据丢了）：%s", doc.name, key, l.job, row)
+				}
+				if containsAny(row, "待服务环境", "待环境") {
+					t.Errorf("%s 的 %s 行仍标「待环境」，但 CI job %q 存在：%s", doc.name, key, l.job, row)
+				}
+			}
+		}
+	}
+
+	// e2e-file 的跨文档引用不能悬空（07 §3.1 与 04 都指向 09 §8.31）
+	if jobs["e2e-file"] && !strings.Contains(doc09, "### 8.31") {
+		t.Errorf("07 §3.1 / 04 引用了 09 §8.31，但 09 没有这一节")
+	}
+
+	// 4. 插件 module 计数与磁盘一致
+	want := countPluginModules(t, filepath.Join(root, "plugins"))
+	for _, doc := range []struct{ name, src string }{
+		{"README.md", readme},
+		{"docs/07", doc07},
+		{"docs/09", doc09},
+	} {
+		for _, re := range []*regexp.Regexp{reModuleCount, reBuildCount} {
+			for _, m := range re.FindAllStringSubmatch(doc.src, -1) {
+				if m[1] != strconv.Itoa(want) {
+					t.Errorf("%s 写了 %q 个插件，磁盘上是 %d 个（plugins/*/go.mod）", doc.name, m[1], want)
+				}
+			}
+		}
+	}
+	// 5. 审计事件数只有一处事实源（ADR-054 = 6 事件）
+	for _, doc := range []struct{ name, src string }{
+		{"README.md", readme},
+		{"docs/README.md", readDoc(t, filepath.Join(root, "docs", "README.md"))},
+		{"docs/09 §1", section(doc09, "## 1. 结论摘要", "\n## 2.")},
+	} {
+		for _, m := range reAuditEvents.FindAllStringSubmatch(doc.src, -1) {
+			if m[1] != "6" {
+				t.Errorf("%s 写了 %q 事件接线，ADR-054 定的是 6 事件", doc.name, m[1])
+			}
+		}
+	}
+}
+
+var (
+	reModuleCount = regexp.MustCompile(`(\d+) 个插件 module`)
+	reBuildCount  = regexp.MustCompile(`构建 (\d+) 个插件`)
+	reAuditEvents = regexp.MustCompile(`(\d+) 事件接线`)
+)
+
+// ciJobNames 取 ci.yml `jobs:` 段里顶格两空格的 job 名。
+func ciJobNames(t *testing.T, src string) map[string]bool {
+	t.Helper()
+	i := strings.Index(src, "\njobs:")
+	if i < 0 {
+		t.Fatalf("ci.yml 里没有 jobs: 段（workflow 被改写？请同步本测试）")
+	}
+	jobRe := regexp.MustCompile(`^  ([a-z][a-z0-9-]*):$`)
+	out := map[string]bool{}
+	for _, line := range strings.Split(src[i:], "\n") {
+		line = strings.TrimRight(line, "\r")
+		if m := jobRe.FindStringSubmatch(line); m != nil {
+			out[m[1]] = true
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("ci.yml 的 jobs: 段没有解析出任何 job")
+	}
+	return out
+}
+
+// tableRow 返回第一行"以 | 开头且含 key"的 markdown 表行。
+func tableRow(src, key string) (string, bool) {
+	for _, line := range strings.Split(src, "\n") {
+		if strings.HasPrefix(line, "| ") && strings.Contains(line, key) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+func countPluginModules(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	for _, name := range dirNames(t, dir) {
+		if _, err := os.Stat(filepath.Join(dir, name, "go.mod")); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

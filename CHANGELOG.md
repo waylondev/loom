@@ -2,9 +2,12 @@
 
 ## 未发布
 
+- **文档/门禁（无对外行为变化）：能力表状态列改为指针，并机械化对齐**（docs/09 §8.32）。此前"哪个后端有真实闭环"在 README 能力表、README 里程碑、09 §1、09 §5、09 §7 五处各写一遍，v0.1.2 接入 `e2e-mq` / `e2e-backends` 后两处未跟上，导致外部按文档误判"只有 SQLite/PG/SFTP 可信任"。现统一：事实源 = 09 的实跑记录 + `ci.yml` job 存在性；新增 `TestDocsBackendStatus` 盯住 ①CI job ↔ 07 §3.1 ②e2e job ↔ README/09 §5 对应行不得再写"待服务环境" ③`e2e-file` 必须有 §8.31 ④"N 个插件 module"与磁盘一致。补齐三处悬空/过期引用：09 §5 的 MySQL/Kafka/MQTT/Redis 行、09 §7 #1/#2/#8、09 §8.31（`e2e-file` 真 sshd 记录）、README M5 的"审计 4 事件"→6 事件、07 §3 的"9 个插件"→10。
+- **docs/03 §5.4 补并发模型、docs/05 §4.3 补审计导出**：一次调用 = 一个插件进程、无队列、无背压协商（并发度 = 并发 CLI 进程数，各自带 deadline），这是既有事实的文档化，不是新行为。
 - **验收面：把"真后端闭环"从偏斜补齐**（CI job `e2e-file` + `scripts/acceptance-file.sh`）：起真 sshd（`atmoz/sftp`）跑 写 / 分块读 / `stat` / `mkdir` / `chmod` / `rename` / root 边界 / 连接失败原文 / 协议契约。此前 `file` 的 4 个新能力只有单测，没有真服务端。
 - **`acceptance-backend.sh` redis 模式新增 section 5**：`db.scan` 用 cursor 循环读满 100 键、`db.pipeline` 的 `count`/`failed`/逐条 `index`、以及"单条坏命令不拖垮整批"。这三条以前只在单测里成立。
 - **修复 `file.list` / `file.stat` 的 `mod_time` 出参**（`file-sftp` 0.2.1）：原来直接放 `time.Time`，gob 编码端失败（宿主只见 `reading body unexpected EOF`），且与 `output_schemas` 声明的 `string` 不符；现为 RFC3339Nano 字符串，并补 `assertGobSafe`（gob 能编码 == 能跨 RPC）与进程内真实 sshd 的 `TestStructureOpsOnRealServer`。
+- **修复 `file` 的请求路径语义（`file-sftp` 0.2.1）**：SFTP 请求路径由服务端按**会话初始目录**解释，而 `root` 只是 instance 的边界声明，两者不必然相同。插件原来只发 root 内相对路径（隐含假设 cwd == root），在真 sshd 上全部能力报 `file does not exist` / `permission denied`（CI `e2e-file` 首跑暴露）。现 `Connect` 用 `Getwd()` 取 cwd（取不到 fail-closed），`remotePrefix(cwd, root)` 计算前缀后再拼路径；回归测试 `TestRemotePrefix` + `TestSFTPRootIsSubdirOfSessionCwd`（09 §8.31）。
 - `file.list` 的 `entries` items schema 补 `required`，与真实出参逐键对齐（04 §4.2）。
 
 ## v0.1.2 — 能力面补宽 + 真后端 e2e 进 CI（2026-11-30）
@@ -64,7 +67,8 @@
 - module 身份对齐托管地址（ADR-056）：宿主 `github.com/waylondev/loom`、SDK `github.com/waylondev/loom/sdk`、插件 `github.com/waylondev/loom/plugins/<dir>`；SDK 打 `sdk/v0.3.0`，外部作者可直接 `go get`（`sdk/v0.2.0` 作废）
 
 ### 已知边界（不当"已实现"讲）
-- Kafka / Oracle / MQTT 的真实服务端断言未闭环（docs/09 §7 #1/#2）
+- Oracle 真实服务端断言未闭环（唯一剩下的后端；Kafka / MQTT 已由 `e2e-mq`、MySQL / Redis 由 `e2e-backends` 闭环，SFTP 已接入 `e2e-file`（真跑记录待补 run id），见 docs/09 §5）
+- Kafka 托管形态（SASL_SSL）未接真实实例：PLAINTEXT 真 broker 已验（docs/09 §7 #8）
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
