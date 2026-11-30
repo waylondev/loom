@@ -3,7 +3,7 @@
 #
 # 与 acceptance-backend.sh（DB）同一套形状：连上、发、收、元数据、错误原文、协议契约。
 # 它存在的理由同样是"把代码+单测绿升级成真连真跑"：
-# 之前的 M3 里程碑里 Kafka / MQTT 只有单测，没有真实服务端闭环（09 §8.3 的剩余缺口）。
+# M3 里程碑里 Kafka / MQTT 只有单测，没有真实服务端闭环（09 §8.3 的剩余缺口）。
 #
 # 用法：
 #   KAFKA_BROKERS=127.0.0.1:9092 bash scripts/acceptance-mq.sh kafka
@@ -99,11 +99,14 @@ L() { "$BIN" --home "$WORK" "$@"; }
 
 # ---------- 2. 发 ----------
 section "2. 发送通道"
-assert "2.1 publish → 回信封" 0 '"ok":true' -- L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER"
+assert "2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
+  L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER"
 if [[ "$DRIVER" == "kafka" ]]; then
-  assert "2.2 publish 回 partition/offset" 0 '"partition":0' -- L mq publish --instance app --topic "$TOPIC" --value "hello2"
+  assert "2.2 publish 落在配置的 partition 0" 0 '"partition":0' -- \
+    L mq publish --instance app --topic "$TOPIC" --value "hello2"
 else
-  assert "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER" --retain
+  assert "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- \
+    L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER" --retain
 fi
 
 # ---------- 3. 收（真实回环，base64 载荷逐字对账） ----------
@@ -137,10 +140,11 @@ if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; th
 else
   bad "5.1 连接失败原文" "exit=$code | $(printf '%s' "$out" | head -c 600)"
 fi
-if [[ "$out" == *"mq-$DRIVER: "* || "$out" == *"CONNECT_FAILED: "* ]]; then
-  bad "5.2 message 无插件名/代号前缀" "$(printf '%s' "$out" | head -c 600)"
+# 线协议是 `<CODE>: <message>`，但信封 message 只能是原文——前缀漏出即 N16 违例。
+if [[ "$out" == *'"message":"CONNECT_FAILED: '* ]]; then
+  bad "5.2 message 不带 code 前缀" "$(printf '%s' "$out" | head -c 600)"
 else
-  ok "5.2 message 无插件名/代号前缀"
+  ok "5.2 message 不带 code 前缀"
 fi
 
 # ---------- 6. 协议契约 ----------

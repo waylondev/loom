@@ -6,6 +6,7 @@
 - 新增 CI job `plugin-scaffold-external`：用**已发布的最新 `sdk/v*` tag** 建骨架（不 replace 本机 sdk），验的就是外部作者 `go get` 的真实路径。
 - **能力面（纯插件增量，宿主零改动）**：Redis 增 `db.scan`（SCAN 游标分批）/ `db.pipeline`（多行命令一次往返、逐条回报）；Kafka 增 `mq.offsets` / `mq.partitions`；SFTP 增 `file.stat` / `file.rename` / `file.mkdir` / `file.chmod`（rename 的 from/to 双侧 root 边界）；MQTT `mq.publish` 增 `retain`（布尔），并订正三处“只有结论没有原因”的错误文本为客户端报错原文。插件版本：db-redis 0.3.0、mq-kafka 0.2.0、mq-mqtt 0.2.0、file-sftp 0.2.0。协议版本仍 `0.2.0`（新增能力不构成破坏性变化）。
 - **CI 新增 `e2e-mq`**：真 Kafka（KRaft 单节点容器）+ 真 Mosquitto，跑 `scripts/acceptance-mq.sh`——发布 → 回环消费 → 分区/offset → 错误原文 → 协议契约。
+- **修复**：连接阶段失败时信封 `error.message` 曾漏出线协议前缀（`CONNECT_FAILED: ...`），与 Invoke 路径不一致；现统一为驱动原文，并加测试盯住（03 §2 / I4）。
 
 
 按 SemVer（docs/07 §4）。每条对外可见的行为都对应 `docs/` 里的条款与测试；细节见 `docs/09-acceptance.md`。

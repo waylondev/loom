@@ -623,6 +623,8 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 | `mq-mqtt`（0.2.0） | `mq.publish` 的 `retain`（布尔） | MQTT 没有历史回放，retained 是"先发布、后订阅"能读到消息的唯一手段；也让 e2e 能诚实地复用真实流程而不是给插件开测试口 |
 | `file-sftp`（0.2.0） | `file.stat` / `file.rename` / `file.mkdir` / `file.chmod` | 全部走库原语（`Stat`/`Rename`/`MkdirAll`/`Chmod`）；`rename` 的 `from`/`to` **两侧都声明 root 边界**（ADR-045 的"一条能力多边界参数"），宿主仍先判越界（L2 先于 L3） |
 
+**顺带修掉一个真 bug（I4 / N16）**：连接阶段的失败走的是 `session.go` 里 `failed(connectCode(err), err.Error())`——`types.PluginError.Error()` 是**线协议文本** `<CODE>: <message>`，于是信封 `error.message` 里带着 `CONNECT_FAILED: ` 前缀，而 `Invoke` 路径（`typesMsg`）是干净的。同一条命令"连不上"和"连上但语句错"两种失败的消息形态不一致，agent 侧会拿不到纯粹的驱动原文。改为 `typesMsg(err)`，并在 `hardening_test.go` 的 `TestPluginErrorCodeSurvivesRPC` 加断言：`message` 不得以 `CONNECT_FAILED: ` 开头。这条不是行为"新增"，是**实现向 03 §2 的既有条款收敛**，不需要 ADR。
+
 同批订正 `mq-mqtt` 的 N16 违例：三处 `mqtt connect failed / publish failed / subscribe failed` 是"只有结论没有原因"的壳，改为原样转述客户端错误（`connErrText(token.Error())`）；只有客户端不给错误详情时，才输出明说"没有详情"的那一句。
 
 **真后端 e2e**：新增 `scripts/acceptance-mq.sh <kafka|mqtt>` 与 CI job `e2e-mq`（Kafka 用 `apache/kafka:3.9.0` KRaft 单节点 services；Mosquitto 因 2.x 默认 `allow_anonymous false` 且 services 不能覆盖 entrypoint，改为 `docker run` + 容器内生成匿名配置（不挂载配置文件，避免 CRLF 被当成指令值的一部分），等端口就绪）。断言链与 DB 那条同形：发布 → 回环消费（base64 载荷逐字对账）→ Kafka 分区/首末 offset → 连不上 → exit 5 且原文含 `refused` → 协议契约（`exit_code` 恒等、首键 `envelope_version`、`instance`/`plugin` 定位、stdout 单行）。

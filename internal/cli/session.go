@@ -359,7 +359,7 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 
 	if s.needConnect {
 		if err := cl.RPC().Connect(s.ctx, s.instance, connCfg); err != nil {
-			return failed(connectCode(err), err.Error())
+			return failed(connectCode(err), typesMsg(err))
 		}
 	}
 	start = time.Now() // 结果事件的耗时只算"这一次调用"，不含拉起与建连
