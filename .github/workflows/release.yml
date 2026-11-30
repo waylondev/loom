@@ -1,0 +1,91 @@
+name: release
+
+# 首个正式发布（07 §3 / 09 §8.20）：push tag `v*` → 三平台打包（宿主 + 全部第一方插件）→ GitHub Release。
+# 与 ci.yml 的分工：ci 管"能不能合并"，这里只管"打出来的东西对不对"。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: package (${{ matrix.goos }}/${{ matrix.goarch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest }
+          - { goos: linux, goarch: arm64, runner: ubuntu-latest }
+          - { goos: darwin, goarch: arm64, runner: macos-latest }
+          - { goos: darwin, goarch: amd64, runner: macos-latest }
+          - { goos: windows, goarch: amd64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: package（宿主 + 10 个第一方插件）
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v="${TAG#v}"
+          bash scripts/release-package.sh "$v" "${{ matrix.goos }}" "${{ matrix.goarch }}" dist/release
+          # 本平台原生可执行时才自检版本注入（交叉编译的产物在这里跑不起来）
+          case "${{ matrix.goos }}/${{ matrix.goarch }}/${{ runner.os }}/${{ runner.arch }}" in
+            linux/amd64/Linux/X64|darwin/arm64/macOS/ARM64|windows/amd64/Windows/X64)
+              tmp="$(mktemp -d)"; tar -C "$tmp" -xzf dist/release/loom-*.tar.gz
+              out="$("$tmp/loom$([ "${{ matrix.goos }}" = windows ] && echo .exe)" version)"
+              echo "$out"
+              echo "$out" | grep -q "\"version\":\"$v\"" || { echo "::error::宿主版本注入失败，期望 $v"; exit 1; }
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loom-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/release
+          merge-multiple: true
+
+      - name: 汇总 SHA256SUMS
+        shell: bash
+        run: |
+          cd dist/release
+          cat *.sha256 | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 冒烟：linux/amd64 产物能跑、版本等于 tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v="${TAG#v}"
+          tmp="$(mktemp -d)"
+          tar -C "$tmp" -xzf "dist/release/loom-$v-linux-amd64.tar.gz"
+          "$tmp/loom" version
+          test "$(ls "$tmp/plugins" | wc -l)" -ge 10 || { echo "::error::插件不齐"; exit 1; }
+          "$tmp/loom" version | grep -q "\"version\":\"$v\"" || { echo "::error::版本不符"; exit 1; }
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/release/*.tar.gz
+            dist/release/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

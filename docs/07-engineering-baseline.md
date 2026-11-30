@@ -63,16 +63,32 @@ loom/  (module github.com/loom-cli/loom)
 | `fuzz-smoke` | `go test ./internal/pathroot/ -fuzz=FuzzWithin`，60s（路径边界不变量：不 panic、成功结论必须在 root 内、失败只能是 `PluginError`） |
 | `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；构建 9 个插件；`go vet` / `go test` 覆盖宿主 + SDK + 10 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`） |
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.18 |
+| `release` | tag `v*` 触发：五平台打包（宿主 + 10 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `e2e-backends` 全绿才可合并（N11/N12）。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `e2e-backends` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
+
+### 3.2 发布（tag `v*`）：宿主与插件同包
+
+发布不是"再跑一遍构建"，而是**同版本一起发**：宿主与 10 个第一方插件必须在同一个归档里，否则用户拿到的是一个没有任何能力的空壳。
+
+| 组成 | 内容 |
+|---|---|
+| 触发 | `ci.yml` 在 `main` 绿之后打 tag `vX.Y.Z`；`release.yml` 由 tag 触发（不是由 merge 触发） |
+| 打包 | `scripts/release-package.sh [version] [goos] [goarch] [outdir]`：构建宿主（`-X internal/cli.version=<tag>`）与全部插件，产出 `loom-<v>-<os>-<arch>.tar.gz` + `.sha256`；插件二进制名取自插件 `main.go` 的 `kind`/`driver` 常量（唯一事实源，与 06 §3 完整性校验同名） |
+| 矩阵 | linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64（`CGO_ENABLED=0`，交叉编译即可） |
+| 自检 | 本平台原生可执行的一档跑 `loom version` 断言版本注入等于 tag；发布前再解包 linux/amd64、断言 `loom version` 与插件数量 ≥10 |
+| 产物 | GitHub Release 附 5 个 tar.gz + `SHA256SUMS.txt`（由各平台 `.sha256` 汇总排序） |
+| 本地复现 | `make release` / `task release` / 直接 `bash scripts/release-package.sh`（无参数 = 当前平台 + `internal/cli/misc.go` 里的版本） |
+| 不用 goreleaser | 插件是各自的独立 module，goreleaser 的 `builds` 不跨 module；一个脚本能让"宿主 + 插件"的版本与文件名在同处决定，本地可复现，CI 与本地同一条路径 |
 
 ### 3.1 计划中（未接入 CI，不当门禁）
 
 | 项 | 现状 |
 |---|---|
 | golangci-lint | 未引入；当前以 `gofmt -l` + `go vet` 覆盖，引入需先补配置与门槛 |
-| goreleaser 发布（checksum / SBOM） | 未接入；`make release` 目标保留但未在 CI 运行 |
+| goreleaser | **不引入**：插件是独立 module，`builds` 不跨 module，无法在一个归档里同时装宿主与插件；改用 `scripts/release-package.sh` + `release.yml`（§3.2），本地与 CI 同一条路径 |
+| SBOM | 未产出；发布目前只给 tar.gz 与 `SHA256SUMS.txt` |
 | RTM 覆盖检查 | 未接入；`TestDocsConsistentWithTree` 只做目录树/清单/链接，不解析追溯矩阵 |
 
 ## 4. 语义版本策略
