@@ -601,3 +601,11 @@ v0.1.0 的归档二进制是**改名之前**构建的：`loom plugin init` 会�
 | 解包跑 `plugin init --kind db --driver demo` | 生成的 `go.mod` 是 `module example.com/loom-plugin-db-demo` + `require github.com/waylondev/loom/sdk v0.0.0` + 两条接法注释（已发布 `v0.3.0` / 本地 `replace`）；manifest `version: 0.1.0`（插件自己的版本，与宿主版本独立） |
 
 v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：它的 `plugin init` 会产出不可用的 SDK 路径。
+
+### 8.27 两条版本轴定稿 + 外部作者路径进 CI（ADR-057）
+
+- **ADR-057**（`docs/02-architecture.md`）把 SDK 的两个"版本"彻底分开：`sdk/vX.Y.Z` 是 **module 版本**（只标识"`go get` 拿到哪份代码"），`types.SDKVersion`（现 `0.2.0`，写进 manifest `sdkVersion`）是 **协议版本**（宿主在握手时**精确比对**，不等即 `SDK_VERSION_MISMATCH` / exit 4）。协议版本只在 wire 可见面变化时 bump，且须宿主 + 全部第一方插件同批发布并先写 ADR；改注释、内部 helper 只动 module 版本。同步写进 04 §8、07 §3、CHANGELOG。
+- **CI 新增 `plugin-scaffold-external`**：`fetch-depth: 0` 后取 `git tag --list 'sdk/v*' --sort=-v:refname | head -1` 作为 SDK module 版本，`plugin init` 生成骨架 → `go mod edit -require=...@<tag>` → `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走 `proxy.golang.org`。仓库里没有任何 `sdk/v*` tag 时该 job 直接失败并出 annotation（因为那意味着外部作者无处可 `go get`）。
+- **实测（run `46372865807` 之后的 `c464440`，八 job 全绿）**：new job `plugin scaffold (external: published sdk tag) => success`。这条证据的意义：**外部作者路径不再靠手工验收**——之前 09 §8.25 的 `go get` 是 `GOPROXY=direct` 在本机做的，而本机与 VM 都连不上 `proxy.golang.org`；现在由 GitHub 的 runner 走默认代理取回已发布 `sdk/v0.3.0` 并完整构建，证明"tag + module 声明 + 代理收录"三者对齐。
+- **`GOSUMDB=off` 的口径**：只在新 tag 收录延迟时避免抖动；该 job 验的是"取得到、编得过"，供应链校验不是它的职责（`lint` 的 `govulncheck` 与 go.sum 由其余 job 负责）。
+- **踩坑记录（值得写下来）**：第一次提交的 job `name:` 写成 `plugin scaffold (external: published sdk tag)` —— 裸的 `": "` 让 YAML 把 `name` 当成 mapping，**整个 workflow 文件失效**。表现极具迷惑性：push 后 run 存在但 `conclusion=failure`、`jobs` 接口 `total_count=0`、没有任何 step 日志（日志本身也要 token 才读得到）。判断手势：**"run 失败但零 job" = 工作流文件解析失败，不是代码挂了**。修法是给 `name` 加引号；同批把 `ci.yml` 的行尾统一成 CRLF 并本地 `yaml.safe_load` 验证六个 job 键名。
