@@ -586,3 +586,18 @@ tag `v0.1.0`（提交 `fafe38c`）触发 `release.yml`，五档打包 + `publish
 
 - 本次验证环境**无法直连 `proxy.golang.org`**（连接超时），`goproxy.cn` 的模块端点在本沙箱里会落回本机 `go`（`git ls-remote` 到 GitHub，而 GitHub 间歇不可连）。因此上面用的是 `GOPROXY=direct` / `GONOSUMDB` 两条路径；**默认 `GOSUMDB` 校验对刚发布的版本存在分钟级～小时级的收录延迟**（`sum.golang.org` 首次没有条目时会回 `not found: temporarily unavailable`）。这属于外部基础设施的时间窗，不是 module 声明问题——`v0.3.0` 的 `go.mod`/`module` 行已由上面的 direct 解析证实。
 - 宿主与第一方插件**不承诺 `go install`**：对外分发是归档里的二进制（07 §3.2）。`go get` 只对 SDK 成立，这一条写进 CHANGELOG 的已知边界。
+
+### 8.26 v0.1.1 重发：让归档里的骨架与文档一致（ADR-056 收尾）
+
+v0.1.0 的归档二进制是**改名之前**构建的：`loom plugin init` 会生成 `github.com/loom-cli/...` 这套不存在的路径。功能没坏，但"用户拿到的包"和"文档写的 module 身份"不一致——所以按 07 §4 的补丁规则重发 v0.1.1（对外可见行为零变化，只换身份）。
+
+<https://github.com/waylondev/loom/releases/tag/v0.1.1>
+
+| 检查 | 结果 |
+|---|---|
+| 五档打包 + publish | 全绿（同一 `release.yml`，tag `v0.1.1`） |
+| `loom-0.1.1-linux-amd64.tar.gz` 下载校验 | `sha256=eedad8bf15ed80dada44d8c424d22490f392ef00b0cd2efe9af27943e2d21c0f` |
+| 解包 `loom version` | `{"version":"0.1.1"}`（版本注入生效） |
+| 解包跑 `plugin init --kind db --driver demo` | 生成的 `go.mod` 是 `module example.com/loom-plugin-db-demo` + `require github.com/waylondev/loom/sdk v0.0.0` + 两条接法注释（已发布 `v0.3.0` / 本地 `replace`）；manifest `version: 0.1.0`（插件自己的版本，与宿主版本独立） |
+
+v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：它的 `plugin init` 会产出不可用的 SDK 路径。
