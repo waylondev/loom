@@ -2,6 +2,8 @@
 //
 // 能力：
 //   - db.query / db.write / db.schema
+//   - db.scan（SCAN 游标翻页，替代 KEYS 全量）
+//   - db.pipeline（多条命令一次往返，按序回传各自结果）
 //   - 引擎：github.com/redis/go-redis/v9（官方事实标准客户端：协议实现一律用成熟
 //     客户端，插件不自行实现 RESP 帧/解析）。
 //     连接目标由 ConnConfig.DSN 指定：`redis://[user:pass@]host:port[/db]`，
@@ -33,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.2.0"
+	version    = "0.3.0"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -259,6 +261,10 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		return i.write(ctx, instanceID, params)
 	case "db.schema":
 		return i.schema(ctx, instanceID, params)
+	case "db.scan":
+		return i.scan(ctx, instanceID, params)
+	case "db.pipeline":
+		return i.pipeline(ctx, instanceID, params)
 	default:
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
@@ -360,6 +366,154 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 	return map[string]any{"tables": tables}, nil
 }
 
+// scan 用 SCAN 游标翻页（不应提供 KEYS 全量遍历：SCAN 是 Redis 官方给的分批原语，
+// 大库上不阻塞服务；游标由调用方持有，插件不缓存任何位置——02 §1"无隐藏状态"）。
+func (i *impl) scan(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	e, err := i.connFor(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	pat, _ := params["pattern"].(string)
+	if strings.TrimSpace(pat) == "" {
+		pat = "*"
+	}
+	cursor := intParam(params, "cursor")
+	if cursor < 0 {
+		return nil, types.E(types.ErrBadArgument, "cursor 必须是非负整数")
+	}
+	count := intParam(params, "count")
+	if count <= 0 {
+		count = 100
+	}
+	if count > 1000 {
+		count = 1000
+	}
+	keys, next, serr := e.cli.Scan(ctx, uint64(cursor), pat, int64(count)).Result()
+	if serr != nil {
+		return nil, classify(serr)
+	}
+	keyList := make([]any, 0, len(keys))
+	for _, k := range keys {
+		keyList = append(keyList, k)
+	}
+	return map[string]any{
+		"cursor": int64(next),
+		"keys":   keyList,
+		"count":  len(keyList),
+		"done":   next == 0,
+	}, nil
+}
+
+// pipeline 把多行命令**一次往返**发往 Redis（go-redis Pipeline，协议实现归客户端库）。
+//
+// 与 db.query 的差别只在往返次数：pipeline 内每条命令互相独立（Redis 不做隐式事务，
+// 一条失败不影响其余命令的回复），因此逐条回报 ok/error，整体成功与否不能一概而论。
+func (i *impl) pipeline(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	cmdText, _ := params["sql"].(string)
+	if cmdText == "" {
+		return nil, types.E(types.ErrBadArgument, "empty command")
+	}
+	e, err := i.connFor(instanceID)
+	if err != nil {
+		return nil, err
+	}
+
+	lines := []string{}
+	for _, ln := range strings.Split(cmdText, "\n") {
+		if ln = strings.TrimSpace(ln); ln != "" {
+			lines = append(lines, ln)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, types.E(types.ErrBadArgument, "no command executed")
+	}
+
+	pipe := e.cli.Pipeline()
+	cmds := make([]*redis.Cmd, 0, len(lines))
+	for _, ln := range lines {
+		parts, terr := tokenize(ln)
+		if terr != nil {
+			return nil, types.E(types.ErrBadArgument, terr.Error())
+		}
+		parts[0] = strings.ToUpper(parts[0])
+		args := make([]any, len(parts))
+		for j, p := range parts {
+			args[j] = p
+		}
+		cmds = append(cmds, pipe.Do(ctx, args...))
+	}
+	if _, xerr := pipe.Exec(ctx); xerr != nil {
+		// Exec 返回第一条命令的错误；网络层错误才是整批失败，命令级错误逐条回报。
+		var ne net.Error
+		if errors.As(xerr, &ne) {
+			return nil, types.E(types.ErrConnectFailed, xerr.Error())
+		}
+	}
+
+	results := make([]any, 0, len(cmds))
+	failed := 0
+	for idx, c := range cmds {
+		v, verr := c.Result()
+		item := map[string]any{"index": idx, "command": lines[idx]}
+		if verr != nil && !errors.Is(verr, redis.Nil) {
+			item["error"] = verr.Error()
+			item["ok"] = false
+			failed++
+		} else {
+			item["value"] = anyValue(v)
+			item["ok"] = true
+		}
+		results = append(results, item)
+	}
+	return map[string]any{"results": results, "count": len(results), "failed": failed}, nil
+}
+
+// anyValue 把 go-redis 的返回值收敛成可 gob 编码的具体类型
+// （string / int64 / float64 / bool / []any / nil；09 §8.19 的教训）。
+func anyValue(v any) any {
+	switch tv := v.(type) {
+	case nil, string, int64, float64, bool:
+		return tv
+	case []any:
+		out := make([]any, len(tv))
+		for idx, el := range tv {
+			out[idx] = anyValue(el)
+		}
+		return out
+	case []string:
+		out := make([]any, len(tv))
+		for idx, el := range tv {
+			out[idx] = el
+		}
+		return out
+	default:
+		return fmt.Sprintf("%v", tv)
+	}
+}
+
+// classify 把驱动错误映射成信封错误码（文本不改，N16）。
+func classify(err error) error {
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return types.E(types.ErrConnectFailed, err.Error())
+	}
+	return types.E(types.ErrGeneric, err.Error())
+}
+
+// intParam 取整数参数（缺省返回 0）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
+}
+
 // dedupCols 去重列名（多行批命令可能同名 "value"）。
 func dedupCols(cols []string) []string {
 	seen := map[string]bool{}
@@ -374,73 +528,124 @@ func dedupCols(cols []string) []string {
 	return out
 }
 
+// manifestJSON 是 manifest 的唯一来源（宿主 registry.ReadManifest 与单测共用）。
+func manifestJSON() manifest {
+	return manifest{
+		Kind:       kind,
+		Driver:     driver,
+		Version:    version,
+		SDKVersion: sdkVersion,
+		Capabilities: []string{
+			"db.query",
+			"db.write",
+			"db.schema",
+			"db.scan",
+			"db.pipeline",
+		},
+		// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
+		WriteCapabilities: []string{"db.write", "db.pipeline"},
+		// ADR-016：draft-07 入参 schema（Redis 命令文本，按行分隔，与 redis-cli 批模式一致）。
+		ConfigSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"required": ["sql"],
+				"properties": {
+					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" }
+				},
+				"additionalProperties": false
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"required": ["sql"],
+				"properties": {
+					"sql": { "type": "string", "description": "Redis 命令（返回 affected = 成功命令条数，如 SET/DEL；权限由 ACL 决定）" }
+				},
+				"additionalProperties": false
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
+				"additionalProperties": false
+			}`),
+			"db.scan": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"pattern": { "type": "string", "default": "*", "description": "键模式（支持 * ? [] 通配）" },
+					"cursor":  { "type": "integer", "minimum": 0, "default": 0, "description": "SCAN 游标（用上次返回的 cursor 续读；0=从头）" },
+					"count":   { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "单批建议条数（服务端只是提示）" }
+				},
+				"additionalProperties": false
+			}`),
+			"db.pipeline": json.RawMessage(`{
+				"type": "object",
+				"required": ["sql"],
+				"properties": {
+					"sql": { "type": "string", "description": "多条命令，按行分隔；一次往返，逐条回传结果（如 SET a 1 / GET a）" }
+				},
+				"additionalProperties": false
+			}`),
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"columns":   { "type": "array", "items": { "type": "string" } },
+					"rows":      { "type": "array", "items": { "type": "array" } },
+					"row_count": { "type": "integer" }
+				},
+				"required": ["columns", "rows", "row_count"]
+			}`),
+			"db.write": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"affected": { "type": "integer" }
+				},
+				"required": ["affected"]
+			}`),
+			"db.schema": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"tables": { "type": "array", "items": { "type": "object" } }
+				},
+				"required": ["tables"]
+			}`),
+			"db.scan": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"cursor": { "type": "integer", "description": "下一页游标（0=遍历结束）" },
+					"keys":   { "type": "array", "items": { "type": "string" } },
+					"count":  { "type": "integer" },
+					"done":   { "type": "boolean" }
+				},
+				"required": ["cursor", "keys", "count", "done"]
+			}`),
+			"db.pipeline": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"results": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"index":   { "type": "integer" },
+							"command": { "type": "string" },
+							"ok":      { "type": "boolean" },
+							"value":   {},
+							"error":   { "type": "string", "description": "该命令的原始报错（redis.Nil 视为空值，不是错误）" }
+						}
+					} },
+					"count":  { "type": "integer" },
+					"failed": { "type": "integer" }
+				},
+				"required": ["results", "count", "failed"]
+			}`),
+		},
+	}
+}
+
 func main() {
 	// 子命令：validate（宿主 registry.ReadManifest）
 	if len(os.Args) > 1 && os.Args[1] == "validate" {
-		m := manifest{
-			Kind:       kind,
-			Driver:     driver,
-			Version:    version,
-			SDKVersion: sdkVersion,
-			Capabilities: []string{
-				"db.query",
-				"db.write",
-				"db.schema",
-			},
-			// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
-			WriteCapabilities: []string{"db.write"},
-			// ADR-016：draft-07 入参 schema（Redis 命令文本，按行分隔，与 redis-cli 批模式一致）。
-			ConfigSchemas: map[string]json.RawMessage{
-				"db.query": json.RawMessage(`{
-					"type": "object",
-					"required": ["sql"],
-					"properties": {
-						"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" }
-					},
-					"additionalProperties": false
-				}`),
-				"db.write": json.RawMessage(`{
-					"type": "object",
-					"required": ["sql"],
-					"properties": {
-						"sql": { "type": "string", "description": "Redis 命令（返回 affected = 成功命令条数，如 SET/DEL；权限由 ACL 决定）" }
-					},
-					"additionalProperties": false
-				}`),
-				"db.schema": json.RawMessage(`{
-					"type": "object",
-					"properties": {},
-					"additionalProperties": false
-				}`),
-			},
-			// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
-			OutputSchemas: map[string]json.RawMessage{
-				"db.query": json.RawMessage(`{
-					"type": "object",
-					"properties": {
-						"columns":   { "type": "array", "items": { "type": "string" } },
-						"rows":      { "type": "array", "items": { "type": "array" } },
-						"row_count": { "type": "integer" }
-					},
-					"required": ["columns", "rows", "row_count"]
-				}`),
-				"db.write": json.RawMessage(`{
-					"type": "object",
-					"properties": {
-						"affected": { "type": "integer" }
-					},
-					"required": ["affected"]
-				}`),
-				"db.schema": json.RawMessage(`{
-					"type": "object",
-					"properties": {
-						"tables": { "type": "array", "items": { "type": "object" } }
-					},
-					"required": ["tables"]
-				}`),
-			},
-		}
-		b, _ := json.Marshal(m)
+		b, _ := json.Marshal(manifestJSON())
 		fmt.Println(string(b))
 		return
 	}

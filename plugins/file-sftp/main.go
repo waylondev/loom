@@ -1,6 +1,6 @@
 // Command loom-plugin-file-sftp 是 SFTP 文件插件（M3 第一方驱动）。
 //
-// 能力：file.list / file.open / file.write / file.delete。
+// 能力：file.list / file.open / file.write / file.delete / file.stat / file.rename / file.mkdir / file.chmod。
 //
 // 边界模型：
 //   - root 边界由宿主做语法层归一化（instance 的 root 字段）；
@@ -30,7 +30,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.1.0"
+	version    = "0.2.0"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -226,6 +226,14 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		return i.write(ctx, instanceID, params)
 	case "file.delete":
 		return i.del(ctx, instanceID, params)
+	case "file.stat":
+		return i.stat(ctx, instanceID, params)
+	case "file.rename":
+		return i.rename(ctx, instanceID, params)
+	case "file.mkdir":
+		return i.mkdir(ctx, instanceID, params)
+	case "file.chmod":
+		return i.chmod(ctx, instanceID, params)
 	default:
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
@@ -379,6 +387,103 @@ func (i *impl) del(ctx context.Context, instanceID string, params map[string]any
 	return map[string]any{}, nil
 }
 
+// stat 回单条元数据（不读内容）。
+func (i *impl) stat(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := c.rel(p)
+	if err != nil {
+		return nil, err
+	}
+	fi, serr := c.client.Stat(rel)
+	if serr != nil {
+		return nil, fsErr("stat", p, serr)
+	}
+	return map[string]any{
+		"path":     p,
+		"name":     fi.Name(),
+		"is_dir":   fi.IsDir(),
+		"size":     fi.Size(),
+		"mode":     int64(fi.Mode().Perm()),
+		"mod_time": fi.ModTime(),
+	}, nil
+}
+
+// rename 移动/改名（from → to，两侧都在 root 内）。
+func (i *impl) rename(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	from := strParam(params, "from")
+	to := strParam(params, "to")
+	if from == "" || to == "" {
+		return nil, types.E(types.ErrBadArgument, "from 与 to 都必须提供")
+	}
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	relFrom, err := c.rel(from)
+	if err != nil {
+		return nil, err
+	}
+	relTo, err := c.rel(to)
+	if err != nil {
+		return nil, err
+	}
+	if rerr := c.client.Rename(relFrom, relTo); rerr != nil {
+		return nil, fsErr("rename", from, rerr)
+	}
+	return map[string]any{}, nil
+}
+
+// mkdir 建目录（含中间层）。
+func (i *impl) mkdir(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := c.rel(p)
+	if err != nil {
+		return nil, err
+	}
+	if merr := c.client.MkdirAll(rel); merr != nil {
+		return nil, fsErr("mkdir", p, merr)
+	}
+	return map[string]any{}, nil
+}
+
+// chmod 改权限位（只接受 0..0777）。
+func (i *impl) chmod(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	p := strParam(params, "path")
+	if p == "" {
+		return nil, types.E(types.ErrBadArgument, "path 必须提供")
+	}
+	mode := int64Param(params, "mode")
+	if mode < 0 || mode > 0o777 {
+		return nil, types.E(types.ErrBadArgument, "mode 必须是 0..0777 的八进制整数")
+	}
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := c.rel(p)
+	if err != nil {
+		return nil, err
+	}
+	if cerr := c.client.Chmod(rel, os.FileMode(mode)); cerr != nil {
+		return nil, fsErr("chmod", p, cerr)
+	}
+	return map[string]any{}, nil
+}
+
 // Close 关闭 per-instance 会话。
 func (i *impl) Close(ctx context.Context, instanceID string) error {
 	i.mu.Lock()
@@ -419,11 +524,17 @@ func manifestJSON() manifest {
 		SDKVersion: sdkVersion,
 		Capabilities: []string{
 			"file.list", "file.open", "file.write", "file.delete",
+			"file.stat", "file.rename", "file.mkdir", "file.chmod",
 		},
 		// ADR-043：写路径 + 声明式边界都由插件自述。宿主只做 pathroot 机制，
 		// 不再出现 `if kind == "file"`——换任何带路径的 kind 都走同一条路径。
-		WriteCapabilities: []string{"file.write", "file.delete"},
-		Boundaries:        []manifestBound{{Param: "path", Source: "root"}},
+		WriteCapabilities: []string{"file.write", "file.delete", "file.rename", "file.mkdir", "file.chmod"},
+		Boundaries: []manifestBound{
+			{Param: "path", Source: "root"},
+			// rename 两个参数都在 root 内：一条能力可声明多个边界参数（ADR-045）。
+			{Capability: "file.rename", Param: "from", Source: "root"},
+			{Capability: "file.rename", Param: "to", Source: "root"},
+		},
 		ConfigSchemas: map[string]json.RawMessage{
 			"file.list": json.RawMessage(`{
 				"type": "object",
@@ -453,6 +564,36 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["path"],
 				"properties": { "path": { "type": "string" } },
+				"additionalProperties": false
+			}`),
+			"file.stat": json.RawMessage(`{
+				"type": "object",
+				"required": ["path"],
+				"properties": { "path": { "type": "string", "description": "root 内路径（文件或目录）" } },
+				"additionalProperties": false
+			}`),
+			"file.rename": json.RawMessage(`{
+				"type": "object",
+				"required": ["from", "to"],
+				"properties": {
+					"from": { "type": "string", "description": "源路径（root 内）" },
+					"to":   { "type": "string", "description": "目标路径（root 内；已存在则覆盖，由服务端决定）" }
+				},
+				"additionalProperties": false
+			}`),
+			"file.mkdir": json.RawMessage(`{
+				"type": "object",
+				"required": ["path"],
+				"properties": { "path": { "type": "string", "description": "目录路径（含中间层）" } },
+				"additionalProperties": false
+			}`),
+			"file.chmod": json.RawMessage(`{
+				"type": "object",
+				"required": ["path", "mode"],
+				"properties": {
+					"path": { "type": "string" },
+					"mode": { "type": "integer", "minimum": 0, "maximum": 511, "description": "权限位（八进制，如 644 写作十进制 420）" }
+				},
 				"additionalProperties": false
 			}`),
 		},
@@ -490,6 +631,33 @@ func manifestJSON() manifest {
 				"required": ["affected"]
 			}`),
 			"file.delete": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
+				"additionalProperties": false
+			}`),
+			"file.stat": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"path":     { "type": "string" },
+					"name":     { "type": "string" },
+					"is_dir":   { "type": "boolean" },
+					"size":     { "type": "integer" },
+					"mode":     { "type": "integer", "description": "权限位（十进制）" },
+					"mod_time": { "type": "string" }
+				},
+				"required": ["path", "name", "is_dir", "size", "mode", "mod_time"]
+			}`),
+			"file.rename": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
+				"additionalProperties": false
+			}`),
+			"file.mkdir": json.RawMessage(`{
+				"type": "object",
+				"properties": {},
+				"additionalProperties": false
+			}`),
+			"file.chmod": json.RawMessage(`{
 				"type": "object",
 				"properties": {},
 				"additionalProperties": false

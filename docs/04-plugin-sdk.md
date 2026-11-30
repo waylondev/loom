@@ -143,10 +143,18 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 | db | `db.query` / `db.write` | `sql`（必需；可选 `limit`） |
 | db | `db.schema` | 无 |
 | mq | `mq.consume` | `topic`（必需）；`group` / `offset` / `max_messages` / `wait` |
-| mq | `mq.publish` | `topic`（必需）；`key` / `value` |
+| mq | `mq.publish` | `topic`（必需）；`key` / `value`；MQTT 另有 `retain`（布尔，订阅者上线即收到最后一条） |
+| mq | `mq.partitions` | `topic`（必需） |
+| mq | `mq.offsets` | `topic`（必需） |
+| db | `db.scan` | `pattern` / `cursor` / `count`（SCAN 分批，用返回的 `cursor` 续读） |
+| db | `db.pipeline` | `sql`（多条命令按行分隔，一次往返，逐条回传） |
 | file | `file.list` / `file.delete` | `path` |
 | file | `file.open` | `path`（必需）；`offset` / `max_bytes` |
 | file | `file.write` | `path` / `data`（均必需） |
+| file | `file.stat` | `path`（必需） |
+| file | `file.rename` | `from` / `to`（均必需，两侧都在 root 内） |
+| file | `file.mkdir` | `path`（必需，含中间层） |
+| file | `file.chmod` | `path` / `mode`（八进制权限位，十进制整数传入） |
 | cache | `cache.get` / `cache.del` | `key` |
 | cache | `cache.set` | `key` / `value` |
 

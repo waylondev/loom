@@ -293,3 +293,85 @@ func TestResultWireEncodable(t *testing.T) {
 		}
 	}
 }
+
+// TestScanPages 用游标把键翻完（SCAN 是分批原语，pattern/COUNT 只是提示）。
+func TestScanPages(t *testing.T) {
+	i := newTestImpl(t)
+	connect(t, i, "r")
+	for _, k := range []string{"a1", "a2", "b1"} {
+		if _, err := i.Invoke(context.Background(), "r", "db.write", map[string]any{"sql": "SET " + k + " 1"}); err != nil {
+			t.Fatalf("SET %s: %v", k, err)
+		}
+	}
+	got := map[string]bool{}
+	cursor := int64(0)
+	for hop := 0; hop < 20; hop++ {
+		res, err := i.Invoke(context.Background(), "r", "db.scan", map[string]any{
+			"pattern": "a*", "cursor": cursor, "count": 1,
+		})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		m := res.(map[string]any)
+		for _, k := range m["keys"].([]any) {
+			got[k.(string)] = true
+		}
+		next, _ := m["cursor"].(int64)
+		if next == 0 {
+			cursor = 0
+			break
+		}
+		cursor = next
+	}
+	if len(got) != 2 || !got["a1"] || !got["a2"] {
+		t.Fatalf("pattern a* 应只剩 a1/a2，实际 %v", got)
+	}
+}
+
+// TestPipelinePerCommand 一次往返执行多条命令，逐条回报（一条失败不影响其余）。
+func TestPipelinePerCommand(t *testing.T) {
+	i := newTestImpl(t)
+	connect(t, i, "r")
+	res, err := i.Invoke(context.Background(), "r", "db.pipeline", map[string]any{
+		"sql": "SET p 1\nGET p\nGET missing\nSET s abc\nINCR s",
+	})
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["count"].(int) != 5 || m["failed"].(int) != 1 {
+		t.Fatalf("count/failed=%v/%v want 5/1", m["count"], m["failed"])
+	}
+	items := m["results"].([]any)
+	get := items[1].(map[string]any)
+	if get["ok"] != true || get["value"] != "1" {
+		t.Fatalf("GET p 应回 \"1\"：%+v", get)
+	}
+	missing := items[2].(map[string]any)
+	if missing["ok"] != true || missing["value"] != nil {
+		t.Fatalf("GET 空键应回 ok=true value=nil：%+v", missing)
+	}
+	bad := items[4].(map[string]any)
+	if bad["ok"] != false {
+		t.Fatalf("INCR 非数字应 ok=false：%+v", bad)
+	}
+	if msg, _ := bad["error"].(string); msg == "" {
+		t.Fatalf("失败项必须带原始报错：%+v", bad)
+	}
+}
+
+// TestManifestRedisCapabilities 新增能力的入参/出参 schema 都要自述（ADR-016/041）。
+func TestManifestRedisCapabilities(t *testing.T) {
+	m := manifestJSON()
+	for _, c := range m.Capabilities {
+		if _, ok := m.ConfigSchemas[c]; !ok {
+			t.Errorf("%q missing config_schemas", c)
+		}
+		if _, ok := m.OutputSchemas[c]; !ok {
+			t.Errorf("%q missing output_schemas", c)
+		}
+	}
+	if len(m.Capabilities) != 5 {
+		t.Errorf("capabilities=%v", m.Capabilities)
+	}
+}

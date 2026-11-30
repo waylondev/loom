@@ -1,11 +1,13 @@
 // Command loom-plugin-mq-kafka 是 Kafka 消息插件（M3 第一方驱动）。
 //
-// 能力：mq.consume / mq.publish。
+// 能力：mq.consume / mq.publish / mq.partitions / mq.offsets。
 //
 // 调用语义（一次性有界）：
 //   - consume 在 `--wait` 窗口内最多取 MaxMessages 条后**返回一个信封**，不做长驻流；
 //     窗口内无消息 → 返回空列表（合法结果，不是错误）；
-//   - publish 返回 partition + offset。
+//   - publish 返回 partition + offset；
+//   - partitions 列出 topic 的分区与 leader；
+//   - offsets 回传每个分区的首末 offset（用于判断"还有多少没读"，不含读取动作）。
 //
 // 权限由 Kafka ACL（按 topic/group 授权）决定，插件与宿主都不做二次授权判定。
 package main
@@ -34,7 +36,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.1.0"
+	version    = "0.2.0"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -272,6 +274,10 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		return i.consume(ctx, instanceID, params)
 	case "mq.publish":
 		return i.publish(ctx, instanceID, params)
+	case "mq.partitions":
+		return i.partitions(ctx, instanceID, params)
+	case "mq.offsets":
+		return i.offsets(ctx, instanceID, params)
 	default:
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
@@ -413,6 +419,97 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	return map[string]any{"partition": partition, "offset": offset}, nil
 }
 
+// partitions 列出 topic 的分区与 leader（只读元数据，不消费）。
+func (i *impl) partitions(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	topic := c.topicWith(strParam(params, "topic"))
+	if topic == "" {
+		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
+	}
+	parts, derr := c.readPartitions(ctx, topic)
+	if derr != nil {
+		return nil, derr
+	}
+	out := make([]any, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, map[string]any{
+			"partition": p.ID,
+			"leader":    p.Leader,
+			"replicas":  len(p.Replicas),
+		})
+	}
+	return map[string]any{"partitions": out, "count": len(out)}, nil
+}
+
+// offsets 回传每个分区的首/末 offset 与可读条数（不含读取动作）。
+//
+// 这是"先看剩多少、再决定读多少"的只读原语：位置由调用方决定，插件不缓存游标。
+func (i *impl) offsets(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	topic := c.topicWith(strParam(params, "topic"))
+	if topic == "" {
+		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
+	}
+	parts, derr := c.readPartitions(ctx, topic)
+	if derr != nil {
+		return nil, derr
+	}
+	out := make([]any, 0, len(parts))
+	for _, p := range parts {
+		lc, lerr := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, p.ID)
+		if lerr != nil {
+			return nil, types.E(types.ErrConnectFailed, lerr.Error())
+		}
+		first, ferr := lc.ReadFirstOffset()
+		last, xerr := lc.ReadLastOffset()
+		_ = lc.Close()
+		if ferr != nil {
+			return nil, types.E(types.ErrGeneric, ferr.Error())
+		}
+		if xerr != nil {
+			return nil, types.E(types.ErrGeneric, xerr.Error())
+		}
+		out = append(out, map[string]any{
+			"partition": p.ID,
+			"first":     first,
+			"last":      last,
+			"available": offsetSpan(first, last),
+		})
+	}
+	return map[string]any{"offsets": out, "count": len(out)}, nil
+}
+
+// offsetSpan 是分区可读条数（末 offset < 首 offset 视作空分区）。
+func offsetSpan(first, last int64) int64 {
+	if last < first {
+		return 0
+	}
+	return last - first + 1
+}
+
+// readPartitions 读 topic 的分区元数据（一次连接）。
+func (c *conn) readPartitions(ctx context.Context, topic string) ([]kafka.Partition, error) {
+	cl, err := c.dialer.DialContext(ctx, "tcp", c.brokers[0])
+	if err != nil {
+		return nil, types.E(types.ErrConnectFailed, err.Error())
+	}
+	defer cl.Close()
+	parts, perr := cl.ReadPartitions(topic)
+	if perr != nil {
+		return nil, types.E(types.ErrGeneric, perr.Error())
+	}
+	if len(parts) == 0 {
+		return nil, types.E(types.ErrGeneric, "topic 无分区: "+topic)
+	}
+	return parts, nil
+}
+
 // parseWait 把 wait 字符串（如 "5s"）解析为 time.Duration；空 → 默认 5s。
 func parseWait(s string) (time.Duration, error) {
 	if s == "" {
@@ -473,7 +570,7 @@ func manifestJSON() manifest {
 		Version:    version,
 		SDKVersion: sdkVersion,
 		Capabilities: []string{
-			"mq.consume", "mq.publish",
+			"mq.consume", "mq.publish", "mq.partitions", "mq.offsets",
 		},
 		// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
 		WriteCapabilities: []string{"mq.publish"},
@@ -497,6 +594,22 @@ func manifestJSON() manifest {
 					"topic": { "type": "string" },
 					"key":   { "type": "string" },
 					"value": { "type": "string", "description": "消息体（UTF-8，≤1MB，宿主按上限校验）" }
+				},
+				"additionalProperties": false
+			}`),
+			"mq.partitions": json.RawMessage(`{
+				"type": "object",
+				"required": ["topic"],
+				"properties": {
+					"topic": { "type": "string", "description": "topic（应用 instance 的 topic_prefix）" }
+				},
+				"additionalProperties": false
+			}`),
+			"mq.offsets": json.RawMessage(`{
+				"type": "object",
+				"required": ["topic"],
+				"properties": {
+					"topic": { "type": "string", "description": "topic（应用 instance 的 topic_prefix）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -527,6 +640,37 @@ func manifestJSON() manifest {
 					"offset":    { "type": "integer" }
 				},
 				"required": ["partition", "offset"]
+			}`),
+			"mq.partitions": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"partitions": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"partition": { "type": "integer" },
+							"leader":    { "type": "integer" },
+							"replicas":  { "type": "integer" }
+						}
+					} },
+					"count": { "type": "integer" }
+				},
+				"required": ["partitions", "count"]
+			}`),
+			"mq.offsets": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"offsets": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"partition": { "type": "integer" },
+							"first":     { "type": "integer" },
+							"last":      { "type": "integer" },
+							"available": { "type": "integer", "description": "可读条数（last-first+1；空分区为 0）" }
+						}
+					} },
+					"count": { "type": "integer" }
+				},
+				"required": ["offsets", "count"]
 			}`),
 		},
 	}

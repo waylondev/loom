@@ -304,3 +304,21 @@ func TestBuildDialerSASLSSL(t *testing.T) {
 		t.Fatalf("SASL_SSL needs both: tls=%v sasl=%v", d.TLS, d.SASLMechanism)
 	}
 }
+
+// TestOffsetSpan 分区可读条数：空分区不报负数（last < first → 0）。
+func TestOffsetSpan(t *testing.T) {
+	cases := []struct {
+		first, last, want int64
+	}{
+		{0, 0, 1},  // 恰好一条
+		{0, 4, 5},  // 五条
+		{7, 7, 1},  // 单条
+		{5, 4, 0},  // 空分区
+		{0, -1, 0}, // 从未写入
+	}
+	for _, c := range cases {
+		if got := offsetSpan(c.first, c.last); got != c.want {
+			t.Fatalf("offsetSpan(%d,%d)=%d want %d", c.first, c.last, got, c.want)
+		}
+	}
+}

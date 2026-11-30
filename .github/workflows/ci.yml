@@ -265,6 +265,70 @@ jobs:
           /tmp/loom plugin build --dir "$work/smoke"
           /tmp/loom plugin check --dir "$work/smoke" --strict
           GOWORK=off GOSUMDB=off go test ./...
+  # 真实消息后端：Kafka（KRaft 单节点容器）+ MQTT（匿名 mosquitto 容器）。
+  # 里程碑 M3 时 Kafka/MQTT 只有单测，这条 job 把"真连真发真收"纳入门禁（09 §8.3 剩余缺口）。
+  e2e-mq:
+    name: e2e real brokers (kafka / mqtt)
+    runs-on: ubuntu-latest
+    services:
+      kafka:
+        image: apache/kafka:3.9.0
+        env:
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+          KAFKA_NUM_PARTITIONS: 1
+        ports: ["9092:9092"]
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list >/dev/null 2>&1 || exit 1"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 12
+          --health-start-period 30s
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: start mosquitto (anonymous, CI only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 不挂载配置文件：工作副本行尾可能是 CRLF，配置一行一个指令，多出来的 CR 会被当成值的一部分。
+          docker run -d --name loom-mqtt -p 1883:1883 eclipse-mosquitto:2 \
+            sh -c 'printf "listener 1883\nallow_anonymous true\npersistence false\n" > /tmp/mosq.conf && exec mosquitto -c /tmp/mosq.conf'
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/1883) >/dev/null 2>&1; then echo "mosquitto ready ($i)"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::mosquitto 未在 30s 内就绪"
+          docker logs loom-mqtt || true
+          exit 1
+
+      - name: kafka acceptance (publish / consume / partitions / offsets / 错误原文 / 协议)
+        env:
+          KAFKA_BROKERS: 127.0.0.1:9092
+        run: bash scripts/acceptance-mq.sh kafka
+
+      - name: mqtt acceptance (retained publish / consume / 错误原文 / 协议)
+        env:
+          MQTT_BROKER: tcp://127.0.0.1:1883
+        run: bash scripts/acceptance-mq.sh mqtt
+
+      - name: mosquitto logs on failure
+        if: failure()
+        run: docker logs loom-mqtt || true
   e2e-backends:
     name: e2e real backends (postgres / mysql / redis)
     runs-on: ubuntu-latest
