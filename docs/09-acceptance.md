@@ -132,9 +132,9 @@
 
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
-| 1 | 真实 Kafka E2E | 服务端断言未闭环（**PG / Redis 已闭环**：PG 见 §5，Redis 走 CI `e2e-backends` 冒烟，见 §8.17） | 需服务环境；本机无 Docker。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
-| 2 | Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环（MySQL 已由 CI `e2e-backends` 冒烟覆盖，见 §8.17） | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
-| 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.16 |
+| 1 | 真实 Kafka E2E | 服务端断言未闭环（**PG / Redis 已闭环**：PG 见 §5，Redis 走 CI `e2e-backends` 冒烟，见 §8.18） | 需服务环境；本机无 Docker。**含消息游标续读**：`--offset`/`--group` + `next_offset` 的纯函数单测已绿，但真实 broker 上的翻页取全流程未跑 |
+| 2 | Oracle / MQTT 真实 E2E | 代码+单测绿，真实服务端断言未闭环（MySQL 已由 CI `e2e-backends` 冒烟覆盖，见 §8.18） | 需服务环境；免费云实例可用性见 README「用免费云端实例验证」 |
+| 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.17 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实 E2E 见 #1 |
 | 5 | redis 模式验收脚本 | `acceptance-db.sh redis` 需 `REDIS_DSN` 指向可达 Redis | 可跑，未跑 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
@@ -388,7 +388,7 @@ loom plugin adopt --all
 覆盖边界（写进代码注释，不留给读者猜）：只比被实例引用过的插件，**不为对账额外启动进程**（12 个孤儿各起一次 validate 的开销在 ADR-049 已拒绝）。顺带修正：`probes` 兼作 manifest 缓存，同插件多实例只 spawn 一次。单测 `TestManifestDrift` 5 组（一致 / 未探测不参与 / 版本漂移 / sdk 漂移 / 多条按 ref 排序）。
 
 
-### 8.15 装之前的声明体检：`plugin check` 只读报告（ADR-052）
+### 8.16 装之前的声明体检：`plugin check` 只读报告（ADR-052）
 
 `install` 是对账的**闸门**（不通过就装不进去），`check` 是同一套事实的**体检报告**（装之前就能看见）。两者共用 ADR-048 的对账规则，另外 check 多了"声明是否互相兑现"的三项（schema 覆盖、边界参数、写能力分类）。
 
@@ -411,7 +411,7 @@ loom plugin adopt --all
 
 
 
-### 8.16 读调用也进审计，结果事件带耗时与退出码（ADR-054）
+### 8.17 读调用也进审计，结果事件带耗时与退出码（ADR-054）
 
 05 §4 原来只记"凭据 / 写 / 边界拒绝"，读调用一条不留；结果事件也没有可对账的指标。补完后的实测（本机 2026-11-30，`db:file`，一次成功 + 一次失败）：
 
@@ -431,7 +431,7 @@ loom plugin adopt --all
 
 边界：`duration_ms`/`exit_code` **只出现在结果事件**；入口事件不带指标（时间轴上在结果之前，二者相减即为"调用本身 vs 进程+建连"）。审计体积随之翻倍，轮转仍未实现（09 §7 #9）。
 
-### 8.17 真实后端 E2E 接进 CI：`e2e-backends` + `scripts/acceptance-backend.sh`
+### 8.18 真实后端 E2E 接进 CI：`e2e-backends` + `scripts/acceptance-backend.sh`
 
 09 §7 里"真实后端断言未闭环"的最大障碍不是能力，是**没有服务**。CI 有 services 容器，这件事就不再需要人肉找云实例。
 
@@ -458,3 +458,29 @@ PG_DSN='postgres://user:pass@host:5432/db?sslmode=require' bash scripts/acceptan
 MYSQL_DSN='user:pass@tcp(host:3306)/db?parseTime=true'   bash scripts/acceptance-backend.sh mysql
 REDIS_DSN='redis://127.0.0.1:6379/0'                     bash scripts/acceptance-backend.sh redis
 ```
+
+
+### 8.19 真实后端 E2E 首跑抓到的真缺陷：出参 gob 不可编码（db-redis）
+
+CI 日志要登录才能读，所以先给两条失败路径都接上 annotation：单测走 `scripts/ci-go-test.sh`（失败用例名 + 断言位置），冒烟走 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。有了它，redis 冒烟的首个失败当场可读：
+
+```
+{"command":"db.query","instance":"app","plugin":"db-redis","error":{"code":"GENERIC","message":"reading body unexpected EOF"}}
+```
+
+`reading body unexpected EOF` 是 net/rpc 读响应体时的报错——**不是 Redis 的错**，是插件在编码结果时通道先断了。用 miniredis 在本机重放同一条命令（测试服务端，生产路径仍是官方 go-redis），插件侧 stderr 给出根因：
+
+```
+rpc: gob error encoding body: gob: type not registered for interface: [][]interface {}
+```
+
+即 `plugins/db-redis` 的 `db.query` 把 `rows` 作为 `[][]any`、`columns` 作为 `[]string` 直接塞进 `map[string]any`，而 `sdk/types` 只注册了 `map[string]any` / `[]any` 两种具体类型。其余 db / file / mq 插件用的都是 `[]any`，只有 redis 这一处形状不同——所以本地插件单测全绿（单测直接调 `Invoke`，不经过 gob），只有真实后端 E2E 才会炸。
+
+| 处置 | 内容 |
+|---|---|
+| 修复 | `query` 返回前把列与行各转一层 `[]any`：不引入新的 wire 类型，SDK 零改动、宿主零改动（结果映射归插件，AGENTS §6.1.1） |
+| 测试助手 | `rowsOf` 改为从 `[]any` 取视图（原来硬断言 `[][]any`，等于把不可编码的形状写进测试） |
+| 新增门禁 | `TestResultWireEncodable`：对 `GET`（有值）/ 缺键（`null`）/ `KEYS *`（数组）三种结果各做一次 gob 编码 + 解码，把这条约束从 E2E 前移到插件单测 |
+| 文档 | 04 §4.2 补写"容器只写 `[]any`，不要写别的具体切片"，并给出 `db.query` 的正确形状 |
+
+结论：这正是真实后端 E2E 该有的收益——**能力对、通道对，却在编码层把结果与错误原文一起丢掉**（N16 的隐形失效），只有真连真跑才看得见。也暴露出以前没人写下来的一条出参约束：gob 只认注册过的具体类型。

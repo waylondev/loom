@@ -153,6 +153,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 ### 4.2 出参约定（返回值形状）
 
 - `Invoke` 返回**任意 JSON 友好值**（`map[string]any` / `[]any` / 标量），形状与 manifest `output_schemas` 一致。宿主只搬运、不解释（`InvokeResult.Result any` 经 gob 传输，`map[string]any` / `[]any` 已在 `sdk/types` 注册）。
+- **容器只写 `[]any`，不要写别的具体切片**：返回值经 net/rpc（gob）传回宿主，而 `sdk/types` 只注册了 `map[string]any` 与 `[]any` 两种具体类型。把 `[][]any`、`[]string` 之类塞进 `map[string]any` 的 interface{} 值，gob 会拒绝（`gob: type not registered for interface`），宿主侧只看到 `reading body unexpected EOF` —— **能力结果和错误原文一起丢失**（N16 的隐形杀手，09 §8.19 是一次真实发作）。`db.query` 的正确形状是 `{columns: []any(string…), rows: []any(每行 []any), row_count: int}`。
 - **`db.query` / `db.write` 的区别是结果形态，不是权限**：`db.query` 返回 `{columns, rows, row_count}`，`db.write` 返回 `{affected}`。写命令走 query 通道同样执行——不存在"通道即权限"（ADR-027）。
 - **`affected` 是该次执行在目标系统中造成的变更行数**：多语句为各语句之和，级联/触发器副作用是否计入由数据库语义决定（SQLite `total_changes()` 计入，PG `CommandTag` 只计顶层语句）。插件必须取真实总量——**不得只取最后一条语句的计数**（`database/sql` 的 `RowsAffected()` / `conn.Exec` 的 tag 在多语句时只保留最后一条）。无法取得时给 0，不猜。
 - **`db.schema` 返回表/视图清单 + 列定义（ADR-036）**：`{tables: [{name, kind, schema?, columns: [{name, type}]}]}`。列名与类型取自目标系统自身元数据（SQLite `PRAGMA table_info`、PG `information_schema.columns`），**不做跨引擎归一化**——类型是原生的，语义归驱动。后端无列概念（如 Redis 的 key）时 `columns` 留空。
