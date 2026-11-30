@@ -18,7 +18,7 @@ import (
 	"net/rpc"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // Client 包装已 dispense 的 rpc.Client。

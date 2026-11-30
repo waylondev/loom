@@ -1,9 +1,9 @@
-module github.com/loom-cli/loom-plugin-db-file
+module github.com/waylondev/loom/plugins/db-file
 
 go 1.26.11
 
 require (
-	github.com/loom-cli/loom-sdk v0.0.0
+	github.com/waylondev/loom/sdk v0.0.0
 	modernc.org/sqlite v1.52.0
 )
 
@@ -31,4 +31,4 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace github.com/loom-cli/loom-sdk => ../../sdk
+replace github.com/waylondev/loom/sdk => ../../sdk

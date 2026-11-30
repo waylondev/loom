@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/registry"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // newSchemaCmd: `loom schema [service] [plugin <plugin>]`（03 §4.1 权威）。

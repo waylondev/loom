@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // newImpl 构造测试用 impl（临时目录）。

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom/internal/registry"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // TestManifestDrift 覆盖"登记元数据 ↔ manifest 自述"的对账（ADR-053）。

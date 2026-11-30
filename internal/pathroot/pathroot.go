@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // Within 归一化目标路径并校验其落在 root 内，返回归一化后的路径。

@@ -12,7 +12,7 @@
 loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）是一个极简 Go 二进制；插件（plugin）是以子进程方式运行的协议适配器。宿主把 DB、MQ、文件等异构协议编织成统一的、Agent 可直接消费的 JSON 信封 CLI。
 
 - 本项目名 `loom`；宿主二进制与命令均为 `loom`。
-- SDK 独立 module：`github.com/loom-cli/loom-sdk`。
+- SDK 独立 module：`github.com/waylondev/loom/sdk`。
 - 三类角色：**Agent 调用方**、**宿主运维方**、**第三方插件开发者**。
 
 ---
@@ -62,7 +62,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 验收标准 |
 |---|
-| 第三方插件仅需导入 `github.com/loom-cli/loom-sdk`，不依赖宿主内部包 |
+| 第三方插件仅需导入 `github.com/waylondev/loom/sdk`，不依赖宿主内部包 |
 | 插件实现对应 kind 的窄接口 + 1 个 `plugin.yaml` manifest，放入插件目录即被自动发现 |
 | 从 SDK 生命周期方法到 `plugin.Serve` 全部由 SDK 承载；插件作者不写 gRPC/传输层代码 |
 

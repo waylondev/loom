@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	loomrt "github.com/loom-cli/loom/internal/runtime"
+	loomrt "github.com/waylondev/loom/internal/runtime"
 )
 
 // Manifest 是插件自述（04 §3 权威）。

@@ -29,20 +29,24 @@ const (
 
 // goModTemplate 生成骨架 go.mod（module + require loom-sdk + replace 占位）。
 //
-// replace 用环境变量 LOOM_SDK_PATH 或相对路径占位；作者在 loom 仓库内开发时
-// 用 go.work 自动解析，无需 replace；独立开发时把 <LOOM_SDK_PATH> 换成 sdk 目录。
+// module 路径是占位（`example.com/...`）：作者发布自己的插件时改成自己的仓库路径。
+// SDK 已经是可 `go get` 的 module（ADR-056，tag `sdk/vX.Y.Z`），但骨架默认仍写
+// `v0.0.0` + 注释掉的 `replace` —— 因为 `plugin init` 在离线/仓库内也要能 build，
+// 不能默认依赖去 proxy 拉一个刚打的 tag；要直接依赖已发布版本时把 require 改成
+// `github.com/waylondev/loom/sdk v0.3.0` 并删掉 replace。
 func goModTemplate(kind, driver string) string {
 	return strings.NewReplacer(phKind, kind, phDriver, driver, phSDKV, sdkVersionConst(),
-		"{GOVER}", goDirectiveVersion()).Replace(`module github.com/loom-cli/loom-plugin-{KIND}-{DRIVER}
+		"{GOVER}", goDirectiveVersion()).Replace(`module example.com/loom-plugin-{KIND}-{DRIVER}
 
 go {GOVER}
 
-require github.com/loom-cli/loom-sdk v0.0.0
+require github.com/waylondev/loom/sdk v0.0.0
 
-// SDK 的对外版本在 manifest 的 sdk_version 字段（{SDKV}）里声明；go.mod 的版本号
-// 只是占位（Go 版本必须是 vX.Y.Z 形式，0.2.0 会被 go 解析器拒绝）。
-// 独立开发时取消注释，指向本机 loom-sdk 目录（在 loom 仓库内用 go.work 可省略）：
-// replace github.com/loom-cli/loom-sdk => /path/to/loom/sdk
+// SDK 的协议版本在 manifest 的 sdk_version 字段（{SDKV}）里声明；go.mod 的版本号
+// 只是占位。两种接法二选一：
+//   1) 依赖已发布的 SDK：把上面 require 改成 github.com/waylondev/loom/sdk v0.3.0
+//   2) 指向本机 SDK 目录（在 loom 仓库内开发可省略，go.work 会自动解析）：
+// replace github.com/waylondev/loom/sdk => /path/to/loom/sdk
 `)
 }
 
@@ -191,8 +195,8 @@ import (
 	"os"
 	"sync"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 const (
@@ -424,8 +428,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	loomtest "github.com/loom-cli/loom-sdk/testing"
-	"github.com/loom-cli/loom-sdk/types"
+	loomtest "github.com/waylondev/loom/sdk/testing"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // TestHostInvoke 用 sdk/testing 的 mock host 走宿主视角的调用序列：

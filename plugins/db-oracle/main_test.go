@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // TestManifestContract manifest 自述必须满足宿主 registry.Validate 的 fail-closed 要求。

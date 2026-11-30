@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/envelope"
 )
 
 // rootCtx 是全部命令 ctx 的父（N14：收到 SIGINT/SIGTERM → 取消在途调用）。

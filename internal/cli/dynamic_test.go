@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom/internal/registry"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // TestArrayValuesItemTypes 断言 array 入参的一等公民语义（ADR-043）：

@@ -5,7 +5,7 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/loom-cli/loom/internal/config"
+	"github.com/waylondev/loom/internal/config"
 )
 
 // loadConfig 读取配置文件（缺失则返回空配置，不视为错误）。

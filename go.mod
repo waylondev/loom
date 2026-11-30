@@ -1,12 +1,12 @@
-module github.com/loom-cli/loom
+module github.com/waylondev/loom
 
 go 1.26.11
 
-replace github.com/loom-cli/loom-sdk => ./sdk
+replace github.com/waylondev/loom/sdk => ./sdk
 
 require (
 	github.com/hashicorp/yamux v0.1.2
-	github.com/loom-cli/loom-sdk v0.0.0-00010101000000-000000000000
+	github.com/waylondev/loom/sdk v0.0.0-00010101000000-000000000000
 	github.com/spf13/cobra v1.10.2
 	github.com/zalando/go-keyring v0.2.8
 	gopkg.in/yaml.v3 v3.0.1

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom/internal/audit"
+	"github.com/waylondev/loom/internal/audit"
 )
 
 // TestAuditWiringWriteEvents 端到端验证写命令的审计接线（05 §4 触发点②）：

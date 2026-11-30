@@ -1,4 +1,4 @@
-module github.com/loom-cli/loom-sdk
+module github.com/waylondev/loom/sdk
 
 go 1.26.11
 

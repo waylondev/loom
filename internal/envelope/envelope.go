@@ -9,7 +9,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // EnvelopeSchemaVersion 是信封形状代号（ADR-050）。

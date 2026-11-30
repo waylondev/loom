@@ -25,9 +25,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/redis/go-redis/v9"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 const (

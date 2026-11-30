@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // TestNormalizeDSNMultiStatements 断言 DSN 强制多语句放行（完整客户端语义），

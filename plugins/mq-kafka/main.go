@@ -24,11 +24,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/plugin"
-	"github.com/loom-cli/loom-sdk/types"
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
 	"github.com/segmentio/kafka-go/sasl/scram"
+	"github.com/waylondev/loom/sdk/plugin"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 const (

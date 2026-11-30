@@ -66,13 +66,13 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 
 ## 4. 测试：无 loom 跑单测
 
-`main_test.go` 用 `github.com/loom-cli/loom-sdk/testing` 的 **mock host**，
+`main_test.go` 用 `github.com/waylondev/loom/sdk/testing` 的 **mock host**，
 在**不启动真实 loom 宿主**的情况下，以宿主视角调用你的实现：
 
 ```go
 import (
-    loomtest "github.com/loom-cli/loom-sdk/testing"
-    "github.com/loom-cli/loom-sdk/types"
+    loomtest "github.com/waylondev/loom/sdk/testing"
+    "github.com/waylondev/loom/sdk/types"
 )
 
 func TestQuery(t *testing.T) {

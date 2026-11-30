@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loom-cli/loom-sdk/types"
-	"github.com/loom-cli/loom/internal/audit"
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/credentials"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/registry"
-	"github.com/loom-cli/loom/internal/runtime"
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/audit"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/credentials"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
+	"github.com/waylondev/loom/internal/runtime"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // session 是一次能力调用的完整执行上下文。

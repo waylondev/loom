@@ -148,7 +148,7 @@ instances:
 
 ### ADR-007 多模块仓库：go.work 组织
 
-- **决策**：host（`./`）、sdk（`./sdk`，module `github.com/loom-cli/loom-sdk`）、各插件（`./plugins/*` 独立 module）用 `go.work` 串联。宿主模块 require loom-sdk——`sdk/types` 是**唯一共享类型源**（gob 线上类型），禁止复制类型定义。插件只 require SDK + 协议驱动，不依赖宿主内部包。
+- **决策**：host（`./`）、sdk（`./sdk`，module `github.com/waylondev/loom/sdk`）、各插件（`./plugins/*` 独立 module）用 `go.work` 串联。宿主模块 require loom-sdk——`sdk/types` 是**唯一共享类型源**（gob 线上类型），禁止复制类型定义。插件只 require SDK + 协议驱动，不依赖宿主内部包。
 - **理由**：宿主内部包可自由重构；SDK 契约稳定；插件独立发布（SemVer 解耦）；gob 靠字段名匹配，复制类型必然漂移。
 - **依赖方向**：`host → sdk ← plugins`；`plugins → (sdk, 协议驱动)`；`plugins ⇏ host`。
 
@@ -731,6 +731,30 @@ instances:
   - 让结果先过一遍 JSON（`Marshal`/`Unmarshal`）再上 wire → 多一次序列化，还顺手改掉数值类型与二进制字段语义（base64 字符串会被再当字符串处理一遍）。
 - **代价**：每次调用多一次反射遍历（结果通常几十 KB，微秒级）；容器被重建一次（插件此后修改原 map 不再影响已返回结果——本来也要进编码拷贝，无实际语义差）。插件侧继续按 `[]any` 直出（`db-redis` 就是这么写的）属于"形状映射"，与本 ADR 的 wire 兜底是**分层**而非重复（AGENTS §6.1.1）。
 - **实测**（本机，2026-11-30，miniredis 作 RESP 服务端；CI 用真实 `redis:7`）：修复前 `db query --sql "GET lo:ci"` → `GENERIC` + `reading body unexpected EOF`，插件 stderr 为 `gob: type not registered for interface: [][]interface {}`；加 `Canonical` 后 `"rows":[["hello"]]`、`KEYS lo:*` 四行、写通道 `affected` 1/2 均不变。`sdk/types` 的 `TestCanonicalMakesAnyJSONValueWireSafe` 先断言"未规整的 `[][]any` 必然编码失败"（防止有人把 `Canonical` 当冗余删掉），再断言规整后可 round-trip。
+
+### ADR-056 module 身份对齐实际托管地址：SDK 变成真的可 `go get`（`github.com/waylondev/loom/sdk`）
+
+- **背景**：三个 module 的 `module` 声明都写的是 `github.com/loom-cli/...`，而代码实际托管在 `github.com/waylondev/loom`。Go 的 module 解析要求 **import path 前缀 == 仓库地址**（或由 vanity import 提供 `go-import` 元数据），于是：
+  ```
+  go: github.com/loom-cli/loom-sdk@v0.2.0: invalid version: git ls-remote -q origin ... exit status 128
+  ```
+  实测 `git ls-remote https://github.com/loom-cli/loom-sdk` 匿名返回 404（该仓库不存在）。后果不是"文档没写清"，而是**第三方作者的第一个动作（`go get` SDK）直接失败**，只能靠 `replace` 指向别人本机的目录（09 §7 #10）。首发时把 `sdk/v0.2.0` 打成 tag 也没解决问题——tag 指向的 go.mod 里 module 声明仍是那条不存在的路径。
+- **决策**：module 身份**一律改成真实地址**，不再维护一个实际上不存在的组织名：
+  | module | 旧 | 新 |
+  |---|---|---|
+  | 宿主 | `github.com/loom-cli/loom` | `github.com/waylondev/loom` |
+  | SDK | `github.com/loom-cli/loom-sdk` | `github.com/waylondev/loom/sdk` |
+  | 第一方插件 | `github.com/loom-cli/loom-plugin-<kind>-<driver>` | `github.com/waylondev/loom/plugins/<dir>` |
+  - SDK 随仓库打 `sdk/vX.Y.Z` tag（本次 `sdk/v0.3.0`，上一枚 `sdk/v0.2.0` 作废，因为它的 module 声明是旧路径），外部作者可以 `require github.com/waylondev/loom/sdk v0.3.0`，无需 replace。
+  - 仓库内（宿主、10 个插件、`plugin init` 骨架）继续用 `require v0.0.0` + `replace => ./sdk` / `../../sdk`：**单一事实源留在工作树里**，本地与 CI 都不依赖"是否已经有个可用的 tag"，也让 monorepo 内的改动不需要先发版才能被自己引用。
+  - 插件仍以**二进制**分发（`loom-plugin-<kind>-<driver>`），module 路径只是构建期身份，不承诺 `go get`；宿主同理（用户拿归档，不 `go install`）。
+  - 契约面零变化：信封字段、退出码、能力名、错误码、manifest `sdk_version`（协议版本仍是 `0.2.0`）**都不动**。协议版本 ≠ module 版本。
+- **为什么不是别的**：
+  - **vanity import**（自建域名 + `go-import` meta）：要域名、HTTPS 托管、长期运维，收益只是"保住一个从没人用过的旧名字"；而旧名字的失效本身就是问题的一部分。
+  - **另建 `loom-cli/loom-sdk` 镜像仓库**：两份 SDK 源码就是第二真相（AGENTS §1 DRY），还要额外的账号与同步流程；同步一停，外部作者拿到的就是旧代码。
+  - **维持现状 + 写清楚的 replace 说明**：已在 09 §7 #10 里试过一轮——那不是可用分发，是"让每个新作者先做一次手工手术"。
+- **代价**：一次全量 import 路径改名（74 个文件：11 个 `go.mod`、宿主与插件源码 import、`-X` 注入符号、CI 与发布脚本、docs）；`sdk/v0.2.0` 作废，需要重新打 `sdk/v0.3.0`；已经 clone 过的第三方仓库要改一行 import 前缀。对外可见行为无变化。
+- **实测**：改名后宿主 `go build` / `go vet` / `go test ./...` 全绿，10 个插件 module 与 SDK 各自 `go test` 全绿；`sdk/v0.3.0` tag 上 `go get github.com/waylondev/loom/sdk@v0.3.0` 经 `goproxy.cn` 成功解析，外部最小 module 能编译并调用 `types.Canonical`（09 §8.25）。
 
 ## 6. 架构对需求的覆盖自查
 

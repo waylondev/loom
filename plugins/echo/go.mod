@@ -1,8 +1,8 @@
-module github.com/loom-cli/loom-plugin-echo
+module github.com/waylondev/loom/plugins/echo
 
 go 1.26.11
 
-require github.com/loom-cli/loom-sdk v0.0.0
+require github.com/waylondev/loom/sdk v0.0.0
 
 require (
 	github.com/fatih/color v1.13.0 // indirect
@@ -21,4 +21,4 @@ require (
 	google.golang.org/protobuf v1.36.6 // indirect
 )
 
-replace github.com/loom-cli/loom-sdk => ../../sdk
+replace github.com/waylondev/loom/sdk => ../../sdk

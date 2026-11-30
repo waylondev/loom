@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/loom-cli/loom-sdk/types"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // fakeDB 是一个 Handler 实现：只实现 db.query / db.schema，不实现 db.write。

@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/loom-cli/loom/internal/cli"
+	"github.com/waylondev/loom/internal/cli"
 )
 
 func main() {

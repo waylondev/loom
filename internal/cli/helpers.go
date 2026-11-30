@@ -6,10 +6,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/loom-cli/loom-sdk/types"
-	"github.com/loom-cli/loom/internal/config"
-	"github.com/loom-cli/loom/internal/envelope"
-	"github.com/loom-cli/loom/internal/registry"
+	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // jsonUnmarshal 解码 JSON（供 audit 等命令复用）。
