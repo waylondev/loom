@@ -21,6 +21,8 @@
 | cache | memory |
 | echo | echo |
 
+- `db-postgres`：空结果集返回 `"rows":[]`（此前为 `null`，破坏"数组恒为数组"；由真实后端 E2E 抓到，09 §8.22）
+
 ### 生态与运维
 - `loom plugin init / build / install / uninstall / check / adopt`；`status` 对账（孤儿、漂移、manifest 漂移）
 - 插件 SHA-256 完整性校验（spawn 前）；凭据 provider 链（fail-closed，明文不入插件 env）
@@ -30,7 +32,9 @@
 - `ci.yml`：三平台 build + vet + test + 体积断言（<10MB）+ golden、`govulncheck`、插件隔离 grep、`FuzzWithin` 冒烟
 - `e2e-backends`：真实 PostgreSQL / MySQL / Redis 容器上的最小闭环（连/读/写/错误原文/协议契约）
 - 失败即 **GitHub annotation**（`scripts/ci-go-test.sh`、`scripts/acceptance-backend.sh`），CI 日志需登录也能定位
-- tag `v*` → `release.yml` 三平台打包（宿主 + 全部插件同包）+ `SHA256SUMS.txt` + GitHub Release
+- tag `v*` → `release.yml` 五档矩阵打包（宿主 + 全部插件同包）+ `SHA256SUMS.txt` + GitHub Release
+- `plugin-scaffold` job：`plugin init` 骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`，工具链可用性由 CI 盯着
+- SDK 作为独立 module 随版本打 `sdk/vX.Y.Z` tag，外部插件作者可直接 `require`（本次 `sdk/v0.2.0`）
 
 ### 已知边界（不当"已实现"讲）
 - Kafka / Oracle / MQTT 的真实服务端断言未闭环（docs/09 §7 #1/#2）
