@@ -167,16 +167,33 @@ func (s *session) fail(code, msg string) *envelope.Envelope {
 //
 // 审计是**可观测记录**，不是授权层：打开失败或写失败都不阻断调用，只在
 // Healthy() 里反映降级（doctor/审计自检可观测）。detail 在 audit.Store 侧统一脱敏。
-func (s *session) auditLog(ev audit.EventType, detail string) {
+// ensureAudit 惰性打开审计文件；打开失败时静默降级为无审计（不阻断调用）。
+func (s *session) ensureAudit() *audit.Store {
 	if s.audit == nil {
 		st, err := audit.New(filepath.Join(s.env.home, "audit.jsonl"))
 		if err != nil {
-			// 打开失败：本会话静默降级为无审计（不阻断调用，不反复重试）
-			return
+			return nil
 		}
 		s.audit = st
 	}
-	s.audit.Log(ev, s.instance, s.pluginID, s.capability, detail)
+	return s.audit
+}
+
+func (s *session) auditLog(ev audit.EventType, detail string) {
+	st := s.ensureAudit()
+	if st == nil {
+		return
+	}
+	st.Log(ev, s.instance, s.pluginID, s.capability, detail)
+}
+
+// auditOutcome 记录**结果**事件（附带耗时与退出码，ADR-054）。
+func (s *session) auditOutcome(ev audit.EventType, detail string, durationMS int64, exitCode int) {
+	st := s.ensureAudit()
+	if st == nil {
+		return
+	}
+	st.LogOutcome(ev, s.instance, s.pluginID, s.capability, detail, durationMS, exitCode)
 }
 
 // connConfig 组装连接描述符。
@@ -309,12 +326,25 @@ func resolveInlineRef(v string) (string, error) {
 //   - Connect 失败 → CONNECT_FAILED(5)（插件可返回更具体的码）；
 //   - 能力返回错误 → 插件错误码原样透传（含驱动自身的权限/语法错误）。
 func (s *session) runInvoke(params map[string]any, write bool, detail string) *envelope.Envelope {
+	start := time.Now()
+	// ADR-054：非写调用也进审计（触发点④），调用与写路径同一对事件形状。
 	if write {
 		s.auditLog(audit.EventWriteInvoke, detail)
+	} else {
+		s.auditLog(audit.EventInvoke, detail)
+	}
+	// resultEvent 是本路径的结果事件名（写/非写各一套，互不混用）。
+	resultEvent := audit.EventInvokeResult
+	if write {
+		resultEvent = audit.EventWriteResult
+	}
+	failed := func(code, msg string) *envelope.Envelope {
+		s.auditOutcome(resultEvent, "failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code))
+		return s.fail(code, msg)
 	}
 	connCfg, cerr := s.connConfig()
 	if cerr != nil {
-		return s.fail("CREDENTIAL_NOT_FOUND", cerr.Error())
+		return failed("CREDENTIAL_NOT_FOUND", cerr.Error())
 	}
 
 	cl, serr := runtime.Spawn(s.ctx, runtime.Options{
@@ -323,31 +353,27 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		ExtraEnv:   s.extraEnv,
 	})
 	if serr != nil {
-		return s.fail(typesCode(serr), typesMsg(serr))
+		return failed(typesCode(serr), typesMsg(serr))
 	}
 	defer cl.Close()
 
 	if s.needConnect {
 		if err := cl.RPC().Connect(s.ctx, s.instance, connCfg); err != nil {
-			return s.fail(connectCode(err), err.Error())
+			return failed(connectCode(err), err.Error())
 		}
 	}
+	start = time.Now() // 结果事件的耗时只算"这一次调用"，不含拉起与建连
 	res, err := cl.RPC().InvokeOn(s.ctx, s.instReq(), s.capability, params)
 	if err != nil {
-		if write {
-			s.auditLog(audit.EventWriteResult, "failed: "+typesMsg(err))
-		}
-		return s.fail(typesCode(err), typesMsg(err))
+		return failed(typesCode(err), typesMsg(err))
 	}
 	// ADR-006：先回收进程（管道 EOF 排空全部输出）再判 stdout 污染，
 	// 避免"RPC 先返回、污染数据后到"的竞态漏判。
 	cl.Kill()
 	if ok, why := cl.StdoutOK(); !ok {
-		return s.fail("PLUGIN_CRASHED", why)
+		return failed("PLUGIN_CRASHED", why)
 	}
-	if write {
-		s.auditLog(audit.EventWriteResult, "ok")
-	}
+	s.auditOutcome(resultEvent, "ok", time.Since(start).Milliseconds(), envelope.ExitOK)
 	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
 }
 

@@ -29,6 +29,8 @@ const (
 	EventBoundaryDeny   EventType = "boundary_deny"   // 声明式边界拒绝（如 PATH_VIOLATION）
 	EventWriteInvoke    EventType = "write_invoke"    // 写调用（结果由目标系统决定）
 	EventWriteResult    EventType = "write_result"    // 写结果
+	EventInvoke         EventType = "invoke"          // 非写能力调用（db.query / mq.consume / file.open…，ADR-054）
+	EventInvokeResult   EventType = "invoke_result"   // 非写能力调用的结果（含 duration_ms / exit_code，ADR-054）
 	EventCredentialLoad EventType = "credential_load" // 凭据装载
 )
 
@@ -41,8 +43,13 @@ type Record struct {
 	Plugin   string    `json:"plugin,omitempty"`
 	Command  string    `json:"command,omitempty"`
 	Detail   string    `json:"detail,omitempty"`
-	PrevHash string    `json:"prev_hash,omitempty"`
-	Hash     string    `json:"hash,omitempty"`
+	// DurationMS / ExitCode 只出现在**结果**事件（write_result / invoke_result）；
+	// 用指针是为了让"没有这两项"的老记录在链式哈希里保持原样（缺字段 ≠ 0），
+	// 否则历史审计文件在升级后会全部校验失败（ADR-054）。
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	PrevHash   string `json:"prev_hash,omitempty"`
+	Hash       string `json:"hash,omitempty"`
 }
 
 // Store 审计存储。
@@ -107,16 +114,19 @@ func tailHash(path string) (string, error) {
 	// lastHash 恒为空 → 每个新进程追加的首条记录 prev_hash 为空，链被切断。
 	// 单进程内写完再校验看不到这个 bug（链尾由内存维护），只有跨进程续写才暴露。
 	last = strings.TrimRight(last, "\r\n")
-	// 定位最后一行
-	for i := len(last) - 1; i >= 0; i-- {
-		if last[i] == '\n' {
-			line := last[i+1:]
-			var r Record
-			if err := json.Unmarshal([]byte(line), &r); err == nil && r.Hash != "" {
-				return r.Hash, nil
-			}
-			return "", nil
-		}
+	// 定位最后一行。**文件里只有一条记录时没有内部换行**——此时整段就是那条记录，
+	// 必须按整段解析；否则 assert 单条记录的场景（第一次运行只写了一行）
+	// 会让下一个进程的链尾取空、链被切断。
+	line := last
+	if i := strings.LastIndex(last, "\n"); i >= 0 {
+		line = last[i+1:]
+	} else if size > chunk {
+		// 尾部块内无换行且文件大于一块：最后一条记录跨出了块，无法安全解析。
+		return "", nil
+	}
+	var r Record
+	if err := json.Unmarshal([]byte(line), &r); err == nil && r.Hash != "" {
+		return r.Hash, nil
 	}
 	return "", nil
 }
@@ -154,6 +164,25 @@ func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
 	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: sanitize(detail)}
 	if err := s.lockedAppend(r); err != nil {
 		s.ok = false // 审计通道降级：Healthy() 反映，供 doctor/审计自检
+	}
+}
+
+// LogOutcome 写一条**带结果指标**的审计记录（结果事件：耗时 + 进程退出码，ADR-054）。
+//
+// 与 Log 的唯一差别是多两个结构化字段；exit_code 与信封的 exit_code 同源
+// （envelope.ExitForError 的映射），因此审计里的一次结果可以和三处对账：
+// 信封、进程退出码、审计记录。
+func (s *Store) LogOutcome(ev EventType, instance, plugin, command, detail string, durationMS int64, exitCode int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dur := durationMS
+	code := exitCode
+	r := &Record{
+		Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: sanitize(detail),
+		DurationMS: &dur, ExitCode: &code,
+	}
+	if err := s.lockedAppend(r); err != nil {
+		s.ok = false
 	}
 }
 

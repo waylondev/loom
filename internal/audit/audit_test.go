@@ -1,8 +1,12 @@
 package audit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -218,4 +222,84 @@ func TestChainSurvivesReopen(t *testing.T) {
 	if count != 3 {
 		t.Errorf("expected 3 records, got %d", count)
 	}
+}
+
+// TestLogOutcomeCarriesMetrics ADR-054：结果事件带 duration_ms / exit_code，且链仍完整。
+func TestLogOutcomeCarriesMetrics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	s.Log(EventInvoke, "demo", "db-postgres", "db.query", "SELECT 1")
+	s.LogOutcome(EventInvokeResult, "demo", "db-postgres", "db.query", "failed: syntax error", 42, 4)
+	if !s.Healthy() {
+		t.Fatal("store should be healthy")
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d", len(lines))
+	}
+	var rec Record
+	if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if rec.Event != EventInvokeResult {
+		t.Errorf("event = %q, want invoke_result", rec.Event)
+	}
+	if rec.DurationMS == nil || *rec.DurationMS != 42 {
+		t.Errorf("duration_ms = %v, want 42", rec.DurationMS)
+	}
+	if rec.ExitCode == nil || *rec.ExitCode != 4 {
+		t.Errorf("exit_code = %v, want 4", rec.ExitCode)
+	}
+	if _, bad, err := s.Verify(); err != nil {
+		t.Fatalf("verify: %v (line %d)", err, bad)
+	}
+}
+
+// TestLegacyRecordStaysVerifiable 缺字段 ≠ 0：不带指标的记录不得因为新增字段而改变哈希。
+//
+// 这两行是用**旧版本**（无 duration_ms/exit_code）写出的真实记录格式；
+// 升级后 Verify 必须原样通过，否则历史审计文件会一夜之间全部"被篡改"。
+func TestLegacyRecordStaysVerifiable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	legacy := []string{
+		`{"version":1,"time":"2026-11-01T00:00:00Z","event":"write_result","instance":"demo","plugin":"db-file","command":"db.write","detail":"ok","prev_hash":"","hash":"` + legacyHash(t, `{"version":1,"time":"2026-11-01T00:00:00Z","event":"write_result","instance":"demo","plugin":"db-file","command":"db.write","detail":"ok"}`) + `"}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(legacy, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write legacy audit: %v", err)
+	}
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if count, bad, err := s.Verify(); err != nil {
+		t.Fatalf("legacy record must verify: %v (line %d)", err, bad)
+	} else if count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+	// 新记录也必须接在这条老链尾后面
+	s.Log(EventInvoke, "demo", "db-file", "db.query", "SELECT 1")
+	if count, bad, err := s.Verify(); err != nil {
+		t.Fatalf("chain across legacy tail: %v (line %d)", err, bad)
+	} else if count != 2 {
+		t.Errorf("count = %d, want 2", count)
+	}
+}
+
+// legacyHash 按"不含 hash / prev_hash"的载荷算一条记录的链哈希（与 compactJSON 同规）。
+func legacyHash(t *testing.T, payload string) string {
+	t.Helper()
+	var r Record
+	if err := json.Unmarshal([]byte(payload), &r); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	sum := sha256.Sum256([]byte(compactJSON(&r)))
+	return hex.EncodeToString(sum[:])
 }
