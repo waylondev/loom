@@ -150,7 +150,7 @@ const (
 
 - 交付：go.work、host 二进制（`loom version`/`loom schema` 可跑）、sdk Serve、echo 插件、信封、体积基线。
 - 验收：
-  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（M1 实测 6,279,168 B；当前 7,222,784 B ≈ 6.89 MiB（Go 1.26.11，含 `plugin init` 的 `go/format`），见 09 §1，ADR-011）
+  - [x] `go build -ldflags="-s -w"` 后 `loom version` 输出信封；空载体积 <10MB（M1 实测 6,279,168 B；当前见 09 §1，ADR-011）
   - [x] `loom schema` 列出 echo 服务；`loom schema echo.echo` 输出 draft-07（$schema/properties/required/output/instances，ADR-016）
   - [x] `loom status` 显示插件 discovered/ready（生命周期状态机）
   - [x] 信封字段/退出码符合 03；stdout 单行 JSON（测试断言）

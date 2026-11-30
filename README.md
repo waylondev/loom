@@ -305,7 +305,7 @@ cd plugins/db-file; go test ./...; cd ..\..
 
 # 体积门禁（I9：<10MB）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.89 MiB（7,222,784 B，Go 1.26.11，2026-11-29 重建）
+(Get-Item loom.exe).Length / 1MB      # 当前实测 6.90 MiB（7,232,000 B，Go 1.26.11，2026-11-30 重建；权威数值见 docs/09 §1）
 
 # 完整客户端验收
 bash scripts/acceptance-db.sh sqlite
