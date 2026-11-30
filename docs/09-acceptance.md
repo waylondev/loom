@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。**本行是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
+| 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同，**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -22,7 +22,7 @@
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；真实 PG 经 Neon E2E 已验证；MySQL / Oracle / MQTT 代码+单测绿，真实服务端 E2E 待环境 |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端 E2E 部分待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 4 事件接线 + 哈希链 verify；三平台 CI 由 `ci.yml` 覆盖，云端结果待实跑） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；MySQL 已由 CI `e2e-backends` 覆盖，Kafka/Oracle/MQTT 真实服务端仍待环境）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 五个 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / e2e-backends，均实跑全绿）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
@@ -547,3 +547,27 @@ CI 侧（`release.yml`，tag `v*` 触发）矩阵为 linux/amd64、linux/arm64�
 第 1 轮暴露的另一个问题更值得记住：**打包脚本失败时 Actions 只给 "Process completed with exit code 1"**，job logs 需登录。故 `release.yml` 的打包步骤改为收 `pkg.log`、失败时把尾部 40 行逐条发成 `::error::` annotation——第 2 轮正是靠这条 annotation 一次拿到 `unbound variable` 原文，省掉一整轮猜测。
 
 防复发：`TestShellScriptsBraceVarsBeforeMultibyte`（`internal/cli/release_script_test.go`）扫描 `scripts/*.sh`，任何 `$VAR` 紧跟非 ASCII 字节即失败。这条规矩之所以能进 CI 门禁，是因为它属于"契约（脚本必须能在三平台 bash 上跑）"，不是某次实现的临时补丁。
+
+### 8.24 首发 Release 已上线（`v0.1.0`）
+
+tag `v0.1.0`（提交 `fafe38c`）触发 `release.yml`，五档打包 + `publish` 全绿，Release 页已发布：
+
+<https://github.com/waylondev/loom/releases/tag/v0.1.0>
+
+| 资产 | 大小 | 原生自检 |
+|---|---|---|
+| `loom-0.1.0-linux-amd64.tar.gz` | 61,012,773 B | 解包后 `loom version` = 0.1.0（CI 与本机各验一次） |
+| `loom-0.1.0-linux-arm64.tar.gz` | 55,179,835 B | 交叉编译（无原生执行） |
+| `loom-0.1.0-darwin-arm64.tar.gz` | 57,485,631 B | CI 在 macOS ARM64 runner 上解包执行 `loom version` 通过 |
+| `loom-0.1.0-darwin-amd64.tar.gz` | 62,070,514 B | 交叉编译（runner 为 ARM64，跑不了 x86 产物） |
+| `loom-0.1.0-windows-amd64.tar.gz` | 62,512,401 B | CI 在 Windows runner 上解包执行 `loom version.exe` 通过 |
+| `SHA256SUMS.txt` | 483 B | 五行、格式统一（`<hash>  <name>`，无 coreutils 的 `*` 标记） |
+
+外部复核（不经 CI，直接从公开链接下载）：
+
+- `loom-0.1.0-linux-amd64.tar.gz` 下载后 `sha256sum` = `668d32db9b75b865209de4c01b77a68e606ee9ed226435d69bc3f7a5cc01470a`，与 `SHA256SUMS.txt` 该行逐字一致
+- 解包：`./loom` 为 7,217,314 B（≈6.88 MiB，<10MB 门禁），`plugins/` 下正好 10 个 `loom-plugin-*`
+- `./loom version` → `{"envelope_version":1,"ok":true,...,"result":{"go":"go1.26.11","version":"0.1.0"},"exit_code":0}`：信封版本化（ADR-050）、版本注入（`-X internal/cli.version`）、单行信封三者同时成立
+- `./loom init` 在全新 `$LOOM_HOME` 下生成 `config.yaml` + `plugins/`（空目录），安装路径闭环
+
+已知遗留：`SHA256SUMS.txt` 的行序是 `sort` 的字典序（`windows` 排在最前），不是按平台名习惯排序——纯粹观感，校验不受影响；`sdk/v0.2.0` tag 存在但不可 `go get`（§7 #10）。
