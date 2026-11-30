@@ -176,6 +176,27 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - **保留 flag**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留，插件 `configSchema` 不得声明同名（ADR-009/04 §3.6）。
 - `--output`：本版本仅 `json`（默认）；人类阅读用 `LOOM_HUMAN=1` 把人类摘要写 stderr，stdout 仍信封。
 
+### 5.1 非信封输出：`--help` 与用法文本
+
+**`--help` / `-h` / 用法错误的提示文本一律写 stderr，stdout 保持 0 字节**（`root.SetOut(os.Stderr)`）。这是本契约里唯一的"人读文本"，它存在是为了人，不是为了让 agent 解析：
+
+- agent 的自省入口是 `loom schema`（§4，机读 JSON Schema），**不是 `--help`**。help 的措辞、排版、参数顺序都不承诺稳定，任何自动化不得解析它。
+- 用法错误的信封走正常失败路径（`BAD_ARGUMENT`，exit 2）；help 是显式请求，因此 exit 0 且不出信封——**这两者不要混**：agent 想"看用法"应先 `schema`，想"确认我参数写错"看失败信封的 `error.code`。
+- 实测口径（回归测试 `TestHelpGoesToStderr`）：`loom --help` → stdout `0` 字节 / stderr 非空 / exit 0；`loom db query --help` 同。
+
+### 5.2 顺序与确定性
+
+- **结果行序由目标系统决定，宿主不改写**（`db.query` 的行序由 SQL/服务端决定，`file.list` 由目录实现决定）。要稳定顺序请在目标系统侧施加（`ORDER BY`），而不是指望 loom 排一遍——排序会掩盖服务端真实行为，并让"两次调用结果不同"变得不可解释。
+- **宿主自己合成的结构必须稳定排序**：`schema` 的属性名、`status` 的插件/实例列表、`plugin install`/`adopt` 的差集、审计键等都按字典序或既定主轴输出，便于 diff 与缓存。
+- **`metrics.duration_ms` 是非确定值**：每次调用都在变，它不是契约的一部分，agent 不得据此做断言（要性能基线就自己采样）。
+- **空数组恒为 `[]`、可选字段缺省即零值**（§2.3）：这是"确定形状"，不是"确定取值"。
+
+### 5.3 重试与幂等（现状声明，不是承诺）
+
+- 本版本**不提供幂等键、不提供 `--dry-run`、宿主也不自动重试**（§1.1 零号原则：不替调用方做决定）。
+- 可安全重试的只有**读能力**（`audit_class=read`，见 `loom schema` 的 `audit_class`）；写能力的重试语义由目标系统决定（主键冲突、`IF NOT EXISTS`、事务边界），loom 既不拦也不替你加保护。
+- 因此"这次写到底成没成"要靠 `result.affected` 与目标系统状态判定，而不是靠重试次数——`affected` 是驱动给出的真实计数（AGENTS §6.1 的「读数」边界，不是造数）。
+
 ## 6. 契约演进规则（稳定性承诺）
 
 1. **向后兼容新增**：新增可选字段（如 `metrics` 增键）、新增 error.code、新增服务/能力 —— 允许，且必须同步本文件与 08；**不递增 `envelope_version`**。

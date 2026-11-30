@@ -65,6 +65,13 @@
 - **不替 agent 决策**：不静默截断、不静默重试、不静默降级、不"帮你改成更安全的样子"。
   做不到就报错，让 agent 自己决定下一步。
 
+**判定清单不在这里写第二遍。** 上面六条是原则；把它们展开成可逐项核对的
+agent-native CLI 检查表（信封形状、数组恒为数组、二进制 base64、`--help` 走 stderr、
+可发现性走 `schema` 而非 help、顺序与确定性、重试语义、脱敏、契约代数）的是
+[`docs/03-agent-contract.md`](docs/03-agent-contract.md) ——**那里是唯一事实源**。
+本文件只负责一件事：任何对外可见行为（新命令、新字段、新错误码、新 flag、
+新的"非信封输出"）必须能在 03 里找到对应条款并有测试盯住，找不到就说明设计没定完。
+
 ### 2.2 Library-First：不自研任何客户端
 
 见 §4。一句话：**与外部系统对话的代码一律用官方或事实标准库。**
@@ -267,6 +274,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | 依赖审查 | 宿主 `go.mod` 出现 go-plugin / gRPC / protobuf 即失败；插件出现自研协议痕迹需人工复核 |
 | 端到端 | `bash scripts/acceptance-db.sh sqlite` 全通过（建连 / DDL / DML / 查询 / 多语句 / 复合语句 / 错误保真 / 协议） |
 | 出参契约 | `loom schema <cap>` 的 `output`（来自插件 manifest `output_schemas`）与真实 `result` 逐键一致（`go test ./internal/cli -run Schema`） |
+| 信封纯净 | stdout 里除信封外**一个字节都不许有**：`--help`/用法/日志/进度只能走 stderr（`go test ./internal/cli -run 'TestHelpGoesToStderr\|TestGolden'`） |
 
 提交纪律：文档与代码一起攒在工作区，**门禁全绿后一次性提交**；不提交"半绿"状态。
 
