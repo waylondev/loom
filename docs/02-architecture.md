@@ -181,7 +181,7 @@ instances:
   - 流序：依次 Open control / stdout / stderr；`Control.Ping` → `Dispenser.Dispense("loom")` 取 broker id → broker 新流写 id(LE32) 读 ack(==id)；
   - 业务 RPC 服务名 `"Plugin"`（`Plugin.Query` 等，不是 `loom.*`）；首个业务 RPC 为 `SdkVersion` 握手（0.x 全等）；
   - stdout 双信道监视（yamux 流 0 + fd1 管道尾部）→ 单 JSON 信封校验（ADR-006）。
-- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**（本 ADR 落地时）；**当前实测 7,219,712 B ≈ 6.89 MiB**（2026-11-29，Go 1.26.11；`plugin init` 引入标准库 `go/format` 定形生成代码后较上一版 +0.65 MiB），见 [09 §1](09-acceptance.md)。
+- **实测**：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **6,279,168 B ≈ 6.0 MB**（本 ADR 落地时）；**当前实测见 [09 §1](09-acceptance.md)**（6.90 MiB，含 `plugin init` 引入标准库 `go/format` 定形生成代码后的增量）。
 - **退出条件**：上游出现不依赖 gRPC 的轻量客户端时，整个 `internal/runtime` 客户端删除，改用上游。
 - **代价**：wire 协议升级需 SDK 侧跟进；自研面仅握手与传输，不含 TLS（不注入 `PLUGIN_CLIENT_CERT`，回环传输：tcp 或 unix socket）。
 
