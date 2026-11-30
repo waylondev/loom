@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -60,9 +62,17 @@ func write(t *testing.T, i *impl, instance, cmd string) int {
 	return m["affected"].(int)
 }
 
-// rowsOf 从 query 结果里取 rows（[][]any）。
+// rowsOf 从 query 结果里取 rows，转成 [][]any 视图供断言书写。
+// 出参里的真实形状是 `[]any`（每行也是 `[]any`）——与 sdk/types 注册的 gob 类型一致；
+// 若这里又断言 `[][]any`，就等于把"不可编码的形状"写进测试（09 §8.19）。
 func rowsOf(m map[string]any) [][]any {
-	return m["rows"].([][]any)
+	rows, _ := m["rows"].([]any)
+	out := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		row, _ := r.([]any)
+		out = append(out, row)
+	}
+	return out
 }
 
 // TestConnectRequiresDSN DSN 缺失 → BAD_ARGUMENT（fail-closed，不静默起替代后端）。
@@ -255,5 +265,31 @@ func TestParseRedisDSN(t *testing.T) {
 	}
 	if _, err := parseRedisDSN("redis://bad url"); err == nil {
 		t.Fatal("invalid url must error")
+	}
+}
+
+// TestResultWireEncodable 钉住一条此前没写下来的出参契约：插件返回值必须能过 RPC 的 gob 编码。
+//
+// 背景（09 §8.19）：sdk/types 只注册 `map[string]any` 与 `[]any` 两种具体类型。插件若把
+// `[][]any` / `[]string` 直接塞进 map 的 interface{} 值，gob 会报
+// "type not registered for interface"，宿主侧只能看到 "reading body unexpected EOF"，
+// 能力结果与错误原文一起消失。插件单测直接调 Invoke、绕过了这条编码路径，
+// 于是要到真实后端 E2E 才炸。这里显式编码一次，把门禁前移到单测。
+func TestResultWireEncodable(t *testing.T) {
+	i := newTestImpl(t)
+	connect(t, i, "demo")
+	if got := write(t, i, "demo", "SET wire v"); got != 1 {
+		t.Fatalf("write SET affected = %d, want 1", got)
+	}
+	for _, cmd := range []string{"GET wire", "GET wire-no-such-key", "KEYS *"} {
+		res := query(t, i, "demo", cmd)
+		var buf bytes.Buffer
+		if err := gob.NewEncoder(&buf).Encode(res); err != nil {
+			t.Fatalf("%q 出参无法 gob 编码（RPC 阶段会退化成 reading body unexpected EOF）: %v", cmd, err)
+		}
+		var back map[string]any
+		if err := gob.NewDecoder(&buf).Decode(&back); err != nil {
+			t.Fatalf("%q 出参 gob 解码失败: %v", cmd, err)
+		}
 	}
 }

@@ -299,7 +299,19 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if len(allCols) > 0 && len(allRows) == 0 {
 		allRows = [][]any{{}}
 	}
-	return map[string]any{"columns": dedupCols(allCols), "rows": allRows, "row_count": count}, nil
+	// 出参只认 sdk/types 注册过的 gob 具体类型（`map[string]any` / `[]any`）：
+	// 直接把 `[][]any`、`[]string` 塞进 map 的 interface{} 值，会在 RPC 编码阶段失败
+	// （"gob: type not registered for interface"），宿主侧只能看到
+	// "reading body unexpected EOF"——能力结果与错误原文一起消失（09 §8.19）。
+	cols := make([]any, 0, len(allCols))
+	for _, c := range dedupCols(allCols) {
+		cols = append(cols, c)
+	}
+	rows := make([]any, 0, len(allRows))
+	for _, r := range allRows {
+		rows = append(rows, r)
+	}
+	return map[string]any{"columns": cols, "rows": rows, "row_count": count}, nil
 }
 
 // write 执行 Redis 命令（命令按行分隔，与 redis-cli 批模式一致）。
