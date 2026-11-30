@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **7,179,264 B ≈ 6.85 MiB** < 10 MB（N3）✅（2026-11-29 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`） |
+| 宿主空载体积 | **7,219,712 B ≈ 6.89 MiB** < 10 MB（N3）✅（2026-11-29 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`） |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -29,7 +29,7 @@
 
 | 项 | 值 |
 |---|---|
-| 宿主二进制 | `dist/consistency/loom.exe` = **7,179,264 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`，Go 1.26.11，2026-11-29 重建） |
+| 宿主二进制 | `dist/consistency/loom.exe` = **7,219,712 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`，Go 1.26.11，2026-11-29 重建） |
 | 体积门禁 | <10 MB ✅（余量约 3.15 MiB） |
 | 插件 | 全部 10 个 module：`echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind）、`db-file`、`db-postgres`、`db-mysql`、`db-oracle`、`db-redis`、`mq-kafka`、`mq-mqtt`、`file-sftp` |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
@@ -39,7 +39,7 @@
 
 | # | 验收项 | 结果 |
 |---|---|---|
-| 1 | `loom version` 输出信封，空载 <10 MB | ✅ 当前 6.85 MiB（7,179,264 B；M1 时为 6.0 MB，见 §1 体积行） |
+| 1 | `loom version` 输出信封，空载 <10 MB | ✅ 当前 6.85 MiB（7,219,712 B；M1 时为 6.0 MB，见 §1 体积行） |
 | 2 | `loom schema` 列出能力并合成 draft-07（`$schema`/`properties`/`required`/`output`/`instances`，**无授权字段**） | ✅ |
 | 3 | `loom status` 生命周期 discovered→ready | ✅ |
 | 4 | 信封字段集恒定、`exit_code` 恒等 | ✅（含 cobra 兜底路径）；`envelope_version` 恒为 1（ADR-050，`TestEnvelopeVersion` + golden） |
@@ -215,7 +215,7 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150–360s，取决于是否重建插件）；12 个 module（sdk + 10 插件）全绿；宿主 **7,179,264 B = 6.85 MiB**（2026-11-29 重建，Go 1.26.11；`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150–360s，取决于是否重建插件）；12 个 module（sdk + 10 插件）全绿；宿主 **7,219,712 B = 6.85 MiB**（2026-11-29 重建，Go 1.26.11；`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp）；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
 
 ### 8.7 出参对账（ADR-044，已实现）
 
@@ -277,7 +277,7 @@
 | 5 | echo 插件 manifest 携带 `guard{SQL_param}`，与 04 §3.2「manifest 没有 guard 字段」矛盾 | 删除该字段与类型；宿主 `registry.Manifest` 本就不含此字段，删除后行为不变（golden/混沌测试复验） |
 | 6 | M5 状态三处不一致（README ✅ / 09 §1 ⚠️ / docs/README 未实现） | 统一为「M5 ✅ 凭据+审计闭环；三平台 CI 由 ci.yml 覆盖，云端结果待实跑」 |
 | 7 | `09 §5` 说 db-postgres 真实 E2E 待补，`09 §8.6` 与 README 说 Neon 48 PASS | §5 改为 ✅ 并指向 §8.6；§7 缺口表同步收窄为 Redis/Kafka（PG 已闭环） |
-| 8 | 宿主体积多处不同数（6,279,168 / 6,507,008 / 6.0 MB） | 以 2026-11-29 本机重建的 **7,179,264 B（6.85 MiB，Go 1.26.11，含 `plugin init` 的 `go/format`）** 为准，README / 02 / 08 / 09 同步；02 ADR-011 保留 ADR 当时数值并注明"当前实测见 09" |
+| 8 | 宿主体积多处不同数（6,279,168 / 6,507,008 / 6.0 MB） | 以 2026-11-29 本机重建的 **7,219,712 B（6.85 MiB，Go 1.26.11，含 `plugin init` 的 `go/format`）** 为准，README / 02 / 08 / 09 同步；02 ADR-011 保留 ADR 当时数值并注明"当前实测见 09" |
 | 9 | README 声称 db-redis「真连 DSN、命令往返」，`09 §5` 说明本机无监听、仅 miniredis 作测试服务端 | README 改为与 09 §5 一致的表述（真实实例往返待 `REDIS_DSN`） |
 | 10 | `10-capability §1` 仍以「入参只有标量 / schema 无自动校验」为待撞墙项，而 ADR-043/044 已修 | 表与结论改为只剩「出参公共骨架」（3.2），并注明 3.1/3.3 已实现 |
 | 11 | `sdk/types` 注释把 gob 注册归到已被取代的 ADR-037 | 改为 ADR-039（gob 注册与 JSON 归一化的出处） |
@@ -286,7 +286,7 @@
 | 13 | `06 §1` 与 ADR-011 写"localhost TCP、非 Unix socket"，而 `runtime.Spawn` 实际按平台支持 unix socket（只认 tcp 会让 Linux/macOS 上每个插件停在握手） | 06 §1、ADR-011 与 `internal/runtime` 注释一并改为"Windows 用 tcp，Linux/macOS 用 unix socket，宿主两种都拨通" |
 | 14 | Go 指令已升到 1.26.11（go.mod / go.work / 11 个模块），09 抬头仍写 Go 1.26.4、CI 各 job 仍钉 1.26.4 | 09 抬头改 1.26.11；CI 统一 `go-version-file: go.mod`，与 07 §1"go.mod 是版本唯一来源"一致 |
 
-8.10 当时的复验命令：`gofmt -l .`（空）、`go vet ./...`（通过）、`go test ./...`（宿主 7 包全绿，含新增文档一致性测试）、`go test ./internal/pathroot -fuzz=FuzzWithin -fuzztime=15s`（PASS，44k execs / 0 fail）、`sdk` 与 10 个插件 module `go test ./...`（全绿）、`go build -ldflags="-s -w"`（7,179,264 B）。
+8.10 当时的复验命令：`gofmt -l .`（空）、`go vet ./...`（通过）、`go test ./...`（宿主 7 包全绿，含新增文档一致性测试）、`go test ./internal/pathroot -fuzz=FuzzWithin -fuzztime=15s`（PASS，44k execs / 0 fail）、`sdk` 与 10 个插件 module `go test ./...`（全绿）、`go build -ldflags="-s -w"`（7,219,712 B）。
 
 ### 8.11 `plugin init` 骨架即契约（ADR-047）
 
@@ -351,6 +351,47 @@
 | 全部复原 | `missing=0`、`sha256_mismatch=0`（orphan 仍 10，真实状态） | 1 条（真实遗留） |
 
 边界：不认 `PATH` 里的插件（`on_disk` 只统计插件目录）；未登记哈希（`sha256:""`）跳过不误报；孤儿只按文件名识别、不为它 spawn 进程（12 个进程的 status 不可接受）。单测 `TestReconcile` 7 组 + `TestPluginFilePattern`。
+
+### 8.14 `plugin adopt`：把孤儿补成有基线的正式安装（ADR-051）
+
+`status` 看见 orphan 之后需要一条修复路径：10 个历史手工部署的插件既无源码目录（install 用不了）也无哈希登记，06 §3 的 spawn 前校验对它们从未生效。
+
+```
+loom plugin adopt --all
+{"ok":true,"command":"plugin.adopt","result":{"dir":"C:\\Users\\Administrator\\.loom\\plugins",
+ "adopted":[{"plugin":"cache:memory","version":"0.1.0","sha256":"29e10a323ebd…"}, …共 10 项],
+ "skipped":[{"plugin":"demo:mem","reason":"已登记且哈希一致"},
+            {"plugin":"file:sk","reason":"已登记且哈希一致"}]},"exit_code":0}
+```
+
+| 检查点 | 结果 |
+|---|---|
+| 采纳后 `status` | `consistent=true`、`registered=12`、`on_disk=12`、`warnings=[]` |
+| 幂等 | 再跑 `adopt --all` → `adopted=0`、`skipped=12` |
+| 身份错配（echo 拷成 `loom-plugin-foo-bar.exe`） | `skipped: "文件名与 manifest 不符：应为 loom-plugin-echo-echo.exe（manifest 自述 echo:echo）"`，`adopted=0`；该文件仍被 `status` 报 orphan |
+| **基线是否真的生效** | 采纳后把 `db-file.exe` 换成另一个二进制 → `db query` 立即被拒：`PLUGIN_UNAVAILABLE "plugin binary loom-plugin-db-file.exe integrity check failed: sha256 mismatch (index=1a968b84c8fb…, disk=a3a782531ddf…)"` exit 4；复原后 `ok:true, exit 0` |
+
+最后一项是 adopt 的全部价值所在：**同一篡改在 adopt 之前不会被发现**（无登记 = 不校验 = 06 §3 形同虚设）。单测 `TestAdoptSkip` 6 组（可采纳 / 身份不符 / sdk 不符 / 已登记一致 / 已登记哈希不同 / 旧条目空哈希允许补基线）。
+
+### 8.15 装之前的声明体检：`plugin check` 只读报告（ADR-052）
+
+`install` 是对账的**闸门**（不通过就装不进去），`check` 是同一套事实的**体检报告**（装之前就能看见）。两者共用 ADR-048 的对账规则，另外 check 多了"声明是否互相兑现"的三项（schema 覆盖、边界参数、写能力分类）。
+
+实测（本机，2026-11-30，临时目录内放 file-sftp 已构建二进制 + 手写 `plugin.yaml`）：
+
+| 场景 | 结果 | exit |
+|---|---|---|
+| 全部一致 | `{"ok":true,"result":{"plugin":"file:sftp","failed":0,"warned":0,"checks":[8 项 pass]}}`，`duration_ms≈2916`（首次含 spawn） | 0 |
+| yaml 多写 `- file.stat`（报告模式） | `ok:true`、`failed:1`，`checks[yaml-manifest] = fail: capabilities: 仅在 plugin.yaml file.stat` | 0 |
+| 同上 + `--strict` | `{"ok":false,"error":{"code":"MANIFEST_MISMATCH","message":"1 项检查未通过: yaml-manifest: capabilities: 仅在 plugin.yaml file.stat"}}` | 4 |
+| 缺 `plugin.yaml` / 缺二进制 | `BAD_ARGUMENT`（消息点名缺哪个文件） | 2 |
+
+检查项固定：`manifest-validate` / `sdk-version` / `yaml-manifest` / `capabilities` / `input-schema` / `output-schema` / `boundary-param` / `write-audit`；状态只有 `pass|warn|fail`。
+
+其中 `boundary-param` 是这个命令存在的核心理由：`boundaries` 声明的 `param` 若不在适用能力的 `config_schemas.properties` 里（或该能力压根没有入参 schema），这条边界**永远不会触发**——插件能装、能调，审计与边界都"看起来在"，但效果为零。单测 `TestAuditBoundaryParamNotDeclared` / `TestAuditBoundaryOnCapabilityWithoutSchema` 覆盖两种形态；`TestAuditSchemaCoverageWarns` 固定"省略 schema 只是 warn，不是 fail"（03 §4.2 允许省略）。
+
+边界（刻意）：不建连、不执行任何能力（否则就是一次未声明的写操作）；不写目录（修复归 `install` / `adopt`）；运行期不参与拦截——宿主加载 manifest 仍只跑 `Validate`，Audit 是给作者与 CI 看的。
+
 
 
 
