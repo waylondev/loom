@@ -5,7 +5,7 @@
 - 复现：
   ```bash
   go vet ./... && go test ./...            # 宿主 + 各插件 module
-  bash scripts/acceptance-db.sh sqlite     # 完整客户端验收（30 项）
+  bash scripts/acceptance-db.sh sqlite     # 完整客户端验收（项数随能力面增长，最新计数见 §8.10）
   ```
 
 ---
@@ -16,7 +16,7 @@
 |---|---|
 | 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同，**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
-| 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
+| 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**未闭环只剩 Oracle**（需授权环境，§7 #1） |
