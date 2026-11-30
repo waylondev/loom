@@ -123,11 +123,14 @@ elif [[ "$DRIVER" == "oracle" ]]; then
   ok "3.1 残余表清理（无 IF EXISTS，失败即忽略）"
   assert "3.2 CREATE TABLE" 0 '"ok":true' -- L db write --instance app --sql "CREATE TABLE loom_ci (id NUMBER PRIMARY KEY, note VARCHAR2(50))"
   assert "3.3 INSERT → affected:1" 0 '"affected":1' -- L db write --instance app --sql "INSERT INTO loom_ci (id, note) VALUES (1, 'hello')"
-  assert "3.4 写后读回（数据真的落库）" 0 '"rows":[[1]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM loom_ci WHERE note='hello'"
+  # 回读用「按主键取字符串列」而不是 COUNT(*)：COUNT 的数值类型各后端不同
+  # （Oracle 的 NUMBER 经 go-ora 以字符串呈现，PG/MySQL 给整数），断言数值类型等于
+  # 把验收绑在驱动表示上；取回当初写入的那一列才是"数据真的落库"。
+  assert "3.4 写后读回（数据真的落库）" 0 '"rows":[["hello"]]' -- L db query --instance app --sql "SELECT note FROM loom_ci WHERE id = 1"
 else
   assert "3.2 CREATE TABLE" 0 '"ok":true' -- L db write --instance app --sql "CREATE TABLE loom_ci (id INT PRIMARY KEY, note VARCHAR(50))"
   assert "3.3 INSERT → affected:1" 0 '"affected":1' -- L db write --instance app --sql "INSERT INTO loom_ci (id, note) VALUES (1, 'hello')"
-  assert "3.4 写后读回（数据真的落库）" 0 '"rows":[[1]]' -- L db query --instance app --sql "SELECT COUNT(*) FROM loom_ci WHERE note='hello'"
+  assert "3.4 写后读回（数据真的落库）" 0 '"rows":[["hello"]]' -- L db query --instance app --sql "SELECT note FROM loom_ci WHERE id = 1"
 fi
 
 # ---------- 4. 错误原文保真（N16） ----------
