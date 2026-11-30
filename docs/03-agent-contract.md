@@ -177,7 +177,6 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - `--output`：本版本仅 `json`（默认）；人类阅读用 `LOOM_HUMAN=1` 把人类摘要写 stderr，stdout 仍信封。
 
 ### 5.1 非信封输出：`--help` 与用法文本
-
 **`--help` / `-h` / 用法错误的提示文本一律写 stderr，stdout 保持 0 字节**（`root.SetOut(os.Stderr)`）。这是本契约里唯一的"人读文本"，它存在是为了人，不是为了让 agent 解析：
 
 - agent 的自省入口是 `loom schema`（§4，机读 JSON Schema），**不是 `--help`**。help 的措辞、排版、参数顺序都不承诺稳定，任何自动化不得解析它。
@@ -211,3 +210,16 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - 目标系统拒绝或语句失败统一是 `GENERIC`(1)，`message` 为原始报错（N16/ADR-028）——**不是** loom 自造的只读错误码。
 - 插件崩溃（04 §5）产生 `PLUGIN_CRASHED`(4)。
 - 超时/取消（ADR-010）：宿主命令超时 → `TIMEOUT`(6)；信号打断 → `CANCELLED`(1)。
+
+## 8. 对齐的外部标准（参考，不是承诺）
+
+本契约不是凭空来的，也不是把某个外部标准全盘照搬。下表说明**每条标准的哪一部分被采纳、哪一部分在这里不成立**——按 AGENTS §2.4 的纪律，"我们觉得更好"不是理由，"那里的语义在这里不成立"才是。
+
+| 标准 | 链接 | 采纳 | 不采纳（及原因） |
+|---|---|---|---|
+| **POSIX Utility Conventions**（`XBD 12.2`） | [pubs.opengroup.org/…/V1_chap12.html](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap12.html) | 退出状态表达成功/失败、`--` 终止选项、`-h` 短选项与长选项并存 | 单字符捆绑选项（`-abc`）与纯操作数（operand）语法——loom 是子命令树（借 kubectl/gh），能力名必须可发现且稳定 |
+| **Command Line Interface Guidelines** | [clig.dev](https://clig.dev/) | stdout 放数据、stderr 放日志与提示；退出码映射到失败模式；help 可发现 | ① `--json` 开关：stdout **永远**是信封，不存在"文本模式"（§5）；② `--plain`/`-q` 抑制输出：反向由 `LOOM_HUMAN=1` 打开人读摘要；③ 人类友好的默认输出——默认必须机器可读 |
+| **MCP Tools**（server 规范） | [modelcontextprotocol.io/…/server/tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) | `inputSchema`/`outputSchema` 自述 + 结构化结果 + 结果按 schema 校验；能力名即工具名 | ① `annotations`（`readOnlyHint`/`destructiveHint` 等）：等同于客户端侧策略判断，ADR-027 已下线，授权归目标系统（AGENTS §1.1）；② MCP 的传输与运行时——loom 只要自己的 JSON 信封 |
+| **Anthropic · Writing effective tools for agents** | [anthropic.com/engineering/writing-tools-for-agents](https://www.anthropic.com/engineering/writing-tools-for-agents) | 命名空间化（`kind.capability`）、返回有意义的上下文、`token` 效率（信封紧凑，`loom version` 实测 193 B）、用 eval 而非拍脑袋定工具边界 | "为 LLM 写工具描述/提示词"的部分——loom 的自省走 `schema` 机读，不靠自然语言劝说 |
+
+使用这张表的纪律与 AGENTS §2.4 相同：新增一条对外行为前，先指出它落在哪个标准、为什么那一行在这里成立，再动代码。**外部链接只作为"我们抄的是哪个决策"的溯源，不构成对 loom 的规范约束**；约束只有本文件与 AGENTS。
