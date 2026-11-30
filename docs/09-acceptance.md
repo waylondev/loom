@@ -634,3 +634,18 @@ v0.1.0 保留在 Releases 里作为历史版本，但**不建议再使用**：�
 - 本机是 Windows 且**没有 docker**，VM 也没有：`acceptance-mq.sh` 只能在 CI runner 上真跑，本轮的本地证据只有"脚本 shellcheck 级自查 + 插件单测 + `yaml.safe_load` 验 CI job 键"，**真跑结论以 CI 首条 run 为准**。
 - Oracle 的真实服务端仍缺（06 §4.6 已明说不引入 Oracle 驱动依赖之外的假设，e2e 需要授权镜像）；`db.pubsub`、Kafka 显式 `commit`、SFTP `readlink`/`symlink` 仍在留白清单里。
 - 新增能力是"库原语直译"，没有一条越过 §6.1 薄包装的三类映射；`db.pipeline` 进 `write_capabilities`（审计保守分类，与"单条命令是否只读"无关）。
+### 8.29 真后端 e2e 揪出的三个出参 bug（Kafka / MQTT）
+
+`e2e-mq` 上线第一轮就红了，而且**红得有价值**：三个"单测永远抓不到"的缺陷同时暴露。它们共同的前提是"结果必须真的上 wire"——单测里 `map[string]any` 直接断言，不经过 gob 编码，所以一直绿。
+
+| 现象（CI 里看到的） | 真实原因 | 修法 |
+|---|---|---|
+| `mq.publish` → `[6] Not Leader For Partition` | topic 不存在，靠 broker 自动创建，创建与 leader 选举和首次 produce 撞在一起（元数据是旧的） | CI 先用 `kafka-topics.sh --create --if-not-exists` 显式建 1 分区 topic，再跑验收 |
+| `mq.consume` / `mq.partitions` → `reading body unexpected EOF`（GENERIC） | 出参里塞了结构体：`timestamp: m.Time`（`time.Time`）、`leader: p.Leader`（`kafka.Broker`）。gob **编码端**失败，插件进程的 RPC 连接被拆，宿主只看到 EOF——错误文本与真实原因**毫无关系** | 新增 `messageOut` / `partitionOut` 映射：时间戳给 `RFC3339Nano` 字符串，`leader` 取 `Leader.ID` |
+| MQTT 侧同样会中的一枪（尚未跑到） | `mq-mqtt` 的 consume 出参也写了 `timestamp: time.Now().UTC()` | 同批改成 RFC3339Nano 字符串 |
+
+**怎么读到这些证据的**：CI job 日志要 token（403 不可读），能读的只有 check-run annotations。第一轮 annotation 里只有"哪条断言失败 + 信封原文"，看不出 gob 原因；于是改了 `acceptance-mq.sh` 的 `assert`——**保留被测命令的 stderr，失败时一并写进 `::error::` annotation**。第二轮的 annotation 里就直接出现了 `rpc: gob error encoding body: gob: type not registered for interface: time.Time`。这条件值得记住：**在没有日志权限时，把 stderr 挤进 annotation 是唯一的取证通道。**
+
+补的测试（钉住"结果是 JSON 友好值"，而不是等 CI 才发现）：`plugins/mq-kafka` 的 `TestMessageOutIsWireSafe` / `TestPartitionOutUsesBrokerID`，两者都过一遍 `assertWireSafe`（字段只允许标量/容器，出现结构体即失败）。之所以留在插件 module 而不是宿主：这是"映射到信封形状"的职责，落在插件层才符合 §6.1.1 的三层归属。
+
+**边界**：`types.Canonical` 仍然**不翻译 struct**（这是刻意设计：翻译会掩盖插件一侧的类型错误，见 04 §4.2）。所以新增能力时，"库返回的结构体要自己拆成标量"是一条必须记住的规则，只能靠 04 的条款 + 插件测试守，SDK 不兜底。

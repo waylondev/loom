@@ -245,7 +245,7 @@ loop:
 			messages = append(messages, map[string]any{
 				"topic":     m.Topic(),
 				"value":     base64.StdEncoding.EncodeToString(m.Payload()),
-				"timestamp": time.Now().UTC(),
+				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 			})
 		case <-deadline:
 			break loop
