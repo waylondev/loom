@@ -19,7 +19,7 @@
 | 完整客户端验收脚本 | **30 PASS / 0 FAIL**（sqlite 模式）✅ |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（进程内真 sshd 单测 + CI `e2e-file` 已接入，§8.31）；**未闭环只剩 Oracle**（需授权环境，§7 #1） |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**未闭环只剩 Oracle**（需授权环境，§7 #1） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-file；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
@@ -80,7 +80,7 @@
 | `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ✅ **真实 Neon PG 17.12**：`acceptance-pg.ps1` 48 PASS / 0 FAIL / 2 WARN（CRUD / DDL / 事务回滚 / 列自省 / 多语句 affected / 错误保真；WARN 为 COPY 输入流与 pooler 会话断言） |
 | `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ✅ CI `e2e-backends`（redis:7 容器）冒烟：连 / 读 / 写 / 错误原文 / 协议契约（§8.18）；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（§7 #5） |
 | `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`） |
-| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测；CI `e2e-file`（`atmoz/sftp` 真 sshd）**已接入**，脚本覆盖 写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约（§8.31；真跑记录待补 run id） |
+| `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测 + CI `e2e-file`（`atmoz/sftp` 真 sshd）：写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约；三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，§8.31） |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ✅ CI `e2e-backends`（mysql:8.0 容器）冒烟（§8.18）；`multiStatements` + `AllRowsAffected` 逐句累加已单测 |
 | `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ⚠️ 真实服务端 E2E 未闭环：需授权镜像 / OCI 实例（`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测）——§7 #1 |
 | `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ✅ CI `e2e-mq`（真实 Mosquitto 2.x）：retained 发布 → 回读 → 连不上原文 → 协议契约（§8.28，run `46385461793`）；无 offset 语义如实退化为观测游标 |

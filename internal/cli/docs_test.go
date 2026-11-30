@@ -228,6 +228,14 @@ func TestDocsBackendStatus(t *testing.T) {
 	if jobs["e2e-file"] && !strings.Contains(doc09, "### 8.31") {
 		t.Errorf("07 §3.1 / 04 引用了 09 §8.31，但 09 没有这一节")
 	}
+	// 一旦 §8.31 记下绿 run，状态行就不能再写"待补"——两批改动合并后最容易漏的一步。
+	if jobs["e2e-file"] && strings.Contains(section(doc09, "### 8.31", "\n### 8.32"), "十 job 全绿") {
+		for _, doc := range docs {
+			if row, ok := tableRow(doc.src, "`file-sftp`"); ok && strings.Contains(row, "待补") {
+				t.Errorf("%s 的 file-sftp 行仍写「待补」，但 §8.31 已记录绿 run：%s", doc.name, row)
+			}
+		}
+	}
 
 	// 4. 插件 module 计数与磁盘一致
 	want := countPluginModules(t, filepath.Join(root, "plugins"))
