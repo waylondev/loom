@@ -181,7 +181,9 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 - agent 的自省入口是 `loom schema`（§4，机读 JSON Schema），**不是 `--help`**。help 的措辞、排版、参数顺序都不承诺稳定，任何自动化不得解析它。
 - 用法错误的信封走正常失败路径（`BAD_ARGUMENT`，exit 2）；help 是显式请求，因此 exit 0 且不出信封——**这两者不要混**：agent 想"看用法"应先 `schema`，想"确认我参数写错"看失败信封的 `error.code`。
-- 实测口径（回归测试 `TestHelpGoesToStderr`）：`loom --help` → stdout `0` 字节 / stderr 非空 / exit 0；`loom db query --help` 同。
+- **命令树是动态的**（ADR-041）：`loom <kind> <capability>` 由 config 实例 + 插件 manifest 生成，所以 `--help` 列出的命令只反映**当前环境已生成的**命令，不是能力全集（能力全集看 `loom schema`）。本机家目录里有没有 config/插件，会改变 `--help` 的清单，这是设计，不是漂移。
+- **help 只对存在的命令成立**：没有对应实例/插件时 `loom db query --help` 是"命令不存在"，得到 `BAD_ARGUMENT`（`unknown command "db" for "loom"`，exit 2）的失败信封，而不是 help——这与上一条"用法错误走失败路径"是同一条规则，不要理解成 help 失效。判断"某能力在此环境可不可用"用 `loom schema`，不是 `--help`。
+- 实测口径（回归测试 `TestHelpGoesToStderr` / `TestHelpOnMissingCommandIsBadArgument`，均跑在隔离 `--home` 下、不依赖跑测机器的家目录）：`loom --help`、`-h`、`plugin --help`（静态命令）、`plugin check --help`（嵌套静态命令）、`file open --help`（动态命令，最小 config 下由内建兜底生成）→ stdout `0` 字节 / stderr 非空 / exit 0；无 `db` 实例时 `db query --help` → 失败信封 / exit 2。
 
 ### 5.2 顺序与确定性
 
