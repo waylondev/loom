@@ -34,9 +34,10 @@
 - 失败即 **GitHub annotation**（`scripts/ci-go-test.sh`、`scripts/acceptance-backend.sh`），CI 日志需登录也能定位
 - tag `v*` → `release.yml` 五档矩阵打包（宿主 + 全部插件同包）+ `SHA256SUMS.txt` + GitHub Release
 - `plugin-scaffold` job：`plugin init` 骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`，工具链可用性由 CI 盯着
-- SDK 作为独立 module 随版本打 `sdk/vX.Y.Z` tag，外部插件作者可直接 `require`（本次 `sdk/v0.2.0`）
+- SDK 作为独立 module 打 `sdk/v0.2.0` tag 作版本标记（暂不可 `go get`，见下方已知边界）
 
 ### 已知边界（不当"已实现"讲）
 - Kafka / Oracle / MQTT 的真实服务端断言未闭环（docs/09 §7 #1/#2）
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
+- SDK 的 `go get` 不可用：module path（`github.com/loom-cli/loom-sdk`）与托管地址（`waylondev/loom` 的 `sdk/`）不匹配，外部作者须 `replace` 到本地 clone；解法是三选一里挑一条（vanity import / 改 module path / 独立发布仓库），下一版写 ADR（09 §7 #10）
