@@ -78,7 +78,15 @@ EOF
 
 asset="loom-$VERSION-$GOOS-$GOARCH.tar.gz"
 mkdir -p "$OUT"
-tar -C "$stage" -czf "$OUT/$asset" .
-( cd "$OUT" && sha256sum "$asset" > "$asset.sha256" )
+tar -C "$stage" -czf "$OUT/$asset" . || exit 1
+[ -f "$OUT/$asset" ] || { echo "打包没有产出 $OUT/$asset" >&2; exit 1; }
+# 哈希工具按平台选：Linux/Windows(git-bash) 有 sha256sum，macOS 只有 shasum。
+# 两者的输出都是「<hash>  <name>」，故 SHA256SUMS.txt 可以直接 cat 汇总（07 §3.2）。
+if command -v sha256sum >/dev/null 2>&1; then
+  ( cd "$OUT" && sha256sum "$asset" > "$asset.sha256" )
+else
+  ( cd "$OUT" && shasum -a 256 "$asset" > "$asset.sha256" )
+fi
+[ -s "$OUT/$asset.sha256" ] || { echo "没有算出 $asset 的 sha256" >&2; exit 1; }
 echo "== 产物：$OUT/$asset"
 cat "$OUT/$asset.sha256"
