@@ -81,7 +81,7 @@ loom/  (module github.com/loom-cli/loom)
 | 自检 | 本平台原生可执行的一档跑 `loom version` 断言版本注入等于 tag；发布前再解包 linux/amd64、断言 `loom version` 与插件数量 ≥10 |
 | 产物 | GitHub Release 附 5 个 tar.gz + `SHA256SUMS.txt`（由各平台 `.sha256` 汇总排序） |
 | 本地复现 | `make release` / `task release` / 直接 `bash scripts/release-package.sh`（无参数 = 当前平台 + `internal/cli/misc.go` 里的版本） |
-| SDK 模块 tag | SDK 是独立 module（`github.com/loom-cli/loom-sdk`），单独打 `sdk/vX.Y.Z` tag，外部插件作者据此 `require` 真实版本（不必再靠 `replace`）；tag 只是 Go module 版本标记，不产二进制、不参与宿主版本号 |
+| SDK 模块 tag | SDK 是独立 module（`github.com/loom-cli/loom-sdk`），单独打 `sdk/vX.Y.Z` tag 作版本标记（本次 `sdk/v0.2.0`），不产二进制、不参与宿主版本号。**它还不是可用分发点**：module path 与仓库地址（`waylondev/loom` 的 `sdk/`）不匹配，`go get` 解析不到（09 §7 #10）；外部作者暂用 `replace`，下一版再定 vanity import 或改 module path |
 | 不用 goreleaser | 插件是各自的独立 module，goreleaser 的 `builds` 不跨 module；一个脚本能让"宿主 + 插件"的版本与文件名在同处决定，本地可复现，CI 与本地同一条路径 |
 
 ### 3.1 计划中（未接入 CI，不当门禁）
