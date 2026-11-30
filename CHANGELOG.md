@@ -67,7 +67,7 @@
 - module 身份对齐托管地址（ADR-056）：宿主 `github.com/waylondev/loom`、SDK `github.com/waylondev/loom/sdk`、插件 `github.com/waylondev/loom/plugins/<dir>`；SDK 打 `sdk/v0.3.0`，外部作者可直接 `go get`（`sdk/v0.2.0` 作废）
 
 ### 已知边界（不当"已实现"讲）
-- Oracle 真实服务端断言未闭环（唯一剩下的后端；Kafka / MQTT 已由 `e2e-mq`、MySQL / Redis 由 `e2e-backends` 闭环，SFTP 已接入 `e2e-file`（真跑记录待补 run id），见 docs/09 §5）
+- Oracle 真实服务端断言未闭环（唯一剩下的后端；Kafka / MQTT 已由 `e2e-mq`、MySQL / Redis 由 `e2e-backends`、SFTP 由 `e2e-file`（run `46401497119`）闭环，见 docs/09 §5）
 - Kafka 托管形态（SASL_SSL）未接真实实例：PLAINTEXT 真 broker 已验（docs/09 §7 #8）
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）

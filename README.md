@@ -101,7 +101,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（redis:7）冒烟 + 本地 `CONNECT_FAILED`；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（09 §7 #5） |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28） |
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28） |
-| `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）；CI `e2e-file`（atmoz/sftp 真 sshd）已接入，真跑记录待补 run id（09 §8.31） |
+| `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）+ CI `e2e-file`（atmoz/sftp 真 sshd）：三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，09 §8.31） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 | `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件 |
 
@@ -344,7 +344,7 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 |---|---|---|
 | **M1** | 宿主骨架 + SDK + echo 插件 + 信封（draft-07 schema / status 生命周期 / Taskfile / CI） | ✅ |
 | **M2** | 完整 DB 客户端能力：db-file + db-redis + 错误保真 + 信封纪律 | ✅ |
-| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG Neon / MySQL+Redis 容器 / Kafka+MQTT 真 broker 已有闭环；SFTP 有进程内真 sshd 单测 + `e2e-file` 已接入；仅 Oracle 真实服务端待授权环境，见 09 §5） |
+| **M3** | 第一方驱动：db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp | ✅（PG Neon / MySQL+Redis 容器 / Kafka+MQTT 真 broker / SFTP 真 sshd 均已有真实闭环；仅 Oracle 真实服务端待授权环境，见 09 §5） |
 | **M4** | 生态工具：`loom plugin init/build/install/uninstall` + sdk/testing mock host + SHA-256 完整性校验 + plugin-guide | ✅ |
 | **M5** | 凭据 / 审计闭环 | ✅ 凭据 provider 链 + 审计 6 事件接线（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`，ADR-054）+ 脱敏 + 哈希链 verify |
 
