@@ -57,10 +57,16 @@ type manifestBound struct {
 }
 
 // conn 是单 instance 的 SFTP 会话。
+//
+// prefix 是"会话初始目录 → instance root"的路径前缀：SFTP 的请求路径由服务端
+// 按会话 cwd 解释，而 root 只是我们对 instance 的边界声明，两者不必然相同
+// （真实服务端 cwd 常是用户 home，root 是 home 下的子目录；chroot 场景 cwd 是 "/"）。
+// 因此每条能力的路径都必须是 prefix + root 内相对路径，不能光用相对路径。
 type conn struct {
 	ssh    *ssh.Client
 	client *sftp.Client
 	root   string // 远端根（instance config root）
+	prefix string // 从会话 cwd 到 root 的前缀（""=cwd 就是 root；绝对=无法相对化时回退）
 }
 
 // impl 是 file 能力实现（通配实例 "*"；per-instance 会话表自管，ADR-010）。
@@ -145,6 +151,14 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		_ = sshCl.Close()
 		return types.E(types.ErrConnectFailed, err.Error())
 	}
+	// 会话 cwd 决定服务端如何解释请求路径；取不到就 fail-closed——
+	// 猜一个 cwd 会让后续每条能力都跑在"可能越界"的路径上（I8 同理）。
+	wd, werr := cl.Getwd()
+	if werr != nil {
+		_ = cl.Close()
+		_ = sshCl.Close()
+		return types.E(types.ErrConnectFailed, werr.Error())
+	}
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -152,10 +166,12 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 		_ = old.client.Close()
 		_ = old.ssh.Close()
 	}
+	rootClean := path.Clean("/" + strings.ReplaceAll(root, "\\", "/"))
 	i.conns[instanceID] = &conn{
 		ssh:    sshCl,
 		client: cl,
-		root:   path.Clean("/" + strings.ReplaceAll(root, "\\", "/")),
+		root:   rootClean,
+		prefix: remotePrefix(wd, rootClean),
 	}
 	return nil
 }
@@ -189,28 +205,62 @@ func (i *impl) get(instanceID string) (*conn, error) {
 	return c, nil
 }
 
-// rel 把宿主归一化后的绝对路径折回 root 相对路径（并二次拒绝越界）。
+// rel 把宿主归一化后的绝对路径折回 root 内相对路径（并二次拒绝越界），
+// 再拼上"会话 cwd → root"前缀，得到服务端请求路径。
 //
 // 宿主已做语法层校验（05 §1.7）；这里是插件侧纵深防御——恶意/异常输入不得
 // 借绝对路径直通服务端（远端 root 之外的路径）。
 func (c *conn) rel(p string) (string, error) {
 	pp := path.Clean("/" + strings.ReplaceAll(p, "\\", "/"))
-	if pp == c.root {
-		return ".", nil
+	rel := ""
+	switch {
+	case pp == c.root:
+		rel = ""
+	default:
+		prefix := c.root
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
+		if !strings.HasPrefix(pp, prefix) {
+			return "", types.E(types.ErrPathViolation,
+				"path 越界（root="+c.root+" target="+pp+"，05 §1.7）")
+		}
+		rel = strings.TrimPrefix(pp, prefix)
+		if rel == "" || strings.HasPrefix(rel, "..") {
+			return "", types.E(types.ErrPathViolation, "path 越界: "+pp)
+		}
 	}
-	prefix := c.root
-	if !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
+	if rel == "" {
+		if c.prefix == "" {
+			return ".", nil
+		}
+		return c.prefix, nil
 	}
-	if !strings.HasPrefix(pp, prefix) {
-		return "", types.E(types.ErrPathViolation,
-			"path 越界（root="+c.root+" target="+pp+"，05 §1.7）")
+	return path.Join(c.prefix, rel), nil
+}
+
+// remotePrefix 计算"会话 cwd → root"的前缀，两个参数都是 POSIX 化的绝对路径。
+//
+// 三种情况：
+//   - root 在 cwd 之下 → 相对前缀（真实服务端 cwd 是 home、root 是 home 下子目录时最常见）；
+//   - cwd 就是 root（或被 chroot 到 root）→ ""；
+//   - root 不在 cwd 之下 → 回退成 root 的绝对路径（POSIX 服务端可解释；Windows 上
+//     这种组合本就不成立，单测里 cwd 与 root 恒等，不会走到这里）。
+func remotePrefix(cwd, root string) string {
+	cwd = path.Clean("/" + strings.ReplaceAll(cwd, "\\", "/"))
+	root = path.Clean("/" + strings.ReplaceAll(root, "\\", "/"))
+	if root == cwd {
+		return ""
 	}
-	rel := strings.TrimPrefix(pp, prefix)
-	if rel == "" || strings.HasPrefix(rel, "..") {
-		return "", types.E(types.ErrPathViolation, "path 越界: "+pp)
+	base := cwd
+	if base == "/" {
+		// cwd 是根时不能拼成 "//"，否则下面的前缀判断永远失败（chroot 会话就是这种）。
+		return strings.TrimPrefix(root, "/")
 	}
-	return rel, nil
+	if strings.HasPrefix(root, base+"/") {
+		return strings.TrimPrefix(root, base+"/")
+	}
+	return root
 }
 
 // Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。

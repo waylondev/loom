@@ -6,9 +6,11 @@
 # 本脚本用一个真实 sshd 走一遍：写 → 读 → 元数据 → 结构变更 → 边界 → 错误原文 → 协议契约。
 #
 # 用法：
-#   SFTP_PORT=2222 SFTP_USER=loom SFTP_PASS=loompass SFTP_ROOT=/home/loom/upload \
+#   SFTP_PORT=2222 SFTP_USER=loom SFTP_PASS=loompass SFTP_ROOT=/upload \
 #     bash scripts/acceptance-file.sh
-# 默认值：host=127.0.0.1 port=2222 user=loom pass=loompass root=/home/loom/upload
+# 默认值：host=127.0.0.1 port=2222 user=loom pass=loompass root=/upload
+# root 是 ChrootDirectory 之内看到的路径：atmoz/sftp 把用户 jail 到 /home/loom，
+# 所以会话里的 "/" 就是宿主机的 /home/loom，root 写作 /upload。
 #
 # 退出码：0 全通过；1 有失败。
 set -uo pipefail
@@ -17,7 +19,7 @@ SFTP_HOST="${SFTP_HOST:-127.0.0.1}"
 SFTP_PORT="${SFTP_PORT:-2222}"
 SFTP_USER="${SFTP_USER:-loom}"
 SFTP_PASS="${SFTP_PASS:-loompass}"
-SFTP_ROOT="${SFTP_ROOT:-/home/loom/upload}"
+SFTP_ROOT="${SFTP_ROOT:-/upload}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1

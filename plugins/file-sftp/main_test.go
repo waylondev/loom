@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -29,6 +30,7 @@ import (
 type testServer struct {
 	addr       string
 	dir        string
+	root       string // POSIX 化的绝对目录 = 会话 cwd = instance root（插件前缀因此为 ""）
 	hostKeyB64 string
 }
 
@@ -79,6 +81,7 @@ func startServer(t *testing.T) *testServer {
 	return &testServer{
 		addr:       ln.Addr().String(),
 		dir:        dir,
+		root:       path.Clean("/" + filepath.ToSlash(dir)),
 		hostKeyB64: base64.StdEncoding.EncodeToString(ssh.MarshalAuthorizedKey(signer.PublicKey())),
 	}
 }
@@ -132,7 +135,7 @@ func connect(t *testing.T, ts *testServer, extra map[string]string) *impl {
 		"port":     port,
 		"user":     "loom",
 		"password": "secret",
-		"root":     "/srv/uploads",
+		"root":     ts.root,
 	}
 	for k, v := range extra {
 		params[k] = v
@@ -153,7 +156,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 
 	// 写（服务端 jail 内相对路径）
 	wres, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
-		"path": "/srv/uploads/sub/hello.txt",
+		"path": ts.root + "/sub/hello.txt",
 		"data": "hello sftp",
 	})
 	if err != nil {
@@ -170,7 +173,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 
 	// 读
 	rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
-		"path":      "/srv/uploads/sub/hello.txt",
+		"path":      ts.root + "/sub/hello.txt",
 		"max_bytes": int64(1024),
 	})
 	if err != nil {
@@ -187,7 +190,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 
 	// 列
 	lsres, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{
-		"path": "/srv/uploads/sub",
+		"path": ts.root + "/sub",
 	})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -199,7 +202,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 
 	// 删
 	if _, err := i.Invoke(context.Background(), "demo", "file.delete", map[string]any{
-		"path": "/srv/uploads/sub/hello.txt",
+		"path": ts.root + "/sub/hello.txt",
 	}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
@@ -213,13 +216,13 @@ func TestSFTPTruncate(t *testing.T) {
 	ts := startServer(t)
 	i := connect(t, ts, nil)
 	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
-		"path": "/srv/uploads/big.txt",
+		"path": ts.root + "/big.txt",
 		"data": "0123456789",
 	}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
-		"path":      "/srv/uploads/big.txt",
+		"path":      ts.root + "/big.txt",
 		"max_bytes": int64(4),
 	})
 	if err != nil {
@@ -240,7 +243,7 @@ func TestSFTPOffsetPagination(t *testing.T) {
 	i := connect(t, ts, nil)
 	const content = "0123456789"
 	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
-		"path": "/srv/uploads/page.txt",
+		"path": ts.root + "/page.txt",
 		"data": content,
 	}); err != nil {
 		t.Fatalf("write: %v", err)
@@ -254,7 +257,7 @@ func TestSFTPOffsetPagination(t *testing.T) {
 			t.Fatal("pagination did not terminate")
 		}
 		rdres, err := i.Invoke(context.Background(), "demo", "file.open", map[string]any{
-			"path":      "/srv/uploads/page.txt",
+			"path":      ts.root + "/page.txt",
 			"offset":    off,
 			"max_bytes": int64(4),
 		})
@@ -298,7 +301,7 @@ func TestSFTPHostKeyPinning(t *testing.T) {
 	// 正确主机密钥 → 连接成功
 	i := connect(t, ts, map[string]string{"host_key": ts.hostKeyB64})
 	if _, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{
-		"path": "/srv/uploads",
+		"path": ts.root,
 	}); err != nil {
 		t.Fatalf("list with pinned host key: %v", err)
 	}
@@ -310,7 +313,7 @@ func TestSFTPHostKeyPinning(t *testing.T) {
 	err := i2.Connect(context.Background(), "demo", types.ConnConfig{
 		Params: map[string]string{
 			"host": host, "port": port, "user": "loom", "password": "secret",
-			"root": "/srv/uploads", "host_key": wrong,
+			"root": ts.root, "host_key": wrong,
 		},
 	})
 	if err == nil {
@@ -383,12 +386,12 @@ func TestListAndStatModTimeIsWireSafe(t *testing.T) {
 	ts := startServer(t)
 	i := connect(t, ts, nil)
 	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
-		"path": "/srv/uploads/meta.txt", "data": "abc",
+		"path": ts.root + "/meta.txt", "data": "abc",
 	}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
-	lsres, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{"path": "/srv/uploads"})
+	lsres, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{"path": ts.root})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -405,7 +408,7 @@ func TestListAndStatModTimeIsWireSafe(t *testing.T) {
 		t.Errorf("list mod_time 不是 RFC3339Nano: %q (%v)", mt, err)
 	}
 
-	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/meta.txt"})
+	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": ts.root + "/meta.txt"})
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
@@ -423,15 +426,15 @@ func TestStructureOpsOnRealServer(t *testing.T) {
 	ts := startServer(t)
 	i := connect(t, ts, nil)
 	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
-		"path": "/srv/uploads/a.txt", "data": "x",
+		"path": ts.root + "/a.txt", "data": "x",
 	}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
-	if _, err := i.Invoke(context.Background(), "demo", "file.mkdir", map[string]any{"path": "/srv/uploads/deep/nested"}); err != nil {
+	if _, err := i.Invoke(context.Background(), "demo", "file.mkdir", map[string]any{"path": ts.root + "/deep/nested"}); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/deep/nested"})
+	stres, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": ts.root + "/deep/nested"})
 	if err != nil {
 		t.Fatalf("stat dir: %v", err)
 	}
@@ -440,7 +443,7 @@ func TestStructureOpsOnRealServer(t *testing.T) {
 	}
 
 	if _, err := i.Invoke(context.Background(), "demo", "file.rename", map[string]any{
-		"from": "/srv/uploads/a.txt", "to": "/srv/uploads/deep/b.txt",
+		"from": ts.root + "/a.txt", "to": ts.root + "/deep/b.txt",
 	}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
@@ -454,16 +457,67 @@ func TestStructureOpsOnRealServer(t *testing.T) {
 	// chmod 的语义依赖宿主 OS：Windows 上 POSIX 权限位不可用，只在类 Unix 上断言。
 	if runtime.GOOS != "windows" {
 		if _, err := i.Invoke(context.Background(), "demo", "file.chmod", map[string]any{
-			"path": "/srv/uploads/deep/b.txt", "mode": int64(0o600),
+			"path": ts.root + "/deep/b.txt", "mode": int64(0o600),
 		}); err != nil {
 			t.Fatalf("chmod: %v", err)
 		}
-		st, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": "/srv/uploads/deep/b.txt"})
+		st, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": ts.root + "/deep/b.txt"})
 		if err != nil {
 			t.Fatalf("stat after chmod: %v", err)
 		}
 		if got := st.(map[string]any)["mode"].(int64); got != 0o600 {
 			t.Errorf("mode=%o (want 600)", got)
 		}
+	}
+}
+
+// TestRemotePrefix 纯函数：cwd → root 的三种关系各回到该有的前缀。
+// 这条逻辑是 v0.1.2 之后的真实修复点：SFTP 请求路径由服务端按**会话 cwd** 解释，
+// 而 root 是我们声明的边界——两者不必然相同（home 下的子目录 / chroot）。
+func TestRemotePrefix(t *testing.T) {
+	cases := []struct{ cwd, root, want string }{
+		{"/home/loom", "/home/loom/upload", "upload"}, // 真实服务端：home 下的子目录
+		{"/home/loom", "/home/loom", ""},              // cwd 就是 root
+		{"/", "/upload", "upload"},                    // chroot 会话：cwd "/"
+		{"/home/loom", "/data/x", "/data/x"},          // 不在 cwd 之下 → 回退绝对路径
+		{"C:\\Users\\x", "C:/Users/x", ""},            // Windows 反斜杠归一化后恒等
+	}
+	for _, c := range cases {
+		if got := remotePrefix(c.cwd, c.root); got != c.want {
+			t.Errorf("remotePrefix(%q,%q)=%q want %q", c.cwd, c.root, got, c.want)
+		}
+	}
+}
+
+// TestSFTPRootIsSubdirOfSessionCwd 真线协议：root 与会话 cwd 不同时能力仍然可用。
+// 之前插件只发相对路径（隐含假设 cwd==root），真实 sshd 上全部能力报
+// "file does not exist" / "permission denied"（CI e2e-file 首次运行即暴露，09 §8.31）。
+func TestSFTPRootIsSubdirOfSessionCwd(t *testing.T) {
+	ts := startServer(t)
+	jail := filepath.Join(ts.dir, "jail")
+	if err := os.MkdirAll(jail, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := path.Clean("/" + filepath.ToSlash(jail))
+	i := connect(t, ts, map[string]string{"root": root})
+
+	if _, err := i.Invoke(context.Background(), "demo", "file.write", map[string]any{
+		"path": root + "/sub/hello.txt", "data": "jailed",
+	}); err != nil {
+		t.Fatalf("write under sub-root: %v", err)
+	}
+	onDisk := filepath.Join(jail, "sub", "hello.txt")
+	if b, err := os.ReadFile(onDisk); err != nil || string(b) != "jailed" {
+		t.Fatalf("文件没落在 root 内：%v %q（cwd 与 root 不同时前缀算错了）", err, string(b))
+	}
+	// 越界仍然拒绝
+	if _, err := i.Invoke(context.Background(), "demo", "file.list", map[string]any{
+		"path": ts.root,
+	}); err != nil {
+		if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrPathViolation {
+			t.Errorf("root 之外应 PATH_VIOLATION，得到 %v", err)
+		}
+	} else {
+		t.Error("root 之外的路径应当被拒绝")
 	}
 }
