@@ -79,7 +79,7 @@
 | `db-file` | modernc.org/sqlite（纯 Go） | ✅ 全绿 | ✅ 本地文件库，见 §4 |
 | `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ✅ **真实 Neon PG 17.12**：`acceptance-pg.ps1` 48 PASS / 0 FAIL / 2 WARN（CRUD / DDL / 事务回滚 / 列自省 / 多语句 affected / 错误保真；WARN 为 COPY 输入流与 pooler 会话断言） |
 | `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ✅ CI `e2e-backends`（redis:7 容器）冒烟：连 / 读 / 写 / 错误原文 / 协议契约（§8.18）；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（§7 #5） |
-| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`）；另由 CI `e2e-mq-security` 在**真 `SASL_SSL` 监听**（自签 CA）上验证 PLAIN / 独立 SCRAM 用户 / 缺 `tls_ca` / 错密码 / 机制串用（§8.38，run `46571633341`） |
+| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`）；另由 CI `e2e-mq-security` 在**真 `SASL_SSL` 监听**（自签 CA）上验证 PLAIN / 独立 SCRAM 用户 / 缺 `tls_ca` / 错密码 / 机制串用（§8.38，run `46571633341`）；翻页（`kafka-paging`）：6 条按 `next_offset` 分 3 批读完 + 空批游标回显（§8.39，run `46579157688`，并揪出 `--offset` 被静默忽略的缺陷 → 插件 0.2.1） |
 | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测 + CI `e2e-file`（`atmoz/sftp` 真 sshd）：写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约；三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，§8.31） |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ✅ CI `e2e-backends`（mysql:8.0 容器）冒烟（§8.18）；`multiStatements` + `AllRowsAffected` 逐句累加已单测 |
 | `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ✅ **真实服务端闭环**：CI `e2e-oracle` 真跑绿（run `46425102003`，11 job 全绿，§8.33）；首次 `46417733583` 揪出 `NUMBER` 以字符串呈现的断言口径问题（已修）。`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测 |
@@ -136,7 +136,7 @@
 | # | 缺口 | 影响 | 备注 |
 |---|---|---|---|
 | 1 | Oracle 真实服务端 E2E | ~~代码 + 单测绿，真实服务端断言缺授权环境~~ → **已闭环（09 §8.33）**：`e2e-oracle` 用真 `gvenzl/oracle-free:23-slim` 容器跑通（run `46425102003`，十一 job 全绿）。首次真跑 `46417733583` 揪出 `NUMBER` 以字符串呈现的断言口径问题，已改为按主键取回写入的列 | 不再需要 OCI 实例或授权镜像；最后一块后端缺口已补齐 |
-| 2 | 消息游标续读的真实翻页 | `--offset`/`--group` + `next_offset` 的纯函数单测已绿；CI `e2e-mq` 跑的是单批发布 → 消费，未在真 broker 上把一批批翻页读全 | 需一条有足够消息的真实 topic；能力面已具备，不是天花板（§8.3 #2） |
+| 2 | 消息游标续读的真实翻页 | ~~只有 `--offset`/`--group` + `next_offset` 的纯函数单测~~ → **已闭环（§8.39）**：`e2e-mq` 新增 `kafka-paging` 模式，在独立 topic 上发 6 条后按 `next_offset` 真翻页（3 批 × 2 条 + 1 次空批），断言载荷顺序、`next_offset = 本批末条 +1`、6 条各出现一次、空批游标原样回显（run `46579157688`）。**顺带揪出一个真缺陷**：无组单分区直读时 kafka-go 的 `StartOffset` 不生效，`--offset` 被静默忽略、每批都从最早一条重读（插件 0.2.1 已改为显式 `SetOffset`） | 组消费的翻页仍按 broker 组位置走（入参 offset 只是 fallback，语义未变）；Kafka 侧已无待验的游标路径 |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.17 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实翻页 E2E 见 #2 |
 | 5 | redis 完整 acceptance（`acceptance-db.sh redis`，非冒烟） | **已闭环（§8.36）**：`e2e-backends` 现在跑真 `redis:7` 上的完整口径 18 项断言（run `46556625973` 十一 job 全绿）。首跑红（`46546800122`）的根因是脚本自己把 `version: 1` / `instances:` 写了两遍 → YAML 重复键 → 命令树退化 → 全部 `unknown command` | 与最小闭环互补：最小闭环盯协议，完整口径盯客户端语义 |
@@ -939,3 +939,38 @@ check-run annotation 匿名可读（配额约 10 条/check-run，失败聚合成
 
 **仍然没验的**：厂商托管实例本身（凭据问题，非工程缺口）；`mq-mqtt` 的 TLS——插件只认 `tcp://`/`ssl://`
 且用系统根，**没有** `tls_ca` 参数，自签 CA 形态下只能验凭据。补 TLS/CA 属能力扩展，不在这轮做。
+
+### 8.39 游标续读的真翻页：`kafka-paging`（§7 #2 闭环，顺带修一个真缺陷）
+
+**起点**：§7 #2 一直写着"`next_offset` 的纯函数单测已绿，但没在真 broker 上把一批批翻页读全"。
+游标是 Agent 唯一的长消费手段（一次性有界 + 续读），它只在单测里成立、不在真 broker 上成立，就等于
+契约没有交付。要验它，需要一条**只有自己发的消息**的 topic，否则读回的第一批会混进别步的载荷。
+
+**设计**（`acceptance-mq.sh kafka-paging`，CI 预建 `loom-ci-paging`）：
+
+- 实例不带 `group`：位置完全由入参 `offset` 决定，才能验"`next_offset` 就是下一批的起点"；
+- 顺序发 6 条 `paging-0 … paging-5`，再按 `next_offset` 续读 3 批（`--max-messages 2 --wait 5s`）。
+
+| 断言 | 期望 |
+|---|---|
+| 3.2.0–3.2.2 每批载荷 | 第 N 批恰好是 `paging-2N`、`paging-2N+1`，顺序不乱 |
+| 3.2.0–3.2.2 游标 | `next_offset` 恒等于本批最后一条 offset +1（0→2→4→6） |
+| 3.2.5 总量 | 三轮合计 6 条，每条只出现一次（无重读、无漏读） |
+| 3.2.6 空批 | `messages: []` + `next_offset` 原样回显起点（不倒退、不跳） |
+| 3.2.7 起点语义 | 不给 `offset` 时起点是分区最早一条（`paging-0`） |
+
+**踩到的两个坑（都是真跑出来的）**：
+
+1. 首跑（`46577872456`）红在 3.2.0：复用通用的 `loom-ci-kafka-paging` topic，里面已有前一步发的
+   `hello-kafka-paging`，`offset 0` 不是 `paging-0`——那条断言实际在验"别步有没有污染"。
+   改为独立 topic，且翻页模式不再跑通用 publish。
+2. 改完仍红（`46578487374`）：`--offset 2` 读回的仍是 offset 0、1。根因是 **kafka-go 的
+   `ReaderConfig.StartOffset` 只对消费组生效**，无组的单分区直读完全忽略它——插件把 `--offset`
+   传给了 `StartOffset`，于是游标"看起来生效、实际每批都从头读"。这是**能力契约被静默违背**：
+   Agent 照 `next_offset` 续读会无限重复同一批。修法是建 Reader 后显式 `r.SetOffset(*offset)`
+   （仅无组时；组消费仍归 broker 组位置），插件升 **0.2.1**。
+
+**结果**：run `46579157688`（`e2218e9`）**十二 job 全绿**，翻页 5 条断言全过。
+
+**仍然没验的**：组消费的翻页——位置归 broker 上的 committed offset，入参 `offset` 只是 fallback，
+这是 kafka-go 既有语义，不在本轮改写（§7 #2 的剩余口径也按这个写）。
