@@ -127,7 +127,7 @@ func (s *session) bind() *envelope.Envelope {
 	if err := verifyInstalledIntegrity(s.env.home, s.kind, s.driver, s.bin); err != nil {
 		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
-	if s.manifest, err = registry.ReadManifest(s.bin, nil); err != nil {
+	if s.manifest, err = registry.ReadManifestCached(s.env.home, s.bin, nil); err != nil {
 		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
 	// 能力声明二分（05 §2）：未声明 → SERVICE_NOT_AVAILABLE(4)

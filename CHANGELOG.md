@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.5 — 单次调用延迟：manifest 两层缓存（2026-12-01）
+
+- **§7 #7 单次调用延迟落地（09 §8.41）**。先固定测量口径（同机同 home，`loom db query --instance app --sql "select 1 as n"`，
+  12 次取中位，同时记 `wall` 与信封 `metrics.duration_ms`），再拆成本：一次插件 `validate` 约 82ms，16.2MB 二进制
+  SHA-256 约 81ms，`loom version` 的宿主启动 wall 约 246ms，单次 RPC 拉起插件约 100ms。问题在于一次调用里 manifest
+  被读**两次**（`buildCatalog` 建树一次、`session.bind` 校验能力声明一次），等于为"读一段 JSON"付 2–3 次进程启动。
+- **改法**：新增 `registry.ReadManifestCached`（`internal/registry/manifest_cache.go`），key = 二进制绝对路径 + `size` + `mtime`，
+  两层缓存——进程内 `sync.Map`（同一次调用里建树结果直接被 bind 复用）+ 磁盘 `<home>/cache/manifests/<binary>.json`
+  （插件升级/重编译即失效，损坏/缺失自动回落真实 `validate`）。**不加能力、不动协议、不改完整性口径**：spawn 前的
+  SHA-256（`VerifySHA256`）照旧每次独立执行，缓存只是宿主私有派生数据，删掉只影响一次调用的延迟。
+- **效果（同机 A/B，12 次中位）**：`wall` 723ms → 398ms（−45%，p90 790→445ms）；信封 358ms → 245ms（−32%）。
+  首次调用（缓存为空）仍付两次 `validate`，信封约 295ms。剩下的是结构性成本（宿主启动 + 一次插件进程 + 二进制哈希 ~400ms），
+  要再降只能改进程模型，不在本项。
+- **回归**：`internal/registry/manifest_cache_test.go` 用本地工具链构建只支持 `validate` 的 fake 插件，靠 sidecar 文件数真实进程启动：
+  同一身份只 spawn 一次（进程内/磁盘各命中一次）、触摸二进制必须重新 spawn、缓存损坏回落并覆写。
+- **文档**：09 §7 #7 从"优化项"改为已闭环（带数字与剩余成本说明），新增 `### 8.41`（口径 + 成本拆解 + A/B 表 + 单测表）。
+
 ## v0.1.4 — 错误归因补齐 + 安全层与游标真验（2026-12-01）
 
 - **游标续读有了真翻页验收，并揪出一个契约缺陷**（09 §8.39，run `46579157688` 十二 job全绿）。`e2e-mq` 新增
