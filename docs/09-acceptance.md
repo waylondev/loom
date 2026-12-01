@@ -19,7 +19,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33） |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-file；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
@@ -176,7 +176,7 @@
 |---|---|---|---|
 | 1 | 大文件读不完 | ✅ **已消除**（ADR-033） | `file.open` 的 `offset` 入参 + 返回值 `offset`（恒出现）；sftp 走 `File.Seek`；`TestSFTPOffsetPagination` 按 4 字节翻页把 10 字节文件完整拼回。单块上限 16 MiB 降级为**吞吐参数**。对照 `sftp get` 已等价 |
 | 2 | 消息流游标续读 | ✅ **已具备** | 位置由入参决定、宿主透传：`group` 走 broker 组位置（消费后 commit）、`offset` 显式起点、都未给则 `FirstOffset`；返回值 `next_offset` 回传不透明游标供续读（末条 +1 / 空批回显 / 未指定 -1）。`readerConfig`+`nextCursor` 纯函数单测覆盖优先级与游标三态。对照 `kafka-console-consumer --offset` 已等价 |
-| 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露 |
+| 3 | 公网 Kafka 连不上 | ✅ **已解除**（ADR-034；协议形态已真跑，§8.38） | 四键 `sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`(+`tls_ca`)；`buildDialer` 6 项单测覆盖 PLAIN / SCRAM-256 / SCRAM-512 / 缺凭据 / 非法机制 / TLS 三模式 / SASL_SSL 组合。探测与收发共用同一 dialer，配错密码在 Connect 即暴露；`e2e-mq-security` 在真 `SASL_SSL` 监听上复核握手、机制协商与三类失败原文（§8.38） |
 | 4 | ~~企业代理环境插件无法出网~~ | ✅ **归因有误，撤销** | `HTTP(S)_PROXY`/`NO_PROXY` 只被 `net/http.Transport` 读取；kafka-go / go-redis / pgx / pkg-sftp 走裸 TCP（`net.Dialer`），源码中零处读取该变量（`grep "HTTP_PROXY\|ProxyFromEnvironment"` 于两者模块缓存 = 0 命中），故加进 `inheritEnvKeys` 也不会让 Kafka 出网。真需代理时是**插件**给 SOCKS5 `DialFunc`（kafka-go `Dialer.DialFunc` / go-redis `Dialer` / pgx `DialFunc`）的显式配置——同属"驱动能力"，与宿主 env 无关 |
 
 补充（2026-11-30 更新）：能力面仍窄于成熟客户端，但已按 §8.28 补了一批——DB 仍只有 `query`/`write`/`schema`（+ Redis 的 `scan`/`pipeline`）；Kafka 有 `partitions`/`offsets`，仍无显式 `commit`（组消费在 consume 内提交）；SFTP 已有 `stat`/`rename`/`mkdir`/`chmod`，仍无 `readlink`/`symlink`。这些仍是"能力增量"（零宿主改动），不是宿主限制。

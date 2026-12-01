@@ -245,7 +245,7 @@ REDIS_DSN=rediss://... bash scripts/acceptance-db.sh redis
 > 本项目已用此法对 `db-postgres` 跑通真实端到端（`SELECT version()`→PostgreSQL 17，CRUD/DDL/事务回滚/列自省/多语句
 > affected/错误保真全过）。
 
-Kafka 的托管形态（SASL_SSL）配置示例：
+Kafka 的 `SASL_SSL` 形态配置示例（自建 broker 与厂商托管实例用同一套 config 键；协议形态已由 CI `e2e-mq-security` 真跑，09 §8.38）：
 
 ```yaml
 instances:
