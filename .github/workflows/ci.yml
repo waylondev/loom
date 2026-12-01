@@ -395,7 +395,8 @@ jobs:
           group.initial.rebalance.delay.ms=0
           num.partitions=1
           sasl.enabled.mechanisms=PLAIN,SCRAM-SHA-256
-          sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+          listener.name.saslssl.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+          listener.name.saslssl.scram-sha-256.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
           listener.name.saslssl.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass";
           ssl.keystore.type=PEM
           ssl.keystore.location=/cfg/ssl/broker.pem
