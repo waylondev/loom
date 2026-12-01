@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.2.0"
+	version    = "0.2.1"
 	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -347,6 +347,15 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 	cfg := readerConfig(c, topic, group, offset, wait)
 	r := kafka.NewReader(cfg)
 	defer r.Close()
+	// 无组的单分区直读：kafka-go 的 ReaderConfig.StartOffset **只对消费组生效**，
+	// 不显式 SetOffset 的话 `--offset` 会被静默忽略、每批都从分区最早一条重读
+	// （CI 翻页验收首跑就是这么红的：offset=2 读回的仍是 0、1）。
+	// 组消费不在这里设：位置归 broker 上的组位置，入参 offset 只是 fallback。
+	if cfg.GroupID == "" && offset != nil {
+		if serr := r.SetOffset(*offset); serr != nil {
+			return nil, types.E(types.ErrGeneric, serr.Error())
+		}
+	}
 
 	readCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
