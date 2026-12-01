@@ -83,31 +83,38 @@ func BinaryName(kind, driver string) string {
 
 // Find 在 dir（默认 ~/.loom/plugins）与 PATH 中查找插件二进制。
 // 返回绝对路径；找不到 → 错误（PLUGIN_UNAVAILABLE 语义，宿主侧转换）。
+//
+// **先查 dir，命中就返回，不再扫 PATH**（09 §8.45）：`exec.LookPath` 会遍历
+// PATH 每个目录 × 每个 PATHEXT 组合做 stat，Windows 上单次 20–30ms；而 dir 的
+// 候选本来就在优先级第一位（06 §3），LookPath 的结论在命中时必然被丢弃。
+// 改成惰性查询后语义不变（dir 未命中仍走 PATH 兜底），只是不再为被丢弃的结果付费。
 func Find(kind, driver, dir string) (string, error) {
 	name := BinaryName(kind, driver)
-	candidates := []string{}
 	if dir != "" {
-		candidates = append(candidates, filepath.Join(dir, name))
+		if abs, ok := usableBinary(filepath.Join(dir, name)); ok {
+			return abs, nil
+		}
 	}
 	// PATH 兜底（06 §3：PATH 命中需二进制可执行且同名）
 	if p, err := exec.LookPath(name); err == nil {
-		candidates = append(candidates, p)
-	}
-	for _, c := range candidates {
-		st, err := os.Stat(c)
-		if err != nil {
-			continue
+		if abs, ok := usableBinary(p); ok {
+			return abs, nil
 		}
-		if st.IsDir() {
-			continue
-		}
-		abs, err := filepath.Abs(c)
-		if err != nil {
-			continue
-		}
-		return abs, nil
 	}
 	return "", fmt.Errorf("plugin binary %q not found (dir=%s, PATH searched)", name, dir)
+}
+
+// usableBinary 判定路径是否是可用的插件二进制（存在、非目录），并归一化为绝对路径。
+func usableBinary(path string) (string, bool) {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return "", false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	return abs, true
 }
 
 // ReadManifest 读插件的 manifest（执行 `validate` 子命令，取其 stdout JSON）。
