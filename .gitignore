@@ -8,6 +8,8 @@ loom-plugin-*.exe
 *.out
 # Taskfile/Makefile 的插件产物目录
 /dist/
+# CI 里现生成的 broker 证书/配置（09 §8.38；私钥一律不进仓库）
+/.ci/
 
 # ── Go 编译缓存与覆盖率 ──
 *.test
