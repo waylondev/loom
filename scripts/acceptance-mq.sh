@@ -51,6 +51,9 @@ WORK="$ROOT/dist/acceptance-mq-$MODE"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
 TOPIC="loom-ci-$MODE"
+# 翻页验收要一条"只有自己发的 6 条"的 topic：混进别步发的消息，offset 0 就不再是第一条，
+# 断言会变成在验别的步骤有没有污染（首跑就是这样红的）。topic 由 CI 预建。
+[[ "$MODE" == "kafka-paging" ]] && TOPIC="loom-ci-kafka-paging"
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
@@ -221,8 +224,10 @@ L() { "$BIN" --home "$WORK" "$@"; }
 
 # ---------- 2. 发 ----------
 section "2. 发送通道"
-assert "2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
-  L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE"
+if [[ "$MODE" != "kafka-paging" ]]; then
+  assert "2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
+    L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE"
+fi
 case "$MODE" in
   kafka|kafka-sasl)
     assert "2.2 publish 落在配置的 partition 0" 0 '"partition":0' -- \
