@@ -339,6 +339,143 @@ jobs:
       - name: mosquitto logs on failure
         if: failure()
         run: docker logs loom-mqtt || true
+      - name: mosquitto logs on failure
+        if: failure()
+        run: docker logs loom-mqtt || true
+  e2e-mq-security:
+    name: e2e mq security (kafka sasl_ssl / mqtt auth)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: kafka over SASL_SSL (real TLS + PLAIN + SCRAM, 09 §8.38)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 证书用 openssl 现生成（不自带私钥进仓库）：CA + broker 证书，SAN 必须是
+          # 127.0.0.1，否则 Go 客户端按 IP 校验主机名会失败。
+          SSL_DIR="$PWD/.ci/kafka-ssl"
+          mkdir -p "$SSL_DIR"
+          openssl req -x509 -newkey rsa:2048 -nodes -outform PEM \
+            -keyout "$SSL_DIR/ca.key" -out "$SSL_DIR/ca.crt" -days 2 \
+            -subj "/CN=loom-ci-ca" -addext "basicConstraints=critical,CA:TRUE"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$SSL_DIR/broker.key" -out "$SSL_DIR/broker.csr" -subj "/CN=127.0.0.1"
+          printf 'subjectAltName=IP:127.0.0.1\n' > "$SSL_DIR/san.ext"
+          openssl x509 -req -in "$SSL_DIR/broker.csr" -CA "$SSL_DIR/ca.crt" \
+            -CAkey "$SSL_DIR/ca.key" -CAcreateserial -out "$SSL_DIR/broker.crt" \
+            -days 2 -extfile "$SSL_DIR/san.ext"
+          cat "$SSL_DIR/broker.crt" "$SSL_DIR/broker.key" > "$SSL_DIR/broker.pem"
+
+          # 监听器名叫 SASLSSL（不是 SASL_SSL）：名字里的下划线在 env→property 转换时
+          # 会变成点，与 Kafka 期望的 `listener.name.sasl_ssl.*` 对不上。用无下划线的
+          # 自定义名 + security.protocol.map，两边都写成 saslssl，映射才成立。
+          docker run -d --name loom-kafka-sasl \
+            -v "$SSL_DIR:/ssl:ro" -p 9092:9092 -p 9094:9094 \
+            -e KAFKA_NODE_ID=1 \
+            -e KAFKA_PROCESS_ROLES=broker,controller \
+            -e KAFKA_LISTENERS="PLAINTEXT://:9092,CONTROLLER://:9093,SASLSSL://:9094" \
+            -e KAFKA_ADVERTISED_LISTENERS="PLAINTEXT://127.0.0.1:9092,SASLSSL://127.0.0.1:9094" \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP="CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SASLSSL:SASL_SSL" \
+            -e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@127.0.0.1:9093 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+            -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+            -e KAFKA_NUM_PARTITIONS=1 \
+            -e KAFKA_SASL_ENABLED_MECHANISMS="PLAIN,SCRAM-SHA-256" \
+            -e KAFKA_SASL_JAAS_CONFIG='org.apache.kafka.common.security.scram.ScramLoginModule required;' \
+            -e KAFKA_LISTENER_NAME_SASLSSL_PLAIN_SASL_JAAS_CONFIG='org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass";' \
+            -e KAFKA_SSL_KEYSTORE_TYPE=PEM \
+            -e KAFKA_SSL_KEYSTORE_LOCATION=/ssl/broker.pem \
+            -e KAFKA_SSL_TRUSTSTORE_TYPE=PEM \
+            -e KAFKA_SSL_TRUSTSTORE_LOCATION=/ssl/ca.crt \
+            -e KAFKA_SSL_CLIENT_AUTH=none \
+            apache/kafka:3.9.0
+
+          # 就绪以 PLAINTEXT 上的 topic list 为准（端口通 ≠ 可服务）。
+          for i in $(seq 1 60); do
+            if docker exec loom-kafka-sasl /opt/kafka/bin/kafka-topics.sh \
+                 --bootstrap-server localhost:9092 --list >/dev/null 2>&1; then
+              echo "kafka ready ($i)"; break
+            fi
+            sleep 2
+            if [[ "$i" == "60" ]]; then
+              echo "::error::kafka 未在 120s 内就绪"
+              docker logs loom-kafka-sasl 2>&1 | tail -40
+              exit 1
+            fi
+          done
+
+          # SCRAM 用户只建在 SCRAM 存储里（PLAIN 的 user_loom 只有 loom）——
+          # 这样"用 loomscram 走 PLAIN 必须失败"才是真结论。
+          docker exec loom-kafka-sasl /opt/kafka/bin/kafka-configs.sh \
+            --bootstrap-server localhost:9092 --alter --entity-type users --entity-name loomscram \
+            --add-config 'SCRAM-SHA-256=[iterations=4096,password=loompass]'
+          docker exec loom-kafka-sasl /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server localhost:9092 --create --if-not-exists \
+            --topic loom-ci-kafka-sasl --partitions 1 --replication-factor 1
+
+      - name: kafka SASL_SSL acceptance (tls / plain / scram / 证书与凭据失败)
+        env:
+          KAFKA_BROKERS: 127.0.0.1:9094
+          KAFKA_CA: ${{ github.workspace }}/.ci/kafka-ssl/ca.crt
+          KAFKA_SASL_USER: loom
+          KAFKA_SASL_PASSWORD: loompass
+          KAFKA_SCRAM_USER: loomscram
+        run: bash scripts/acceptance-mq.sh kafka-sasl
+
+      - name: mqtt with credentials (password_file, allow_anonymous=false)
+        shell: bash
+        run: |
+          set -euo pipefail
+          M="$PWD/.ci/mosq"; mkdir -p "$M"
+          # 容器内 mosquitto 以 uid 1883 运行，生成密码文件要显式提权，并放开读权限
+          # （mosquitto 只对 world-readable 告警，不拒绝启动）。
+          docker run --rm --user 0 -v "$M:/work" eclipse-mosquitto:2 \
+            mosquitto_passwd -c -b /work/passwd loom loompass
+          chmod 644 "$M/passwd"
+          printf 'listener 1883\nallow_anonymous false\npassword_file /mosq/passwd\npersistence false\n' \
+            > "$M/mosq.conf"
+          docker run -d --name loom-mqtt-auth -p 1883:1883 -v "$M:/mosq:ro" eclipse-mosquitto:2 \
+            mosquitto -c /mosq/mosq.conf
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/1883) >/dev/null 2>&1; then echo "mosquitto ready ($i)"; exit 0; fi
+            sleep 1
+          done
+          echo "::error::mosquitto(auth) 未在 30s 内就绪"
+          docker logs loom-mqtt-auth 2>&1 | tail -40
+          exit 1
+
+      - name: mqtt auth acceptance (凭据生效 / 错密码与匿名被拒)
+        env:
+          MQTT_BROKER: tcp://127.0.0.1:1883
+          MQTT_USER: loom
+          MQTT_PASSWORD: loompass
+        run: bash scripts/acceptance-mq.sh mqtt-auth
+
+      # 日志要 token 才下得动；失败时把容器日志聚合成一条 annotation（每 check-run 只 10 条配额）。
+      - name: container logs on failure (single annotation)
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          agg=""
+          for c in loom-kafka-sasl loom-mqtt-auth; do
+            if docker inspect "$c" >/dev/null 2>&1; then
+              agg="$agg [$c] $(docker logs "$c" 2>&1 | tail -25 | tr '\n' ' ' | tail -c 700)"
+            else
+              agg="$agg [$c] 容器不存在"
+            fi
+          done
+          printf '::error::%s\n' "$(printf '%s' "$agg" | tail -c 1400)"
   e2e-backends:
     name: e2e real backends (postgres / mysql / redis)
     runs-on: ubuntu-latest
