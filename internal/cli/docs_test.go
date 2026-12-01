@@ -193,6 +193,9 @@ func TestDocsBackendStatus(t *testing.T) {
 	}{
 		{"e2e-backends", []string{"`db-mysql`", "`db-redis`"}},
 		{"e2e-mq", []string{"`mq-kafka`", "`mq-mqtt`"}},
+		// 安全层另有一条证据线：SASL_SSL / MQTT 带凭据的真跑记录必须被能力表引用，
+		// 否则"协议形态已验"只活在 09 §8.38 里，外部读表仍会以为只管 PLAINTEXT。
+		{"e2e-mq-security", []string{"`mq-kafka`", "`mq-mqtt`"}},
 		{"e2e-file", []string{"`file-sftp`"}},
 		{"e2e-oracle", []string{"`db-oracle`"}},
 	}
