@@ -420,9 +420,18 @@ jobs:
               echo "kafka ready ($i)"; break
             fi
             sleep 2
+            if [[ "$(docker inspect -f '{{.State.Running}}' loom-kafka-sasl 2>/dev/null)" != "true" ]]; then
+              err="$(docker logs loom-kafka-sasl 2>&1 | grep -iE 'ERROR|Exception|FATAL' | tail -8 | tr '\n' ' ' | tail -c 1200)"
+              printf '::error::kafka 容器启动后退出: %s\n' "${err:-（无 ERROR 行）}"
+              docker logs loom-kafka-sasl 2>&1 | tail -30
+              exit 1
+            fi
             if [[ "$i" == "90" ]]; then
-              echo "::error::kafka 未在 180s 内就绪"
-              docker logs loom-kafka-sasl 2>&1 | tail -40
+              # 日志里真正有用的是 ERROR/Exception 那几行；聚合成一条 annotation
+              # （每 check-run 只有 10 条配额，09 §8.36）。
+              err="$(docker logs loom-kafka-sasl 2>&1 | grep -iE 'ERROR|Exception|FATAL' | tail -8 | tr '\n' ' ' | tail -c 1200)"
+              printf '::error::kafka 未在 180s 内就绪: %s\n' "${err:-（无 ERROR 行）}"
+              docker logs loom-kafka-sasl 2>&1 | tail -30
               exit 1
             fi
           done
