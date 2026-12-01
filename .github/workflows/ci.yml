@@ -359,56 +359,69 @@ jobs:
           set -euo pipefail
           # 证书用 openssl 现生成（不自带私钥进仓库）：CA + broker 证书，SAN 必须是
           # 127.0.0.1，否则 Go 客户端按 IP 校验主机名会失败。
-          SSL_DIR="$PWD/.ci/kafka-ssl"
-          mkdir -p "$SSL_DIR"
+          K="$PWD/.ci/kafka"
+          mkdir -p "$K/ssl" "$K/data"
           openssl req -x509 -newkey rsa:2048 -nodes -outform PEM \
-            -keyout "$SSL_DIR/ca.key" -out "$SSL_DIR/ca.crt" -days 2 \
+            -keyout "$K/ssl/ca.key" -out "$K/ssl/ca.crt" -days 2 \
             -subj "/CN=loom-ci-ca" -addext "basicConstraints=critical,CA:TRUE"
           openssl req -newkey rsa:2048 -nodes \
-            -keyout "$SSL_DIR/broker.key" -out "$SSL_DIR/broker.csr" -subj "/CN=127.0.0.1"
-          printf 'subjectAltName=IP:127.0.0.1\n' > "$SSL_DIR/san.ext"
-          openssl x509 -req -in "$SSL_DIR/broker.csr" -CA "$SSL_DIR/ca.crt" \
-            -CAkey "$SSL_DIR/ca.key" -CAcreateserial -out "$SSL_DIR/broker.crt" \
-            -days 2 -extfile "$SSL_DIR/san.ext"
-          cat "$SSL_DIR/broker.crt" "$SSL_DIR/broker.key" > "$SSL_DIR/broker.pem"
+            -keyout "$K/ssl/broker.key" -out "$K/ssl/broker.csr" -subj "/CN=127.0.0.1"
+          printf 'subjectAltName=IP:127.0.0.1\n' > "$K/ssl/san.ext"
+          openssl x509 -req -in "$K/ssl/broker.csr" -CA "$K/ssl/ca.crt" \
+            -CAkey "$K/ssl/ca.key" -CAcreateserial -out "$K/ssl/broker.crt" \
+            -days 2 -extfile "$K/ssl/san.ext"
+          cat "$K/ssl/broker.crt" "$K/ssl/broker.key" > "$K/ssl/broker.pem"
 
-          # 监听器名叫 SASLSSL（不是 SASL_SSL）：名字里的下划线在 env→property 转换时
-          # 会变成点，与 Kafka 期望的 `listener.name.sasl_ssl.*` 对不上。用无下划线的
-          # 自定义名 + security.protocol.map，两边都写成 saslssl，映射才成立。
-          docker run -d --name loom-kafka-sasl \
-            -v "$SSL_DIR:/ssl:ro" -p 9092:9092 -p 9094:9094 \
-            -e KAFKA_NODE_ID=1 \
-            -e KAFKA_PROCESS_ROLES=broker,controller \
-            -e KAFKA_LISTENERS="PLAINTEXT://:9092,CONTROLLER://:9093,SASLSSL://:9094" \
-            -e KAFKA_ADVERTISED_LISTENERS="PLAINTEXT://127.0.0.1:9092,SASLSSL://127.0.0.1:9094" \
-            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP="CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SASLSSL:SASL_SSL" \
-            -e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT \
-            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
-            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@127.0.0.1:9093 \
-            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
-            -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
-            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
-            -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
-            -e KAFKA_NUM_PARTITIONS=1 \
-            -e KAFKA_SASL_ENABLED_MECHANISMS="PLAIN,SCRAM-SHA-256" \
-            -e KAFKA_SASL_JAAS_CONFIG='org.apache.kafka.common.security.scram.ScramLoginModule required;' \
-            -e KAFKA_LISTENER_NAME_SASLSSL_PLAIN_SASL_JAAS_CONFIG='org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass";' \
-            -e KAFKA_SSL_KEYSTORE_TYPE=PEM \
-            -e KAFKA_SSL_KEYSTORE_LOCATION=/ssl/broker.pem \
-            -e KAFKA_SSL_TRUSTSTORE_TYPE=PEM \
-            -e KAFKA_SSL_TRUSTSTORE_LOCATION=/ssl/ca.crt \
-            -e KAFKA_SSL_CLIENT_AUTH=none \
-            apache/kafka:3.9.0
+          # 不走 apache/kafka 镜像自带的 `configure`（KAFKA_* 环境变量→properties 的转换，
+          # 在 KRaft + SSL 组合下会死在 `!1: unbound variable`，首跑 run `46563319449` 实测）。
+          # 改成挂一个完整 server.properties、用 entrypoint 直接起 broker：配置只有一份，
+          # 出错时就是 Kafka 自己的日志。
+          #
+          # 监听器名叫 SASLSSL（不是 SASL_SSL）：properties 里 `listener.name.<name>.*`
+          # 用的小写名不能带下划线歧义，用无下划线的自定义名 + security.protocol.map。
+          cat > "$K/server.properties" <<'PROPS'
+          process.roles=broker,controller
+          node.id=1
+          controller.quorum.voters=1@127.0.0.1:9093
+          controller.listener.names=CONTROLLER
+          listeners=PLAINTEXT://:9092,CONTROLLER://:9093,SASLSSL://:9094
+          advertised.listeners=PLAINTEXT://127.0.0.1:9092,SASLSSL://127.0.0.1:9094
+          listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SASLSSL:SASL_SSL
+          inter.broker.listener.name=PLAINTEXT
+          log.dirs=/cfg/data
+          offsets.topic.replication.factor=1
+          transaction.state.log.replication.factor=1
+          transaction.state.log.min.isr=1
+          group.initial.rebalance.delay.ms=0
+          num.partitions=1
+          sasl.enabled.mechanisms=PLAIN,SCRAM-SHA-256
+          sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+          listener.name.saslssl.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass";
+          ssl.keystore.type=PEM
+          ssl.keystore.location=/cfg/ssl/broker.pem
+          ssl.truststore.type=PEM
+          ssl.truststore.location=/cfg/ssl/ca.crt
+          ssl.client.auth=none
+          PROPS
+
+          docker run --rm --user 0 -v "$K:/cfg" \
+            --entrypoint /opt/kafka/bin/kafka-storage.sh \
+            apache/kafka:3.9.0 format -t "$(cat /proc/sys/kernel/random/uuid)" \
+            -c /cfg/server.properties --ignore-formatted
+          docker run -d --name loom-kafka-sasl --user 0 \
+            -v "$K:/cfg" -p 9092:9092 -p 9094:9094 \
+            --entrypoint /opt/kafka/bin/kafka-server-start.sh \
+            apache/kafka:3.9.0 /cfg/server.properties
 
           # 就绪以 PLAINTEXT 上的 topic list 为准（端口通 ≠ 可服务）。
-          for i in $(seq 1 60); do
+          for i in $(seq 1 90); do
             if docker exec loom-kafka-sasl /opt/kafka/bin/kafka-topics.sh \
                  --bootstrap-server localhost:9092 --list >/dev/null 2>&1; then
               echo "kafka ready ($i)"; break
             fi
             sleep 2
-            if [[ "$i" == "60" ]]; then
-              echo "::error::kafka 未在 120s 内就绪"
+            if [[ "$i" == "90" ]]; then
+              echo "::error::kafka 未在 180s 内就绪"
               docker logs loom-kafka-sasl 2>&1 | tail -40
               exit 1
             fi
@@ -426,7 +439,7 @@ jobs:
       - name: kafka SASL_SSL acceptance (tls / plain / scram / 证书与凭据失败)
         env:
           KAFKA_BROKERS: 127.0.0.1:9094
-          KAFKA_CA: ${{ github.workspace }}/.ci/kafka-ssl/ca.crt
+          KAFKA_CA: ${{ github.workspace }}/.ci/kafka/ssl/ca.crt
           KAFKA_SASL_USER: loom
           KAFKA_SASL_PASSWORD: loompass
           KAFKA_SCRAM_USER: loomscram
