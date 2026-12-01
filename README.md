@@ -367,4 +367,8 @@ CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言
 
 ## 许可证
 
-未设置 —— 项目私有原型阶段。
+**Apache-2.0**，见 [LICENSE](LICENSE)。可以自由用于商业项目、修改与再分发，只需保留版权与许可声明。
+
+依赖侧无 GPL/AGPL：cobra(MIT)、yaml.v3(MIT+Apache-2.0)、yamux(MPL-2.0)、go-keyring(MIT)、modernc-sqlite(BSD-3-Clause)、pgx/v5(MIT)、go-redis/v9(BSD-2-Clause)、kafka-go(MIT)、pkg/sftp(BSD-2-Clause)、x/crypto(BSD-3-Clause)（逐项列在 07 §1）。
+
+> 注意 MPL-2.0（yamux）是**文件级** copyleft：修改 `yamux` 自身源码需开源改动文件，把 loom 用在自己的产品里不受影响。
