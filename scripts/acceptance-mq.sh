@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# loom 真实消息后端冒烟验收（Kafka / MQTT）——CI 用，也可本机跑。
+# loom 真实消息后端验收（Kafka / MQTT）——CI 用，也可本机跑。
 #
 # 与 acceptance-backend.sh（DB）同一套形状：连上、发、收、元数据、错误原文、协议契约。
 # 它存在的理由同样是"把代码+单测绿升级成真连真跑"：
@@ -8,26 +8,47 @@
 # 用法：
 #   KAFKA_BROKERS=127.0.0.1:9092 bash scripts/acceptance-mq.sh kafka
 #   MQTT_BROKER=tcp://127.0.0.1:1883 bash scripts/acceptance-mq.sh mqtt
+#   # 托管形态（SASL_SSL / 带认证的 broker，09 §8.38）
+#   KAFKA_BROKERS=127.0.0.1:9094 KAFKA_CA=/path/ca.crt KAFKA_SASL_PASSWORD=loompass \
+#     bash scripts/acceptance-mq.sh kafka-sasl
+#   MQTT_BROKER=tcp://127.0.0.1:1883 MQTT_USER=loom MQTT_PASSWORD=loompass \
+#     bash scripts/acceptance-mq.sh mqtt-auth
 #
 # 退出码：0 全通过；1 有失败。
 set -uo pipefail
 
-DRIVER="${1:-}"
-case "$DRIVER" in
-  kafka) BROKERS="${KAFKA_BROKERS:?需要 KAFKA_BROKERS，如 127.0.0.1:9092}" ;;
-  mqtt)  BROKER="${MQTT_BROKER:?需要 MQTT_BROKER，如 tcp://127.0.0.1:1883}" ;;
-  *) echo "用法: $0 <kafka|mqtt>"; exit 2 ;;
+MODE="${1:-}"
+case "$MODE" in
+  kafka|kafka-sasl) DRIVER=kafka ;;
+  mqtt|mqtt-auth)   DRIVER=mqtt ;;
+  *) echo "用法: $0 <kafka|kafka-sasl|mqtt|mqtt-auth>"; exit 2 ;;
 esac
+
+if [[ "$MODE" == "kafka" || "$MODE" == "kafka-sasl" ]]; then
+  BROKERS="${KAFKA_BROKERS:?需要 KAFKA_BROKERS，如 127.0.0.1:9092}"
+else
+  BROKER="${MQTT_BROKER:?需要 MQTT_BROKER，如 tcp://127.0.0.1:1883}"
+fi
+if [[ "$MODE" == "kafka-sasl" ]]; then
+  CA="${KAFKA_CA:?需要 KAFKA_CA（broker 证书的 CA PEM 路径）}"
+  SASL_USER="${KAFKA_SASL_USER:-loom}"
+  SASL_PASS="${KAFKA_SASL_PASSWORD:?需要 KAFKA_SASL_PASSWORD}"
+  SCRAM_USER="${KAFKA_SCRAM_USER:-loomscram}"
+fi
+if [[ "$MODE" == "mqtt-auth" ]]; then
+  MQTT_USER="${MQTT_USER:?需要 MQTT_USER}"
+  MQTT_PASS="${MQTT_PASSWORD:?需要 MQTT_PASSWORD}"
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 export GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}"
 export CGO_ENABLED=0
 
-WORK="$ROOT/dist/acceptance-mq-$DRIVER"
+WORK="$ROOT/dist/acceptance-mq-$MODE"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
-TOPIC="loom-ci-$DRIVER"
+TOPIC="loom-ci-$MODE"
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
@@ -66,9 +87,10 @@ go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; e
   || { echo "mq-$DRIVER 构建失败"; exit 1; }
 ok "0.1 宿主与插件构建" "$DRIVER"
 
-# ---------- 1. 配置（授权归 broker 侧 ACL，这里只有"连哪儿"） ----------
-if [[ "$DRIVER" == "kafka" ]]; then
-  cat > "$WORK/config.yaml" <<EOF
+# ---------- 1. 配置（授权归 broker 侧 ACL，这里只有"连哪儿 + 怎么认证"） ----------
+case "$MODE" in
+  kafka)
+    cat > "$WORK/config.yaml" <<EOF
 version: 1
 instances:
   app:
@@ -81,8 +103,63 @@ instances:
     config:
       brokers: "127.0.0.1:1"
 EOF
-else
-  cat > "$WORK/config.yaml" <<EOF
+    ;;
+  kafka-sasl)
+    # 五个实例就是五条结论：SASL_SSL 通、SCRAM 通、不校验证书必须通不了、
+    # 错密码必须通不了、只存在于 SCRAM 的用户走 PLAIN 必须通不了。
+    cat > "$WORK/config.yaml" <<EOF
+version: 1
+instances:
+  app:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      partition: "0"
+      tls: "true"
+      tls_ca: "$CA"
+      sasl_mechanism: "plain"
+      sasl_user: "$SASL_USER"
+      sasl_password: "$SASL_PASS"
+  scram:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      partition: "0"
+      tls: "true"
+      tls_ca: "$CA"
+      sasl_mechanism: "scram-sha-256"
+      sasl_user: "$SCRAM_USER"
+      sasl_password: "$SASL_PASS"
+  no-ca:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      tls: "true"
+      sasl_mechanism: "plain"
+      sasl_user: "$SASL_USER"
+      sasl_password: "$SASL_PASS"
+  bad-pass:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      tls: "true"
+      tls_ca: "$CA"
+      sasl_mechanism: "plain"
+      sasl_user: "$SASL_USER"
+      sasl_password: "definitely-wrong"
+  plain-as-scram:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      tls: "true"
+      tls_ca: "$CA"
+      sasl_mechanism: "plain"
+      sasl_user: "$SCRAM_USER"
+      sasl_password: "$SASL_PASS"
+EOF
+    ;;
+  mqtt)
+    cat > "$WORK/config.yaml" <<EOF
 version: 1
 instances:
   app:
@@ -95,29 +172,74 @@ instances:
     config:
       broker: "tcp://127.0.0.1:1"
 EOF
-fi
+    ;;
+  mqtt-auth)
+    cat > "$WORK/config.yaml" <<EOF
+version: 1
+instances:
+  app:
+    plugin: mq-mqtt
+    config:
+      broker: "$BROKER"
+      qos: "1"
+      username: "$MQTT_USER"
+      password: "$MQTT_PASS"
+  bad-pass:
+    plugin: mq-mqtt
+    config:
+      broker: "$BROKER"
+      qos: "1"
+      username: "$MQTT_USER"
+      password: "definitely-wrong"
+  anon:
+    plugin: mq-mqtt
+    config:
+      broker: "$BROKER"
+      qos: "1"
+EOF
+    ;;
+esac
 L() { "$BIN" --home "$WORK" "$@"; }
 
 # ---------- 2. 发 ----------
 section "2. 发送通道"
 assert "2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
-  L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER"
-if [[ "$DRIVER" == "kafka" ]]; then
-  assert "2.2 publish 落在配置的 partition 0" 0 '"partition":0' -- \
-    L mq publish --instance app --topic "$TOPIC" --value "hello2"
-else
-  assert "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- \
-    L mq publish --instance app --topic "$TOPIC" --value "hello-$DRIVER" --retain
+  L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE"
+case "$MODE" in
+  kafka|kafka-sasl)
+    assert "2.2 publish 落在配置的 partition 0" 0 '"partition":0' -- \
+      L mq publish --instance app --topic "$TOPIC" --value "hello2"
+    ;;
+  mqtt|mqtt-auth)
+    assert "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- \
+      L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE" --retain
+    ;;
+esac
+if [[ "$MODE" == "kafka-sasl" ]]; then
+  # SCRAM-SHA-256 + TLS：凭据只存在于 broker 的 SCRAM 存储里（不在 PLAIN 用户表），
+  # 所以这条通过就等于"机制真的协商到了 SCRAM"。
+  assert "2.3 SCRAM-SHA-256 over TLS 发布成功" 0 '"offset":' -- \
+    L mq publish --instance scram --topic "$TOPIC" --value "hello-scram"
 fi
 
 # ---------- 3. 收（真实回环，base64 载荷逐字对账） ----------
 section "3. 接收通道（一次性有界）"
-if [[ "$DRIVER" == "kafka" ]]; then
-  assert "3.1 consume(offset=0) 取回首条载荷" 0 '"value":"aGVsbG8ta2Fma2E="' -- \
-    L mq consume --instance app --topic "$TOPIC" --offset 0 --max-messages 1 --wait 5s
-else
-  assert "3.1 consume 取回 retained 载荷" 0 '"value":"aGVsbG8tbXF0dA=="' -- \
-    L mq consume --instance app --topic "$TOPIC" --max-messages 1 --wait 3s
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+case "$MODE" in
+  kafka|kafka-sasl)
+    assert "3.1 consume(offset=0) 取回首条载荷" 0 "\"value\":\"$(b64 "hello-$MODE")\"" -- \
+      L mq consume --instance app --topic "$TOPIC" --offset 0 --max-messages 1 --wait 5s
+    ;;
+esac
+case "$MODE" in
+  mqtt|mqtt-auth)
+    assert "3.1 consume 取回 retained 载荷" 0 "\"value\":\"$(b64 "hello-$MODE")\"" -- \
+      L mq consume --instance app --topic "$TOPIC" --max-messages 1 --wait 3s
+    ;;
+esac
+if [[ "$MODE" == "kafka-sasl" ]]; then
+  assert "3.2 SCRAM 实例同样能读回环" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
+    L mq consume --instance scram --topic "$TOPIC" --offset 0 --max-messages 1 --wait 5s
 fi
 
 # ---------- 4. 元数据（Kafka 专属：分区与首末 offset） ----------
@@ -135,18 +257,37 @@ fi
 
 # ---------- 5. 错误原文保真（N16） ----------
 section "5. 目标系统错误原文（不改写、不加前缀）"
-out="$(L mq consume --instance dead --topic "$TOPIC" --wait 2s 2>/dev/null)"; code=$?
-if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; then
-  ok "5.1 连不上 → exit 5 + 原文含 refused"
-else
-  bad "5.1 连接失败原文" "exit=$code | $(printf '%s' "$out" | head -c 600)"
-fi
-# 线协议是 `<CODE>: <message>`，但信封 message 只能是原文——前缀漏出即 N16 违例。
-if [[ "$out" == *'"message":"CONNECT_FAILED: '* ]]; then
-  bad "5.2 message 不带 code 前缀" "$(printf '%s' "$out" | head -c 600)"
-else
-  ok "5.2 message 不带 code 前缀"
-fi
+case "$MODE" in
+  kafka|mqtt)
+    out="$(L mq consume --instance dead --topic "$TOPIC" --wait 2s 2>/dev/null)"; code=$?
+    if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; then
+      ok "5.1 连不上 → exit 5 + 原文含 refused"
+    else
+      bad "5.1 连接失败原文" "exit=$code | $(printf '%s' "$out" | head -c 600)"
+    fi
+    # 线协议是 `<CODE>: <message>`，但信封 message 只能是原文——前缀漏出即 N16 违例。
+    if [[ "$out" == *'"message":"CONNECT_FAILED: '* ]]; then
+      bad "5.2 message 不带 code 前缀" "$(printf '%s' "$out" | head -c 600)"
+    else
+      ok "5.2 message 不带 code 前缀"
+    fi
+    ;;
+  kafka-sasl)
+    # 不给 tls_ca：真 TLS 握手必须因为证书链不可信而失败（证明 tls_ca 不是摆设）。
+    assert "5.1 tls_ca 缺失 → exit 5 + x509 证书错误原文" 5 "certificate" -- \
+      L mq publish --instance no-ca --topic "$TOPIC" --value probe
+    assert "5.2 错密码 → exit 5 + 原文含认证失败" 5 "uthenticat" -- \
+      L mq publish --instance bad-pass --topic "$TOPIC" --value probe
+    assert "5.3 SCRAM 用户走 PLAIN → exit 5（机制差异真实存在）" 5 "uthenticat" -- \
+      L mq publish --instance plain-as-scram --topic "$TOPIC" --value probe
+    ;;
+  mqtt-auth)
+    assert "5.1 错密码 → exit 5 + 原文含 not authorized" 5 "uthoriz" -- \
+      L mq publish --instance bad-pass --topic "$TOPIC" --value probe
+    assert "5.2 匿名被拒（allow_anonymous=false 真实生效）" 5 "uthoriz" -- \
+      L mq publish --instance anon --topic "$TOPIC" --value probe
+    ;;
+esac
 
 # ---------- 6. 协议契约 ----------
 section "6. Agent 协议契约"
@@ -157,7 +298,7 @@ if [[ "$out" == '{"envelope_version":1,'* ]]; then ok "6.2 信封首键 envelope
 if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"mq-$DRIVER\""* ]]; then ok "6.3 instance/plugin 定位"; else bad "6.3 定位字段" "$(printf '%s' "$out" | head -c 600)"; fi
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$DRIVER"
+printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$MODE"
 printf '  PASS: %d\n  FAIL: %d\n' "$pass" "$fail"
 if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
-printf '\n\033[32m验收通过：mq-%s 与真实后端闭环\033[0m\n' "$DRIVER"
+printf '\n\033[32m验收通过：mq-%s 与真实后端闭环（%s）\033[0m\n' "$DRIVER" "$MODE"
