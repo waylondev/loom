@@ -92,7 +92,7 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 			mergeFallbackSpecs(c, kind, seenKind)
 			continue
 		}
-		m, merr := registry.ReadManifest(bin, []string{})
+		m, merr := registry.ReadManifestCached(env.home, bin, []string{})
 		if merr != nil {
 			mergeFallbackSpecs(c, kind, seenKind)
 			continue

@@ -141,7 +141,8 @@
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实翻页 E2E 见 #2 |
 | 5 | redis 完整 acceptance（`acceptance-db.sh redis`，非冒烟） | **已闭环（§8.36）**：`e2e-backends` 现在跑真 `redis:7` 上的完整口径 18 项断言（run `46556625973` 十一 job 全绿）。首跑红（`46546800122`）的根因是脚本自己把 `version: 1` / `instances:` 写了两遍 → YAML 重复键 → 命令树退化 → 全部 `unknown command` | 与最小闭环互补：最小闭环盯协议，完整口径盯客户端语义 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
-| 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
+| 7 | 单次调用延迟 | ~~db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连）~~ → **已优化（§8.41）**：manifest 读取加两层缓存（进程内 + `<home>/cache/manifests/<binary>.json`，key = 二进制路径 + size + mtime），同一调用不再重复执行两次 `validate`。同一台机器同一 home 的 A/B：信封 358→245ms（−32%），进程级 723→398ms（−45%） | 剩下的是结构性成本（宿主启动 ~246ms、插件进程一次 ~100ms、16MB 二进制 SHA-256 ~80ms），不是可删的重复功 |
+
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **协议形态已闭环（§8.38）**：`e2e-mq-security` 在同一真 broker 的 `SASL_SSL` 监听（自签 CA + broker 证书现生成）上跑通 TLS 握手 + PLAIN 用户 + 只存在于 SCRAM 存储的用户（SCRAM-SHA-256），并断言缺 `tls_ca`（x509 原文）、错密码、SCRAM 用户串用 PLAIN 三类失败都是原文；PLAINTEXT 另由 `e2e-mq` 闭环（§8.28）。能力四键（`sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`+`tls_ca`）与 `buildDialer` 单测不变 | 仅剩**厂商托管实例**未接（需账号，非工程缺口）；MQTT 的 TLS 不在 `mq-mqtt` 能力内（插件只认 `tcp://`/`ssl://` + 系统根，无 `tls_ca`），自签 CA 形态因此只验了凭据，未强行扩能力 |
 | 9 | 审计轮转 / 上限 | 每次能力调用写 2 条（读也记，ADR-054），`audit.jsonl` 只追加；**ADR-058 已定为设计选择**：loom 只提供 `audit export`（逐字节副本 + 自证）与 `audit verify`，轮转/删除归外部工具 | 不是缺口；文档已显式写明"磁盘管理是使用者责任"（05 §4.3），不再列为待办 |
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
@@ -1000,6 +1001,56 @@ check-run annotation 匿名可读（配额约 10 条/check-run，失败聚合成
 | 包内插件 | `loom plugin list` = **10 个**：`cache-memory` 0.1.0、`db-file` 0.1.0、`db-mysql` 0.1.0、`db-oracle` 0.1.0、`db-postgres` 0.1.0、`db-redis` 0.3.0、`echo-echo` 0.1.0、`file-sftp` 0.2.1、**`mq-kafka` 0.2.1**、`mq-mqtt` 0.2.0 |
 | 空 home 的 `status` | `ok:true`、`on_disk:10`、`consistent:false` + 全量 orphan（未在 config 注册时的应有形态，不是错误） |
 
-**发布后仍留在 §7 的项**（这一版没有因此变"全绿"）：#7 单次调用延迟（db-file 冷启动 0.5–1.3s，优化项）；
+**发布后仍留在 §7 的项**（这一版没有因此变"全绿"）：#7 单次调用延迟（db-file 冷启动 0.5–1.3s，**已在 §8.41 优化**，`v0.1.5` 起生效：信封 358→245ms）；
 #9 审计轮转（ADR-058 已定案：归外部工具）；#11 / #12 能力级 `destructive` 与 `deprecated`（已定案不做）；
 #8 的剩余只到"厂商托管实例未接"（需账号）；插件签名仍只到 SHA-256 基线。
+
+### 8.41 §7 #7 单次调用延迟：manifest 两层缓存（实测口径 + A/B）
+
+**为什么先把口径写死**：延迟数字最容易被"哪台机器、跑几次、比的是哪个量"糊弄过去。
+本节的口径固定为：同一台机器（Windows 10.0.26200，i5-4210U/4 核，go1.26.11 windows/amd64）、
+同一个 `--home`、同一份 config（2 个实例：`app` = `db:file`，`e` = `echo:echo`）、
+同一条命令 `loom db query --instance app --sql "select 1 as n"`；
+每组 **12 次**，取**中位数**，同时记录两个量：
+
+- `wall`：PowerShell `Measure-Command` 包住整个进程（用户真正感知到的）；
+- `envelope`：信封里 `metrics.duration_ms`（宿主自报的会话耗时）。
+
+**先拆开成本**（否则不知道该改哪）：Go 原生计时（10 次均值）——执行一次插件 `validate`
+约 **82ms**，对 16.2MB 的插件二进制做 SHA-256 约 **81ms**；`loom version`（只起宿主、不碰插件）
+wall 中位数 **246ms**；单次 RPC 拉起插件进程本身约 **100ms**。
+
+**问题定位**：一次 `loom db query` 里 manifest 被读**两次**——`buildCatalog` 聚合命令树一次、
+`session.bind` 校验能力声明一次——加上配置里的多个实例，一次调用要为"读一段 JSON"付 2–3 次
+进程启动。这与"插件不可信/必须校验"无关：manifest 只是声明数据，真正防篡改的是 spawn 前的
+SHA-256（06 §3 / 05 §0 T7）。
+
+**改法（不加能力、不动协议）**：`registry.ReadManifestCached` 加两层缓存，key = 二进制
+绝对路径 + `size` + `mtime`：
+
+1. 进程内（`sync.Map`）：同一次调用里 `buildCatalog` 的结果直接被 `bind` 复用；
+2. 磁盘（`<home>/cache/manifests/<binary>.json`）：同 size+mtime 的上一次真实 `validate`，
+   插件升级/重编译即失效；缓存文件损坏/缺失自动回落真实 `validate`。
+   缓存是宿主私有派生数据（删掉只影响一次调用的延迟，不影响语义），**不承担完整性职责**——
+   `VerifySHA256` 照旧每次 spawn 前独立执行。
+
+**A/B（同一 home，同一命令，12 次取中位）**：
+
+| 口径 | v0.1.4（改前） | 改后（缓存命中） | 变化 |
+|---|---|---|---|
+| `wall` 中位 | 723ms（p90 790ms） | 398ms（p90 445ms） | −45% |
+| `envelope` 中位 | 358ms（max 447ms） | 245ms（max 284ms） | −32% |
+| 改后首次调用（缓存为空，仍付 2 次 `validate`） | — | envelope 约 295ms | 一次性成本 |
+
+**单测（不靠手测守缓存语义）**：`internal/registry/manifest_cache_test.go` 用本地工具链构建一个
+只支持 `validate` 的 fake 插件，靠 sidecar 文件数真实进程启动次数：
+
+| 用例 | 断言 |
+|---|---|
+| `TestReadManifestCached_OneSpawnPerIdentity` | 首次 = 1 次 spawn；进程内复用 = 仍 1 次；清空进程内缓存（磁盘命中）= 仍 1 次 |
+| `TestReadManifestCached_InvalidatedByBinaryChange` | 触摸二进制（mtime 前进）= 必须重新 spawn（2 次），旧 manifest 不得顶替 |
+| `TestLoadManifestDisk_CorruptFallsBack` | 缓存文件被写成 `{not json` → 回落真实 `validate` 并把缓存覆写为合法载荷 |
+
+**没变的**：宿主启动、插件进程拉起、16MB 二进制 SHA-256 都还在——这三项加起来约 400ms 是
+"一次性 CLI + 子进程插件"的结构性成本，不在这条优化项里；要再降就得改进程模型（常驻/复用），
+那是 05/06 的边界问题，不在本项。
