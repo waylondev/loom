@@ -153,6 +153,8 @@
 
 | 15 | 审计"降级不阻断"只有 Store 级用例，`loom doctor` 从不检查审计可写性，文档却声称"doctor/审计自检可观测" | 实测：`audit.jsonl` 被目录占据时 `db query` 照常成功（降级本身是对的），但 `doctor` 五项检查里没有审计项——用户侧看不到降级。**`audit.New` 不能当探针**：它只建目录、查符号链接、读链尾，路径是目录时照样返回成功 | **已修复（§8.44）**：`audit.Writable` 只做"建目录 + 打开/创建 + 关闭"（不写记录、不污染哈希链）；`doctor` 新增第 5 项 `audit` 检查（不可写 → `ok:false` + 原因；曾写失败降级 → `ok:false`）；端到端 + 对照组用例 |
 
+| 16 | 单次调用里 `registry.Find` 的 `exec.LookPath` 是无谓开销（dir 命中时结论必然被丢弃），且每次调用跑两次 Find（`buildCatalog` + `session.bind`） | 实测：插桩后单次 Find 21–53ms（Windows PATH × PATHEXT 全目录 stat）；`buildCatalog` 47–63ms（单实例、manifest 已命中缓存，成本几乎全在 Find） | **已优化（§8.45）**：Find 改为"先查 dir，命中即返回"，LookPath 惰性化；语义不变（dir 未命中仍走 PATH 兜底）。同一 home 交错 A/B：信封中位 302→247ms、宿主前段 173→110ms、wall 475→357ms |
+
 ## 8. 扩展性与能力边界（实测口径）
 
 ### 8.1 加驱动（同 kind 新后端）：宿主与 SDK 零改动
@@ -1165,3 +1167,59 @@ SHA-256（06 §3 / 05 §0 T7）。
 
 **边界**：本改动只加观测点，不动审计写入语义——仍然同步写、不 fsync、append 一行、失败降级。
 `doctor` 只探测可追加性，不写记录，也不清理任何文件。
+### 8.45 §7 #15 之后第二刀：单次调用延迟（`registry.Find` 的 LookPath 惰性化）
+
+§8.41 把 manifest 解析的成本拿掉了（信封 358 → 245ms），但"245ms 里还剩什么"当时只有粗口径。
+这一节先插桩分解（临时 patch，测完回退，代码里不保留 `LOOM_PHASES`），再做第二刀。
+
+**分解（同一 home、同一命令 `db query --instance app --sql "select 1 as n"`，4 次）**
+
+| 阶段 | 实测 | 说明 |
+|---|---|---|
+| `config_load` | 0–2ms | 配置解析本身不贵 |
+| `build_catalog` | 47–63ms | **单实例、manifest 已命中缓存**，成本几乎全在 `registry.Find` |
+| `bind` | 100–189ms | 其中 `find` 21–53ms、`verify_sha` 78–161ms、`manifest` 0ms |
+| `spawn` | 89–174ms | 插件进程启动 + 握手（一次性进程模型，固有） |
+| `connect` | 2–11ms | 一次 RPC |
+| `kill_drain` | 17–58ms | `Kill` 后等进程退出 + 排空 stdout（ADR-006 的卫生成本） |
+
+结论：**`registry.Find` 在每次调用里跑两次**（`buildCatalog` 一次、`session.bind` 一次），
+每次 21–53ms，而它的 `exec.LookPath` 在 dir 命中时**结论必然被丢弃**——
+旧代码先算 LookPath 再遍历 candidates，dir 候选本来排在第一位。
+
+**改动（`internal/registry/registry.go`，一个函数）**
+
+1. dir 有值 → 先判 `usableBinary(dir/<name>)`，命中直接返回；
+2. 未命中/`dir` 为空 → 才 `exec.LookPath`，命中再 `usableBinary(p)` 归一化；
+3. `usableBinary(path)` 抽出来：显式 `os.Stat`（存在、非目录）→ `filepath.Abs`，保留原来的"目录不算命中"口径。
+
+语义完全不变（dir 优先、PATH 兜底、`PLUGIN_UNAVAILABLE` 语义由调用方转换），
+改的只是"不再为必然被丢弃的结果付费"。
+
+**A/B（同机、交错执行 16 轮，避免冷热段漂移；基线为同一 HEAD 的二进制）**
+
+| 指标 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+信封 `metrics.duration_ms` 中位 | 302ms | 247ms | **−55ms（−18%）** |
+宿主前段（wall − 信封，即 catalog + 启动）中位 | 173ms | 110ms | **−63ms** |
+wall 中位 | 475ms | 357ms | **−118ms（−25%）** |
+
+信封降幅小于 wall 降幅是**符合预期**的：`metrics.duration_ms` 从 session 建立时才开始，
+`buildCatalog` 的耗时落在它前面（这也解释了 §8.41 里"信封 245ms 但 wall 400ms"的那段差额）。
+
+**测试（4 个，`internal/registry/find_test.go`）**
+
+| 用例 | 断言 |
+|---|---|
+| `TestFind_DirHitIgnoresPath` | 把 PATH 指到不存在的目录，dir 命中照样返回正确绝对路径（锁住"PATH 不参与 dir 命中判定"） |
+| `TestFind_PathFallback` | dir 里没有 → 仍从 PATH 命中（06 §3 兜底语义不变） |
+| `TestFind_SkipsNonBinary` | dir 下同名项是**目录** → 不算命中，最终报错 |
+| `TestFind_NotFound` | 两处都没有 → 返回错误 |
+
+**剩下的预算（下一步该动哪里）**
+
+改后单次调用大致是：catalog ≈ 25ms（Find 一次）+ bind（Find 3ms + SHA-256 78–160ms）
++ spawn ≈ 110ms + connect ≈ 3ms + drain ≈ 30ms。**SHA-256 是 06 §3 的完整性门槛、spawn 是一次性
+进程模型的固有成本**，两者都不是"可删的重复功"（§7 #14 的结论对它同样适用）。
+所以在现状设计前提下，已经没有两位数毫秒级的"白给"成本可捡；再往下走要么触发 §7 #14 的条件
+（常驻/多调用），要么改安全口径——两者都要 ADR，不属于随手优化。
