@@ -402,6 +402,12 @@ jobs:
         env:
           REDIS_DSN: redis://127.0.0.1:6379/0
         run: bash scripts/acceptance-backend.sh redis
+
+      - name: redis full acceptance (acceptance-db.sh)
+        shell: bash
+        env:
+          REDIS_DSN: redis://127.0.0.1:6379/0
+        run: bash scripts/acceptance-db.sh redis
   e2e-file:
     name: e2e sftp file backend (real sshd)
     runs-on: ubuntu-latest
