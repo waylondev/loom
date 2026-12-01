@@ -326,10 +326,18 @@ jobs:
             --create --if-not-exists --topic loom-ci-kafka --partitions 1 --replication-factor 1
           docker exec "$KC" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
             --describe --topic loom-ci-kafka
+          # 翻页验收要一条空 topic：脚本自己发 6 条，从头读到底。
+          docker exec "$KC" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+            --create --if-not-exists --topic loom-ci-kafka-paging --partitions 1 --replication-factor 1
       - name: kafka acceptance (publish / consume / partitions / offsets / 错误原文 / 协议)
         env:
           KAFKA_BROKERS: 127.0.0.1:9092
         run: bash scripts/acceptance-mq.sh kafka
+
+      - name: kafka paging acceptance (next_offset 真翻页, 09 §8.39)
+        env:
+          KAFKA_BROKERS: 127.0.0.1:9092
+        run: bash scripts/acceptance-mq.sh kafka-paging
 
       - name: mqtt acceptance (retained publish / consume / 错误原文 / 协议)
         env:

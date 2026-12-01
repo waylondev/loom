@@ -13,18 +13,20 @@
 #     bash scripts/acceptance-mq.sh kafka-sasl
 #   MQTT_BROKER=tcp://127.0.0.1:1883 MQTT_USER=loom MQTT_PASSWORD=loompass \
 #     bash scripts/acceptance-mq.sh mqtt-auth
+#   # 游标续读（真翻页，09 §8.39；需要一条空 topic，脚本自己发 6 条）
+#   KAFKA_BROKERS=127.0.0.1:9092 bash scripts/acceptance-mq.sh kafka-paging
 #
 # 退出码：0 全通过；1 有失败。
 set -uo pipefail
 
 MODE="${1:-}"
 case "$MODE" in
-  kafka|kafka-sasl) DRIVER=kafka ;;
+  kafka|kafka-sasl|kafka-paging) DRIVER=kafka ;;
   mqtt|mqtt-auth)   DRIVER=mqtt ;;
-  *) echo "用法: $0 <kafka|kafka-sasl|mqtt|mqtt-auth>"; exit 2 ;;
+  *) echo "用法: $0 <kafka|kafka-sasl|kafka-paging|mqtt|mqtt-auth>"; exit 2 ;;
 esac
 
-if [[ "$MODE" == "kafka" || "$MODE" == "kafka-sasl" ]]; then
+if [[ "$DRIVER" == "kafka" ]]; then
   BROKERS="${KAFKA_BROKERS:?需要 KAFKA_BROKERS，如 127.0.0.1:9092}"
 else
   BROKER="${MQTT_BROKER:?需要 MQTT_BROKER，如 tcp://127.0.0.1:1883}"
@@ -90,6 +92,22 @@ ok "0.1 宿主与插件构建" "$DRIVER"
 # ---------- 1. 配置（授权归 broker 侧 ACL，这里只有"连哪儿 + 怎么认证"） ----------
 case "$MODE" in
   kafka)
+    cat > "$WORK/config.yaml" <<EOF
+version: 1
+instances:
+  app:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      partition: "0"
+  dead:
+    plugin: mq-kafka
+    config:
+      brokers: "127.0.0.1:1"
+EOF
+    ;;
+  kafka-paging)
+    # 不带 group：位置完全由入参 offset 决定，才能验"next_offset 就是下一批的起点"。
     cat > "$WORK/config.yaml" <<EOF
 version: 1
 instances:
@@ -215,6 +233,17 @@ case "$MODE" in
       L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE" --retain
     ;;
 esac
+if [[ "$MODE" == "kafka-paging" ]]; then
+  # 六条独立载荷：下一节的翻页对账就靠"每条恰好出现一次"。
+  paging_ok=1
+  for n in 0 1 2 3 4 5; do
+    out="$(L mq publish --instance app --topic "$TOPIC" --value "paging-$n" 2>/dev/null)"; code=$?
+    if [[ "$code" != 0 ]]; then
+      bad "2.4 顺序发布第 $n 条" "exit=$code | $(printf '%s' "$out" | head -c 600)"; paging_ok=0; break
+    fi
+  done
+  [[ "$paging_ok" == 1 ]] && ok "2.4 顺序发布 6 条（paging-0 … paging-5）"
+fi
 if [[ "$MODE" == "kafka-sasl" ]]; then
   # SCRAM-SHA-256 + TLS：凭据只存在于 broker 的 SCRAM 存储里（不在 PLAIN 用户表），
   # 所以这条通过就等于"机制真的协商到了 SCRAM"。
@@ -237,10 +266,45 @@ case "$MODE" in
       L mq consume --instance app --topic "$TOPIC" --max-messages 1 --wait 3s
     ;;
 esac
+if [[ "$MODE" == "kafka-paging" ]]; then
+  # 真翻页：3 批 × 2 条 + 1 次空批。断言四件事——
+  #   每批条数与载荷顺序、next_offset 恰好等于"本批最后一条 +1"、
+  #   六条各出现一次（无重读）、空批把游标原样回显（不倒退也不跳）。
+  section "3.2 游标续读（next_offset 真翻页）"
+  nmsg() { printf '%s' "$1" | grep -o '"partition":' | wc -l | tr -d ' '; }
+  nc()   { printf '%s' "$1" | grep -o '"next_offset":[-0-9]*' | head -1 | cut -d: -f2; }
+  pgfrom=0; pgtotal=0; pgok=1
+  for round in 0 1 2; do
+    out="$(L mq consume --instance app --topic "$TOPIC" --offset "$pgfrom" --max-messages 2 --wait 5s 2>/dev/null)"; code=$?
+    if [[ "$code" != 0 ]]; then
+      bad "3.2.${round} 第 $((round+1)) 批（offset=$pgfrom）" "exit=$code | $(printf '%s' "$out" | head -c 600)"; pgok=0; break
+    fi
+    got="$(nmsg "$out")"; next="$(nc "$out")"
+    v0="$(b64 "paging-$((round*2))")"; v1="$(b64 "paging-$((round*2+1))")"
+    if [[ "$got" != "2" || "$out" != *"\"value\":\"$v0\""* || "$out" != *"\"value\":\"$v1\""* ]]; then
+      bad "3.2.${round} 第 $((round+1)) 批载荷/条数" "got=$got | $(printf '%s' "$out" | head -c 600)"; pgok=0; break
+    fi
+    if [[ "$next" != "$((pgfrom+2))" ]]; then
+      bad "3.2.${round} next_offset = 本批末条+1" "next=$next want=$((pgfrom+2))"; pgok=0; break
+    fi
+    ok "3.2.${round} 第 $((round+1)) 批：2 条、next_offset=$next"
+    pgfrom="$next"; pgtotal=$((pgtotal+got))
+  done
+  if [[ "$pgok" == 1 ]]; then
+    [[ "$pgtotal" == "6" ]] && ok "3.2.5 三轮共读回 6 条（每条一次）" || bad "3.2.5 总条数" "total=$pgtotal want=6"
+    out="$(L mq consume --instance app --topic "$TOPIC" --offset "$pgfrom" --max-messages 2 --wait 1s 2>/dev/null)"; code=$?
+    next="$(nc "$out")"
+    if [[ "$code" == 0 && "$out" == *'"messages":[]'* && "$next" == "$pgfrom" ]]; then
+      ok "3.2.6 空批：游标原样回显（$next）"
+    else
+      bad "3.2.6 空批游标" "exit=$code next=$next want=$pgfrom | $(printf '%s' "$out" | head -c 600)"
+    fi
+    assert "3.2.7 不给 offset 的起点语义是分区最早一条" 0 "\"value\":\"$(b64 paging-0)\"" -- \
+      L mq consume --instance app --topic "$TOPIC" --max-messages 1 --wait 5s
+  fi
+fi
 if [[ "$MODE" == "kafka-sasl" ]]; then
-  # 独立 topic：消费位置从 0 开始，断言与"组位置/前面发了几条"解耦（实例配了组时
-  # 入参 offset 是被组位置覆盖的，别把两条语义混在一起）。
-  assert "3.2 SCRAM 实例读回自己发出的消息（独立 topic）" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
+  assert "3.3 SCRAM 实例读回自己发出的消息（独立 topic）" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
     L mq consume --instance scram --topic "$TOPIC-scram" --max-messages 1 --wait 5s
 fi
 
@@ -260,7 +324,7 @@ fi
 # ---------- 5. 错误原文保真（N16） ----------
 section "5. 目标系统错误原文（不改写、不加前缀）"
 case "$MODE" in
-  kafka|mqtt)
+  kafka|kafka-paging|mqtt)
     out="$(L mq consume --instance dead --topic "$TOPIC" --wait 2s 2>/dev/null)"; code=$?
     if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; then
       ok "5.1 连不上 → exit 5 + 原文含 refused"
