@@ -105,7 +105,7 @@ func Serve(meta Meta, impls map[string]any) // 类型断言探测 Handler；未�
 
 ```
 L1 newSession   --instance → config.Load → findInstance → parseRef        （只依赖 config）
-     → BAD_ARGUMENT(2) / UNKNOWN_INSTANCE(2)
+     → BAD_ARGUMENT(2) / UNKNOWN_INSTANCE(2) / CONFIG_INVALID(2)
 L2 本地校验     参数形状（空 sql/topic）/ resolvePath(pathroot.Within)      （只依赖 config，不看插件装没装）
      → BAD_ARGUMENT(2) / PATH_VIOLATION(3)
 L3 bind         registry.Find(kind, driver) 定位 loom-plugin-<kind>-<driver>[.exe]
@@ -133,7 +133,7 @@ package envelope
 const (
     ExitOK               = 0
     ExitGeneric          = 1   // GENERIC（含目标系统报错）/ CANCELLED
-    ExitBadArgs          = 2   // BAD_ARGUMENT / UNKNOWN_INSTANCE
+    ExitBadArgs          = 2   // BAD_ARGUMENT / UNKNOWN_INSTANCE / CONFIG_INVALID
     ExitPathDenied       = 3   // PATH_VIOLATION（声明式路径边界）
     ExitPluginUnavailable = 4  // PLUGIN_UNAVAILABLE/SDK_VERSION_MISMATCH/SERVICE_NOT_AVAILABLE/CREDENTIAL_*/PLUGIN_CRASHED
     ExitConnectFailed    = 5   // CONNECT_FAILED
@@ -141,7 +141,7 @@ const (
 )
 ```
 
-- **code→exit 映射（全部）**：`PATH_VIOLATION`→3；`SERVICE_NOT_AVAILABLE`→4（能力未声明/未实现/kind 不存在，05 §2）；`TIMEOUT`→6；`CANCELLED`→1；`PLUGIN_CRASHED`→4；目标系统/驱动的拒绝与语句失败→`GENERIC`→1。
+- **code→exit 映射（全部）**：`PATH_VIOLATION`→3；`SERVICE_NOT_AVAILABLE`→4（能力未声明/未实现/kind 不存在，05 §2）；`TIMEOUT`→6；`CANCELLED`→1；`PLUGIN_CRASHED`→4；`CONFIG_INVALID`→2（配置文件不可解析，09 §7 #13）；目标系统/驱动的拒绝与语句失败→`GENERIC`→1。
 - 路径相关参数错误（路径为空/非法格式）→ exit 2（`BAD_ARGUMENT`），**不是** `PATH_VIOLATION`。
 
 ## 5. M1–M5 分阶段（每阶段独立可演示）

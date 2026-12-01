@@ -87,7 +87,9 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	var err error
 	s.cfg, err = config.Load(s.env.cfgPath)
 	if err != nil {
-		return nil, s.fail("BAD_ARGUMENT", err.Error())
+		// 配置文件本身不可用 → CONFIG_INVALID（exit 2），与"命令/参数写错"的
+		// BAD_ARGUMENT 分开（09 §7 #13：让 agent 能判"环境坏了"而不是"我传错了"）。
+		return nil, s.fail("CONFIG_INVALID", err.Error())
 	}
 	s.inst = findInstance(s.cfg, instance)
 	if s.inst == nil {

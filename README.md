@@ -284,6 +284,7 @@ $env:KAFKA_PASSWORD='...'
 |---|---|---|
 | `BAD_ARGUMENT` | 参数形状不对（空 `--sql`、越界上限） | 2 |
 | `UNKNOWN_INSTANCE` | 实例未配置 | 2 |
+| `CONFIG_INVALID` | 配置文件读不出来/解析失败（命令树为空，别当成"命令不存在"） | 2 |
 | `PATH_VIOLATION` | 路径逃出 instance root | 3 |
 | `PLUGIN_UNAVAILABLE` / `SERVICE_NOT_AVAILABLE` | 插件缺失 / 能力未声明 | 4 |
 | `CREDENTIAL_NOT_FOUND` | 凭据引用解析失败（fail-closed，不降级） | 4 |
