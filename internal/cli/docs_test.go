@@ -234,6 +234,9 @@ func TestDocsBackendStatus(t *testing.T) {
 	if jobs["e2e-oracle"] && !strings.Contains(doc09, "### 8.33") {
 		t.Errorf("07 §3.1 的 e2e-oracle 行引用了 09 §8.33，但 09 没有这一节")
 	}
+	if jobs["e2e-mq-security"] && !strings.Contains(doc09, "### 8.38") {
+		t.Errorf("07 §3.1 的 e2e-mq-security 行引用了 09 §8.38，但 09 没有这一节")
+	}
 	// 一旦 §8.31 记下绿 run，状态行就不能再写"待补"——两批改动合并后最容易漏的一步。
 	if jobs["e2e-file"] && strings.Contains(section(doc09, "### 8.31", "\n### 8.32"), "十 job 全绿") {
 		for _, doc := range docs {

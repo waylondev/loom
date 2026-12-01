@@ -2,6 +2,21 @@
 
 ## 未发布
 
+- **`SASL_SSL` 与 MQTT 凭据有了真实验证：新增 CI job `e2e-mq-security`（09 §8.38，run `46571633341` 十二 job 全绿）**。
+  之前 §7 #8 的写法是"SASL（PLAIN / SCRAM）+ TLS 已实现，托管实例（SASL_SSL）未接"——单测只证明 `buildDialer`
+  拼得对，不证明真 broker 认这个拼法。厂商托管实例要账号（凭据不该进公开仓库 CI），于是把服务端自己起出来：
+  `apache/kafka:3.9.0` 同时开 PLAINTEXT 与 `SASLSSL:SASL_SSL` 两个监听，CA / broker 证书由 `openssl` 在 runner 上现生成
+  （SAN 必须 `IP:127.0.0.1`），`scripts/acceptance-mq.sh` 扩出 `kafka-sasl` / `mqtt-auth` 两个模式。Kafka 侧五个实例即
+  五条结论（PLAIN+TLS 回环、独立 SCRAM 用户回环、缺 `tls_ca` 的 x509 原文、错密码、SCRAM 用户串用 PLAIN），
+  MQTT 侧三个（带凭据发布回读、错密码、匿名被拒）。调试链记在 §8.38：镜像自带 `configure` 在 KRaft+SSL 下崩、
+  JAAS 必须 listener 级、`SASL_SSL` 作监听器名有歧义（只能用 `SASLSSL`）、SCRAM 回环被组位置覆盖 `--offset`、
+  `password_file` 容器 root 属主导致宿主机 `chmod` EPERM。`.ci/` 进 `.gitignore`（证书/私钥不入库）。
+  仍没验的：厂商托管实例本身；`mq-mqtt` 无 `tls_ca` 参数，自签 CA 形态只验了凭据（补 TLS 属能力扩展，不做）。
+- **配置不可解析不再被说成"命令不存在"**：新增 `error.code = CONFIG_INVALID`（exit 2），
+  建树期（`newRootCmd` / `dynamicCommands` 返回 error）与会话期（`newSession` L1、`schema`、`status`）两条路径都按
+  "配置不可用"归因；**命令树在配置非法时仍然为空**（树由 config 驱动，ADR-041；修的是归因不是树）。
+  回归测试 `internal/cli/config_invalid_test.go` 4 个用例，含"同一坏 config 下 `version` 仍 exit 0"、
+  "正常 config 里真拼错的命令仍 `BAD_ARGUMENT`"（两件事不合并）。09 §7 #13 闭环 → §8.37。
 - **redis 完整 acceptance 进 CI（并修两个真缺陷）**。`acceptance-db.sh redis` 的 redis 模式在追加
   "不可达实例"时把 `version: 1` / `instances:` 又写了一遍，YAML 重复顶层键 → 配置解析失败 →
   **整棵命令树退化**，于是 A4 之后每条命令都是 `unknown command "db" for "loom"`（exit 2、`BAD_ARGUMENT`）。

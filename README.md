@@ -99,8 +99,8 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ CI `e2e-backends`（真实 mysql:8.0 容器）：连 / 读 / 写 / 错误原文 / 协议契约；`multiStatements` + `AllRowsAffected` 逐句累加有单测（09 §8.18） |
 | `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ **真实服务端闭环**：CI `e2e-oracle` 用真 `gvenzl/oracle-free` 容器跑通（run `46425102003`，11 job 全绿；无需授权凭据，09 §8.33） |
 | `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（真 `redis:7`）：最小闭环 + 完整客户端口径 `acceptance-db.sh redis`（18 项断言，09 §8.36） |
-| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28） |
-| `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28） |
+| `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28）；另由 `e2e-mq-security` 在真 `SASL_SSL` 监听上验证 PLAIN / SCRAM（证书现生成）+ 缺 CA、错密码、机制串用三类失败原文（09 §8.38） |
+| `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28）；另由 `e2e-mq-security` 验证 `username/password` 与匿名被拒（09 §8.38） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）+ CI `e2e-file`（atmoz/sftp 真 sshd）：三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，09 §8.31） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 | `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件 |
@@ -199,7 +199,7 @@ instances:
 | SQLite | 无需服务，本地文件 | ✅ **完整验证** | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
 | PostgreSQL | Neon（免账号免卡，见下）、Supabase、Aiven for PostgreSQL | ✅ **已实测** | 走标准 `postgres://…?sslmode=require`，pgx 原生支持 TLS；CRUD/DDL/事务/列自省/多语句/错误保真全过 |
 | Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ **可用** | Upstash 给的是 `rediss://`（TLS），插件已支持 `rediss://` |
-| Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **已实测（PLAINTEXT）** | CI `e2e-mq` 跑通真 KRaft broker（09 §8.28）；SASL（PLAIN / SCRAM-256 / SCRAM-512）+ TLS 已实现，托管实例（SASL_SSL）未接（09 §7 #8） |
+| Kafka | Aiven Kafka Free（免卡）、Confluent Cloud（需卡）、Redpanda | ✅ **已实测（PLAINTEXT + SASL_SSL）** | CI `e2e-mq` 跑通真 KRaft broker（09 §8.28）；CI `e2e-mq-security` 在同一 broker 的 **`SASL_SSL` 监听**上跑通 TLS + PLAIN + SCRAM-SHA-256，并断言三类失败（缺 `tls_ca`、错密码、SCRAM 用户串用 PLAIN）都是原文（09 §8.38）；**厂商托管实例未接**（无免费账号，09 §7 #8） |
 | MySQL | Aiven MySQL、Oracle MySQL HeatWave Always Free、db4free.net | ✅ **已实测（容器）** | `go-sql-driver/mysql`，DSN 需 `multiStatements=true`（插件自动追加）；CI `e2e-backends` 跑通 mysql:8.0（09 §8.18） |
 | Oracle | OCI Always Free Autonomous Database（2 实例 / 每实例 20GB） | ✅ **已实现** | `go-ora`（纯 Go 免 CGO），DSN `oracle://user:pass@host:1521/service`；CI `e2e-oracle` 用 `gvenzl/oracle-free:23-slim` 真跑绿（`46425102003`，09 §8.33） |
 | MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto（自建） | ✅ **已实测** | `paho.mqtt.golang`，broker `tcp://host:1883` 或 `ssl://host:8883`；CI `e2e-mq` 跑通真 Mosquitto（09 §8.28）；无 offset 语义，游标退化为观测值 |
