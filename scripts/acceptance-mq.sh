@@ -238,8 +238,10 @@ case "$MODE" in
     ;;
 esac
 if [[ "$MODE" == "kafka-sasl" ]]; then
-  assert "3.2 SCRAM 实例同样能读回环" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
-    L mq consume --instance scram --topic "$TOPIC" --offset 0 --max-messages 1 --wait 5s
+  # 上面按顺序发了三条：2.1（offset 0）、2.2（offset 1）、2.3（offset 2）。
+  # 这里读 offset 2，才是"SCRAM 客户端自己发出的那条"。
+  assert "3.2 SCRAM 实例读回 SCRAM 客户端发出的消息（offset 2）" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
+    L mq consume --instance scram --topic "$TOPIC" --offset 2 --max-messages 1 --wait 5s
 fi
 
 # ---------- 4. 元数据（Kafka 专属：分区与首末 offset） ----------
