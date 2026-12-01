@@ -974,3 +974,32 @@ check-run annotation 匿名可读（配额约 10 条/check-run，失败聚合成
 
 **仍然没验的**：组消费的翻页——位置归 broker 上的 committed offset，入参 `offset` 只是 fallback，
 这是 kafka-go 既有语义，不在本轮改写（§7 #2 的剩余口径也按这个写）。
+
+### 8.40 v0.1.4 发布：错误归因补齐 + 安全层与游标真验
+
+**这一版的性质**：没有加任何新能力，三条主线都是把**已承诺的契约**从"单测成立"推到"真环境成立"——
+① 配置不可解析时的归因（`CONFIG_INVALID`，§8.37）；② Kafka `SASL_SSL` 与 MQTT 凭据（`e2e-mq-security`，§8.38）；
+③ 游标续读的真翻页（`kafka-paging`，§8.39，顺带修掉 `--offset` 被静默忽略，`mq-kafka` 0.2.1）。
+之所以值得单独发一版：前两条改变的是 Agent 拿到的**错误语义**与**可用后端边界**，第三条是**真缺陷修复**，
+三者都不该只活在 main 分支上。
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.1.4`（annotated `3c797c3` → commit `470da62`，2026-12-01） |
+| 发布前 CI | run `46582841931`：十二 job 全绿（含 `e2e-mq-security`、`kafka-paging` 步） |
+| release 产物 | run `46583248528`：五个 package job + publish 全 success |
+| 资产 | linux/amd64 61,047,246 B、linux/arm64 55,196,306 B、darwin/amd64 62,085,821 B、darwin/arm64 57,508,484 B、windows/amd64 62,533,113 B、`SHA256SUMS.txt` 483 B |
+| 完整性 | 下载的 `loom-0.1.4-windows-amd64.tar.gz` 的 SHA-256 = `a11119fa…f7665b`，与 `SHA256SUMS.txt` 逐字一致 |
+
+**产物自检（实机，不只是"打包成功"）**：在干净 `--home` 里解开 windows 包跑一遍——
+
+| 检查 | 结果 |
+|---|---|
+| 版本口径 | `loom version` → `{"version":"0.1.4"}`，进程码 0，信封首键 `envelope_version` |
+| 初始化 | `loom init` 生成 home + `config.yaml` + `plugins/`（`created:true`，exit 0） |
+| 包内插件 | `loom plugin list` = **10 个**：`cache-memory` 0.1.0、`db-file` 0.1.0、`db-mysql` 0.1.0、`db-oracle` 0.1.0、`db-postgres` 0.1.0、`db-redis` 0.3.0、`echo-echo` 0.1.0、`file-sftp` 0.2.1、**`mq-kafka` 0.2.1**、`mq-mqtt` 0.2.0 |
+| 空 home 的 `status` | `ok:true`、`on_disk:10`、`consistent:false` + 全量 orphan（未在 config 注册时的应有形态，不是错误） |
+
+**发布后仍留在 §7 的项**（这一版没有因此变"全绿"）：#7 单次调用延迟（db-file 冷启动 0.5–1.3s，优化项）；
+#9 审计轮转（ADR-058 已定案：归外部工具）；#11 / #12 能力级 `destructive` 与 `deprecated`（已定案不做）；
+#8 的剩余只到"厂商托管实例未接"（需账号）；插件签名仍只到 SHA-256 基线。
