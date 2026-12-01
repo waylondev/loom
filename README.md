@@ -98,7 +98,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `db.*` | `db-postgres` | `jackc/pgx/v5`（simple protocol，与 psql 一致） | ✅ 真实 Neon 端到端实测：CRUD / DDL / 多语句 affected 累加 / 事务回滚 / 列自省 / 错误保真（见 §免费云端实例） |
 | `db.*` | `db-mysql` | `go-sql-driver/mysql`（官方） | ✅ CI `e2e-backends`（真实 mysql:8.0 容器）：连 / 读 / 写 / 错误原文 / 协议契约；`multiStatements` + `AllRowsAffected` 逐句累加有单测（09 §8.18） |
 | `db.*` | `db-oracle` | `sijms/go-ora`（纯 Go、免 CGO、免 Instant Client） | ✅ **真实服务端闭环**：CI `e2e-oracle` 用真 `gvenzl/oracle-free` 容器跑通（run `46425102003`，11 job 全绿；无需授权凭据，09 §8.33） |
-| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（redis:7）冒烟 + 本地 `CONNECT_FAILED`；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（09 §7 #5） |
+| `db.*` | `db-redis` | `redis/go-redis/v9`（官方） | ✅ CI `e2e-backends`（真 `redis:7`）：最小闭环 + 完整客户端口径 `acceptance-db.sh redis`（18 项断言，09 §8.36） |
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28） |
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）+ CI `e2e-file`（atmoz/sftp 真 sshd）：三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，09 §8.31） |

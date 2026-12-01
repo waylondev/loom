@@ -2,7 +2,20 @@
 
 ## 未发布
 
-（暂无）
+- **redis 完整 acceptance 进 CI（并修两个真缺陷）**。`acceptance-db.sh redis` 的 redis 模式在追加
+  "不可达实例"时把 `version: 1` / `instances:` 又写了一遍，YAML 重复顶层键 → 配置解析失败 →
+  **整棵命令树退化**，于是 A4 之后每条命令都是 `unknown command "db" for "loom"`（exit 2、`BAD_ARGUMENT`）。
+  首跑（run `46546800122`）就是这么红的，不是环境问题。修好后 `e2e-backends` 在真 `redis:7` 上跑
+  18 项完整口径断言（run `46556625973` 十一 job 全绿，09 §8.36）。
+  定位手段记在文档里：job 日志要 token，但 **check-run annotation 匿名可读**（且每 check-run 只有 10 条配额，
+  诊断时聚合成一条）；本机用 Git 自带 `bash.exe` + `miniredis`（db-redis 的测试依赖）复现同一组 FAIL。
+- **修 stdout 污染判定的竞态**：`TestEchoChaos` 在 macOS runner 偶发判成"成功"——RPC 已返回、
+  yamux 流 0 上的污染字节还没被读走，`StdoutOK` 就下了结论（`46554799963` 的 mac job）。
+  `runtime.Client` 增加 `stdoutDone`，等流 0 排空（EOF）后再判定，最多等 2s。
+- **README 许可证段纠偏**：仓库自 Initial commit 就有 `LICENSE`（Apache-2.0），但 README 写着"未设置 ——
+  私有原型阶段"。改为 Apache-2.0 + 依赖许可清单，并点明 yamux（MPL-2.0）是**文件级** copyleft。
+- **文档**：03 §5.4 补资源边界声明（无 CPU/内存配额、无看门狗、不熔断、不自动重启；约束来自 OS 与调用方）；
+  09 §7 #5 改为"已闭环"，新增 #13（配置非法导致命令树退化，本轮只记录不改）。
 
 ## v0.1.3 — `file` 在真 SFTP 上不可用（修复）+ 后端覆盖闭环（2026-11-30）
 
