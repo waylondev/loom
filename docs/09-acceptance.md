@@ -1274,6 +1274,11 @@ wall 中位 | 475ms | 357ms | **−118ms（−25%）** |
 **延迟**：逐轮（base → 新）差值中位 **0ms**，信封量级不变；`internal/audit` 1.2s 绿、`internal/cli` 184.2s 绿、`go vet ./...` 干净。
 与第二版 `+14ms` 的差别来自"不再为每次追加开新句柄"。
 
+**验收**：CI run `46654476969` 12/12 绿——ubuntu / windows / macos 三平台都跑了 `internal/audit` 的并发用例，
+即 `flock` 与 `LockFileEx` 两条实现路径都被真实覆盖（macos job 首跑因 runner 供给被 `cancelled`，
+`rerun-failed-jobs` 后 success，属平台供给问题不是代码问题）。发布：tag `v0.1.6`（annotated `19d9234` → commit `5064066`）
+→ release run `46657963231` 五档 package + publish 全 success。
+
 **诚实边界**：Unix 侧是 advisory `flock`，NFS 等网络文件系统上不可靠（本地盘可靠）；`lockedAppend` 仍**不 `fsync`**
 （ADR-058 的口径不变：审计不为持久性付每记录一次磁盘同步的代价），所以断电仍可能丢尾部行——链的完整性只在
 "进程崩溃 / 多进程并发"范围内被保证，不在"断电"范围内。
