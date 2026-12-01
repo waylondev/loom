@@ -147,7 +147,7 @@
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 11 | 能力级 `destructive` / `idempotent` 元数据（外部评审曾建议） | **不做（已定案）**：能力名是语句透传（`db.write` 可为 `INSERT` 也可为 `DROP TABLE`），能力级只能填保守值 ≈ 无信息；要填准就得解析 SQL —— 正是 ADR-027 禁止的自研分类器。宿主也不得据此限制调用（§1.1） | 不加字段、不加 `plugin check` 限制；判断留给调用方，loom 只保证 `audit_class` 如实（03 §5.3） |
 | 12 | 契约弃用期 / `deprecated` 标记 / 双形状过渡 | **不做（已定案）**：只承诺最新版本。兼容新增不动 `envelope_version`；破坏性变更按 ADR-050 一次切换——旧字段删除、新形状到位，不留注释、不留兼容分支。理由是过渡期必然造出第二份真相（AGENTS §1 DRY），而本项目没有需要被照顾的存量形状 | 契约演进只有两种状态：兼容新增 / 原子切换（03 §6） |
-| 13 | 配置非法时命令树整体退化 | `version: 1` 重复键的 `config.yaml` → 所有命令变成 `unknown command "db" for "loom"`、`BAD_ARGUMENT`(2)，与"命令真的不存在"无法区分（I3 错误可判的弱化）。实测见 §8.36 | **未改**：要改得先定"配置错误用哪个码、加载失败时命令树还注册不注册"，属于契约变更；本轮只记录，不动行为 |
+| 13 | 配置非法时命令树整体退化 | `version: 1` 重复键的 `config.yaml` → 所有命令变成 `unknown command "db" for "loom"`，与"命令真的不存在"无法区分（I3 错误可判的弱化）。实测见 §8.36 | **已修复（§8.37）**：新增 `error.code = CONFIG_INVALID`（exit 2），建树期与会话期两条路径都按"配置不可用"归因；退出码表不变（仍属"输入/环境"层），只是 code 可分 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -859,8 +859,39 @@ YAML 出现重复顶层键 → 配置解析失败 → **命令树整体退化成
 
 | 缺陷 | 现象 | 处理 |
 |---|---|---|
-| 配置非法 → 命令树退化 | 重复键的 config 让所有命令变成 `unknown command "db"`，`BAD_ARGUMENT`，与"命令不存在"无法区分 | **未改**，记在 §7 #13：要改就得先定"配置错误码/是否仍注册命令树"，属于契约变更，不在本轮 |
+| 配置非法 → 命令树退化 | 重复键的 config 让所有命令变成 `unknown command "db"`，与"命令不存在"无法区分 | 见 §8.37（新增 `CONFIG_INVALID`） |
 | stdout 污染判定竞态 | `TestEchoChaos` 在 macOS runner 偶发判成"成功"：RPC 已返回、yamux 流 0 上的污染字节还没被读走，`StdoutOK` 就下了结论（`46554799963` 的 mac job） | 已修（`726a9bf`）：`Client` 加 `stdoutDone`，流 0 排空（EOF）后再判定，`StdoutOK` 最多等 2s；本地 `go test ./internal/cli -count=3` 连绿 |
 
 **闭环**：run `46556625973` 十一 job 全绿，`e2e-backends` 现在跑两步——真 `redis:7` 的最小闭环 +
 完整 `acceptance-db.sh redis`（18 项断言）。
+
+### 8.37 配置不可解析 → `CONFIG_INVALID`（§7 #13 闭环）
+
+**起点**：§8.36 顺手发现的退化——两份 `version: 1` 的 config 让命令树为空，任何能力命令都被 cobra
+判成 `unknown command`，宿主再把它包成 `BAD_ARGUMENT`。语义上这是把**后果**（命令不存在）说成
+**原因**，agent 拿到后只会去改调用，而真正要修的是配置。
+
+**定案**（契约变更只有两条）：
+
+1. 新 `error.code = CONFIG_INVALID`，归 **exit 2**（退出码阶梯 0–6 不变：它仍属"输入/环境"那一层，
+   不是 GENERIC）。agent 按 code 分流：`CONFIG_INVALID` → 修/看 config；`BAD_ARGUMENT` → 改调用。
+2. **命令树在配置非法时仍然为空**（不造"半棵树"）——树由 config 驱动（ADR-041），配置读不出来就没有
+   可信的能力目录。修的是**归因**，不是树。
+
+**两条路径都改**（同一根因的两个入口）：
+
+| 入口 | 修复前 | 修复后 |
+|---|---|---|
+| 建树期（`newRootCmd` 读 config 失败 → cobra 报 unknown command） | `BAD_ARGUMENT` + `unknown command "db" for "loom"` | `CONFIG_INVALID` + `配置文件无法解析（命令树为空，任何能力命令都会表现为未知命令）: <原始解析错误>` |
+| 会话期（`newSession` L1 的 `config.Load`、`schema`、`status`） | `BAD_ARGUMENT` + 原始解析错误 | `CONFIG_INVALID` + 原始解析错误 |
+
+元命令（`version` / `init` / `doctor`）不依赖命令树：配置坏掉时照常可用——否则用户连自诊断入口都没有。
+
+**实测**（`internal/cli/config_invalid_test.go`，跑在隔离 `--home`）：
+
+| 用例 | 期望 |
+|---|---|
+| 重复键 config + `loom db query --instance app --sql "select 1"` | exit 2、`error.code=CONFIG_INVALID`、message 点明配置根因、**不出现** `unknown command`、信封 `exit_code` 与进程码恒等 |
+| 同一坏 config + `loom version` / `loom schema` | `version` exit 0 照常；`schema` exit 2 + `CONFIG_INVALID` |
+| 正常 config + `loom db qery`（真拼错） | exit 2 + `BAD_ARGUMENT`（两件事不合并） |
+| 坏 config + `--config` 显式指向坏文件 | 同上 `CONFIG_INVALID`（`envFromArgs` 同一路径） |

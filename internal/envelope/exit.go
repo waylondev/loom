@@ -33,9 +33,11 @@ func CodeForExit(code string) int {
 		return ExitOK
 	case "GENERIC", "CANCELLED":
 		return ExitGeneric
-	case "BAD_ARGUMENT", "UNKNOWN_INSTANCE":
+	case "BAD_ARGUMENT", "UNKNOWN_INSTANCE", "CONFIG_INVALID":
 		// 实例未配置同属"参数/用法错误"（exit 2），不是 GENERIC(1)——
 		// agent 需要区分"我传错了"与"环境坏了"。
+		// CONFIG_INVALID 是配置文件不可解析（09 §7 #13）：仍属"环境输入"一层，
+		// 但 code 与 BAD_ARGUMENT 分开，别让"配置坏了"伪装成"命令不存在"。
 		return ExitBadArgs
 	case "PATH_VIOLATION":
 		return ExitPathDenied

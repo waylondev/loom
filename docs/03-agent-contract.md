@@ -98,7 +98,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 |---|---|---|
 | 0 | 成功 | — |
 | 1 | 通用错误 / 命令被中断 | `GENERIC` / `CANCELLED` |
-| 2 | 参数/用法错误 | `BAD_ARGUMENT` / `UNKNOWN_INSTANCE` |
+| 2 | 参数/用法错误 | `BAD_ARGUMENT` / `UNKNOWN_INSTANCE` / `CONFIG_INVALID`（配置文件不可解析，09 §7 #13） |
 | 3 | 声明式边界拒绝（路径越界） | `PATH_VIOLATION` |
 | 4 | 插件不可用/版本不兼容/写能力未装配/凭据不可用/插件崩溃 | `PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE` / `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` / `MANIFEST_MISMATCH`（ADR-048，仅 `plugin install`） |
 | 5 | 连接失败 | `CONNECT_FAILED` |
@@ -109,7 +109,9 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ### 3.2 error.code 稳定清单（非穷举，语义定死）
 
-`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
+`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
+
+**`CONFIG_INVALID` 的归因规则**：命令树由 config 生成（ADR-041），配置读不出来时树是空的——此时任何能力命令都表现为 `unknown command`。宿主必须把它报成配置问题而不是"命令不存在"，因为 agent 的处置动作不同（前者去修/看 config，后者去改调用）。两条路径都覆盖：建树期（`execFailure`，09 §7 #13 / §8.37）与会话期（`newSession` 的 L1 config 加载、`schema` / `status` 的加载）。元命令（`version` / `init` / `doctor`）不依赖命令树，配置坏了照常可用——否则用户没有自诊断的入口。
 
 - Agent 只依赖 `error.code` 做分支，不解析 `message`（message 仅人类可读，不保证稳定）。
 - 新增 code 属于**向后兼容新增**（见 §6.2）。
@@ -183,6 +185,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - 用法错误的信封走正常失败路径（`BAD_ARGUMENT`，exit 2）；help 是显式请求，因此 exit 0 且不出信封——**这两者不要混**：agent 想"看用法"应先 `schema`，想"确认我参数写错"看失败信封的 `error.code`。
 - **命令树是动态的**（ADR-041）：`loom <kind> <capability>` 由 config 实例 + 插件 manifest 生成，所以 `--help` 列出的命令只反映**当前环境已生成的**命令，不是能力全集（能力全集看 `loom schema`）。本机家目录里有没有 config/插件，会改变 `--help` 的清单，这是设计，不是漂移。
 - **help 只对存在的命令成立**：没有对应实例/插件时 `loom db query --help` 是"命令不存在"，得到 `BAD_ARGUMENT`（`unknown command "db" for "loom"`，exit 2）的失败信封，而不是 help——这与上一条"用法错误走失败路径"是同一条规则，不要理解成 help 失效。判断"某能力在此环境可不可用"用 `loom schema`，不是 `--help`。
+- **但"命令不存在"与"config 坏了"必须分开报**：后者同样是空命令树导致的 `unknown command`，宿主归因成 `CONFIG_INVALID`（exit 2）并点明配置路径与解析错误（09 §8.37）。两者 exit 相同、`error.code` 不同——agent 按 code 决定"改调用"还是"修配置"。
 - 实测口径（回归测试 `TestHelpGoesToStderr` / `TestHelpOnMissingCommandIsBadArgument`，均跑在隔离 `--home` 下、不依赖跑测机器的家目录）：`loom --help`、`-h`、`plugin --help`（静态命令）、`plugin check --help`（嵌套静态命令）、`file open --help`（动态命令，最小 config 下由内建兜底生成）→ stdout `0` 字节 / stderr 非空 / exit 0；无 `db` 实例时 `db query --help` → 失败信封 / exit 2。
 
 ### 5.2 顺序与确定性

@@ -32,7 +32,7 @@ func Run(args []string) int {
 	rootCtx = sigCtx
 	envelope.Reset() // 同进程内重复执行（集成测试）时重置投递状态
 
-	root := newRootCmd(args)
+	root, treeErr := newRootCmd(args)
 	root.SetArgs(args)
 	// 帮助与使用信息只进 stderr；stdout 只可能是信封
 	root.SetOut(os.Stderr)
@@ -46,12 +46,28 @@ func Run(args []string) int {
 		// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
 		if !envelope.Emitted() {
 			fmt.Fprintln(os.Stderr, "loom:", err)
-			envelope.Emit(envelope.Fail(commandForArgs(root, args), "BAD_ARGUMENT",
-				err.Error(), envelope.ExitBadArgs, 0))
+			envelope.Emit(execFailure(root, args, treeErr, err))
 		}
 	}
 	// 被信号打断且未产生信封（空闲态）→ 优雅退出 0（03 §3.1 中断语义）
 	return envelope.LastExit()
+}
+
+// execFailure 归因「cobra 还没进 RunE 就失败」的兜底信封。
+//
+// 两条互斥的根因，退出码同为 2（都属"调用方/环境输入错"），但 error.code 必须可分
+// （09 §7 #13）：建树时 config 就解析失败 → 命令树为空，任何能力命令都表现为
+// `unknown command`，此时报 BAD_ARGUMENT 是把**后果**说成**原因**；真实原因是配置
+// 不可用，故记 CONFIG_INVALID。
+func execFailure(root *cobra.Command, args []string, treeErr, execErr error) *envelope.Envelope {
+	if treeErr != nil {
+		return envelope.Fail(commandForArgs(root, args), "CONFIG_INVALID",
+			"配置文件无法解析（命令树为空，任何能力命令都会表现为未知命令）: "+treeErr.Error(),
+			envelope.ExitBadArgs, 0)
+	}
+	// 未发信封的错误路径（未知子命令 / flag 解析失败）→ 兜底失败信封。
+	// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
+	return envelope.Fail(commandForArgs(root, args), "BAD_ARGUMENT", execErr.Error(), envelope.ExitBadArgs, 0)
 }
 
 // commandForArgs 解析信封 command 字段（仅用于 cobra 未进入 RunE 时的错误兜底）。
@@ -114,7 +130,7 @@ func defaultHome() string {
 // 而是从 config 实例 + 插件 manifest **动态生成**（见 dynamic.go）。元命令
 // （version/init/config/doctor/status/schema/plugin/audit/echo）仍是静态的——
 // 它们是宿主自身的操作面，不是能力面。
-func newRootCmd(args []string) *cobra.Command {
+func newRootCmd(args []string) (*cobra.Command, error) {
 	root := &cobra.Command{
 		Use:   "loom",
 		Short: "loom: Agent-First 插件化协议 CLI",
@@ -148,24 +164,27 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 		newEchoCmd(),
 	)
 
-	// 动态能力命令：读 config + manifest 生成 loom <kind> <capability>
-	for _, c := range dynamicCommands(args) {
+	// 动态能力命令：读 config + manifest 生成 loom <kind> <capability>。
+	// 读不到 config 时返回空树 + 错误：错误留给 Run 归因（CONFIG_INVALID，
+	// 09 §7 #13），在这里吞掉会让调用方看到误导性的 unknown command。
+	cmds, cfgErr := dynamicCommands(args)
+	for _, c := range cmds {
 		root.AddCommand(c)
 	}
-	return root
+	return root, cfgErr
 }
 
 // dynamicCommands 预解析 args 里的 --config/--home/--plugin-dir，读 config，
 // 扫描 manifest，返回动态生成的能力命令（读不到 config 则返回空——命令树
-// 仍可执行元命令与 schema）。
-func dynamicCommands(args []string) []*cobra.Command {
+// 仍可执行元命令与 schema，错误交回调用方归因）。
+func dynamicCommands(args []string) ([]*cobra.Command, error) {
 	e := envFromArgs(args)
 	cfg, err := config.Load(e.cfgPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	cat := buildCatalog(cfg, e)
-	return cat.dynamicKindCmds()
+	return cat.dynamicKindCmds(), nil
 }
 
 // envFromArgs 从 args 预解析 --config/--home/--plugin-dir（动态命令树生成前用）。

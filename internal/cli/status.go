@@ -113,7 +113,7 @@ func newStatusCmd() *cobra.Command {
 			env := loadEnv(cmd)
 			cfg, err := config.Load(env.cfgPath)
 			if err != nil {
-				envelope.Emit(envelope.Fail("status", "BAD_ARGUMENT",
+				envelope.Emit(envelope.Fail("status", "CONFIG_INVALID",
 					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}

@@ -39,7 +39,7 @@ func newSchemaCmd() *cobra.Command {
 			// 读取配置（无 config 也返回空服务视图）
 			cfg, err := config.Load(env.cfgPath)
 			if err != nil {
-				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+				envelope.Emit(envelope.Fail("schema", "CONFIG_INVALID",
 					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}
