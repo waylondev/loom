@@ -53,8 +53,10 @@ type Client struct {
 	ctrl   *rpc.Client       // control 流 rpc（Control.Ping/Quit）
 	rpc    *sdkclient.Client // 业务 rpc 客户端（dispense 后）
 	stop   *pluginStdout     // ADR-006 校验器（进程 fd1 直写 + mux 流 0）
-	mu     sync.Mutex
-	done   bool
+	// stdoutDone 在 mux 流 0 排空（EOF）后关闭；StdoutOK 以此消除竞态。
+	stdoutDone chan struct{}
+	mu         sync.Mutex
+	done       bool
 }
 
 // Options 是 spawn 选项。
@@ -239,7 +241,7 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 			fmt.Sprintf("start plugin %s: %v", opt.PluginName, err))
 	}
 
-	cl := &Client{plugin: opt.PluginName, bin: opt.Bin, cmd: cmd, stop: stdout}
+	cl := &Client{plugin: opt.PluginName, bin: opt.Bin, cmd: cmd, stop: stdout, stdoutDone: make(chan struct{})}
 	cleanup := func(step string, err error) (*Client, error) {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
@@ -352,6 +354,7 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 	//    readProtocolLine 启动的 goroutine 持续排空并喂给同一校验器。
 	go func() {
 		_, _ = io.Copy(stdout, stdoutStream)
+		close(cl.stdoutDone)
 	}()
 
 	// SDK 版本握手（04 §3.3）：插件声明的 SDK 版本必须等于宿主常量
@@ -442,6 +445,15 @@ func (c *Client) RPC() *sdkclient.Client { return c.rpc }
 // StdoutOK 报告插件 stdout 是否纯净（ADR-006；命令完成后宿主检查）。
 // 有残余未刷出的行、或检测到污染 → false。
 func (c *Client) StdoutOK() (bool, string) {
+	// ADR-006：等 stdout 监听 goroutine 把流 0 排空到 EOF 再判。
+	// 否则"RPC 先返回、yamux 流上的污染字节还没被 wr 读走"在快机器上是个真实竞态
+	// （macOS runner 上 TestEchoChaos 就是这样偶发判成成功）。
+	if c.stdoutDone != nil {
+		select {
+		case <-c.stdoutDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	if c.stop.EnvelopeOnly() {
 		return true, ""
 	}
