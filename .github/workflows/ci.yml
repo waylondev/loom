@@ -466,11 +466,12 @@ jobs:
           # 全量输出落盘：失败时由后面的 step 把它塞进 annotation（日志要 token 才下得动）。
           exec > >(tee "$PWD/.ci/mosq-setup.log") 2>&1
           echo "[1/4] 生成密码文件"
-          # 容器内 mosquitto 以 uid 1883 运行：生成密码文件要显式提权（否则 /work 不可写）。
-          docker run --rm --user 0 -v "$M:/work" eclipse-mosquitto:2 \
-            mosquitto_passwd -c -b /work/passwd loom loompass
+          # 容器内 mosquitto 以 uid 1883 运行：生成密码文件要显式提权（否则 /work 不可写）；
+          # 文件属主是容器内的 root，**宿主机普通用户 chmod 不了它**（首跑实测 EPERM），
+          # 所以生成 + chmod 一起在容器里做完（mosquitto 只对 world-readable 告警）。
+          docker run --rm --user 0 -v "$M:/work" --entrypoint /bin/sh eclipse-mosquitto:2 \
+            -c 'mosquitto_passwd -c -b /work/passwd loom loompass && chmod 644 /work/passwd'
           ls -l "$M/passwd"
-          chmod 644 "$M/passwd"   # mosquitto 只对 world-readable 告警，不拒绝启动
 
           echo "[2/4] 写配置"
           printf 'listener 1883\nallow_anonymous false\npassword_file /mosq/passwd\npersistence false\n' \
