@@ -219,7 +219,7 @@ if [[ "$MODE" == "kafka-sasl" ]]; then
   # SCRAM-SHA-256 + TLS：凭据只存在于 broker 的 SCRAM 存储里（不在 PLAIN 用户表），
   # 所以这条通过就等于"机制真的协商到了 SCRAM"。
   assert "2.3 SCRAM-SHA-256 over TLS 发布成功" 0 '"offset":' -- \
-    L mq publish --instance scram --topic "$TOPIC" --value "hello-scram"
+    L mq publish --instance scram --topic "$TOPIC-scram" --value "hello-scram"
 fi
 
 # ---------- 3. 收（真实回环，base64 载荷逐字对账） ----------
@@ -238,10 +238,10 @@ case "$MODE" in
     ;;
 esac
 if [[ "$MODE" == "kafka-sasl" ]]; then
-  # 上面按顺序发了三条：2.1（offset 0）、2.2（offset 1）、2.3（offset 2）。
-  # 这里读 offset 2，才是"SCRAM 客户端自己发出的那条"。
-  assert "3.2 SCRAM 实例读回 SCRAM 客户端发出的消息（offset 2）" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
-    L mq consume --instance scram --topic "$TOPIC" --offset 2 --max-messages 1 --wait 5s
+  # 独立 topic：消费位置从 0 开始，断言与"组位置/前面发了几条"解耦（实例配了组时
+  # 入参 offset 是被组位置覆盖的，别把两条语义混在一起）。
+  assert "3.2 SCRAM 实例读回自己发出的消息（独立 topic）" 0 "\"value\":\"$(b64 "hello-scram")\"" -- \
+    L mq consume --instance scram --topic "$TOPIC-scram" --max-messages 1 --wait 5s
 fi
 
 # ---------- 4. 元数据（Kafka 专属：分区与首末 offset） ----------
