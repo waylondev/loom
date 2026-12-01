@@ -139,7 +139,7 @@
 | 2 | 消息游标续读的真实翻页 | `--offset`/`--group` + `next_offset` 的纯函数单测已绿；CI `e2e-mq` 跑的是单批发布 → 消费，未在真 broker 上把一批批翻页读全 | 需一条有足够消息的真实 topic；能力面已具备，不是天花板（§8.3 #2） |
 | 3 | 审计接线 | ~~`boundary_deny`/`write_invoke`/`credential_load` 未从执行路径写入~~ → **已实现**（M5）：6 事件（`boundary_deny`/`write_invoke`/`write_result`/`credential_load`/`invoke`/`invoke_result`）从执行路径写入，结果事件带 `duration_ms` + `exit_code`（ADR-054），`detail` 统一脱敏（200 字符 + secret 形态），哈希链可 verify | 已闭环，见 §6.2 / §8.17 |
 | 4 | 单次响应上限 | `--max-bytes`（≤16 MiB，单个信封的体积上界）已配 `--offset` 续读 → **不是天花板**（ADR-033）；`--max-messages`（≤1000）已配游标续读 → 同上（§8.3 #2） | 已消除（能力面）；真实翻页 E2E 见 #2 |
-| 5 | redis 完整 acceptance（`acceptance-db.sh redis`，非冒烟） | `e2e-backends` 已把 `acceptance-backend.sh redis` 接到真 `redis:7`（最小闭环绿）；**完整口径脚本尚未在 CI 跑**：2026-12-01 首跑（run `46546800122`）红，A4 起的 L 形状断言全部得到 root 级 `BAD_ARGUMENT`（`command:"loom"`、`instance`/`plugin` 为空），本机无法复现（Windows 无 bash/无 redis）。该 step 已**撤回**，缺口保留在台账里，不伪装成绿 | 要闭环得先让这条脚本能在本机跑（bash + 一个真 redis，或用容器在开发机侧跑），再谈进 CI |
+| 5 | redis 完整 acceptance（`acceptance-db.sh redis`，非冒烟） | **已闭环（§8.36）**：`e2e-backends` 现在跑真 `redis:7` 上的完整口径 18 项断言（run `46556625973` 十一 job 全绿）。首跑红（`46546800122`）的根因是脚本自己把 `version: 1` / `instances:` 写了两遍 → YAML 重复键 → 命令树退化 → 全部 `unknown command` | 与最小闭环互补：最小闭环盯协议，完整口径盯客户端语义 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
 | 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖。PLAINTEXT 真 broker 已由 `e2e-mq` 闭环（§8.28），**托管 SASL_SSL 形态未接真实实例** | 能力已具备；托管实例（Aiven Free / Confluent 试用）待接入 |
@@ -147,6 +147,7 @@
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 11 | 能力级 `destructive` / `idempotent` 元数据（外部评审曾建议） | **不做（已定案）**：能力名是语句透传（`db.write` 可为 `INSERT` 也可为 `DROP TABLE`），能力级只能填保守值 ≈ 无信息；要填准就得解析 SQL —— 正是 ADR-027 禁止的自研分类器。宿主也不得据此限制调用（§1.1） | 不加字段、不加 `plugin check` 限制；判断留给调用方，loom 只保证 `audit_class` 如实（03 §5.3） |
 | 12 | 契约弃用期 / `deprecated` 标记 / 双形状过渡 | **不做（已定案）**：只承诺最新版本。兼容新增不动 `envelope_version`；破坏性变更按 ADR-050 一次切换——旧字段删除、新形状到位，不留注释、不留兼容分支。理由是过渡期必然造出第二份真相（AGENTS §1 DRY），而本项目没有需要被照顾的存量形状 | 契约演进只有两种状态：兼容新增 / 原子切换（03 §6） |
+| 13 | 配置非法时命令树整体退化 | `version: 1` 重复键的 `config.yaml` → 所有命令变成 `unknown command "db" for "loom"`、`BAD_ARGUMENT`(2)，与"命令真的不存在"无法区分（I3 错误可判的弱化）。实测见 §8.36 | **未改**：要改得先定"配置错误用哪个码、加载失败时命令树还注册不注册"，属于契约变更；本轮只记录，不动行为 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -828,3 +829,38 @@ job 与脚本的语法已在本地校验（`bash -n` 于云主机、`ci.yml` 由
 
 **边界**：本机能验证的只有宿主侧（`gofmt` / `vet` / 单测 / golden）；产物由 CI 的 release 矩阵构建，
 本地 `dist/` 与根目录旧二进制**不代表** v0.1.3。
+
+### 8.36 redis 完整 acceptance 进 CI（顺带修两个真缺陷）
+
+**起点**：`e2e-backends` 里只有 `acceptance-backend.sh redis`（最小闭环），完整客户端口径的
+`acceptance-db.sh redis` 从未在 CI 跑过（09 §7 #5）。第一次接进 CI 就红（run `46546800122`）。
+
+**根因（不是环境，是脚本自己）**：redis 模式在 A4 追加"不可达实例"时，把 `version: 1` / `instances:`
+又写了一遍：
+
+```bash
+printf '%s\n' 'version: 1' 'instances:' '  bad:' ... >> "$WORK/config.yaml"   # ← 前两行是多余的
+```
+
+YAML 出现重复顶层键 → 配置解析失败 → **命令树整体退化成空** → 此后每条命令都是
+`unknown command "db" for "loom"`、exit 2。观察到的现象（`command:"loom"`、`instance`/`plugin` 为空、
+`BAD_ARGUMENT`）正是这个退化形态，而不是 redis 连接问题。
+
+**怎么定位的**（这两条以后可以直接复用）：
+
+1. job 日志下载要 token，但 **check-run annotation 匿名可读**——脚本的 `bad()` 在 `GITHUB_ACTIONS`
+   下发 `::error`（`d26c213`），失败原句就出现在 annotation 里；annotation 每 check-run 只有 **10 条配额**，
+   所以诊断时应当聚合成一条而不是逐条发。
+2. 本机能跑脚本：Windows 上 Git 自带的 `bash.exe`（`d:\Program Files\Git\bin\bash.exe`）足以跑
+   `scripts/acceptance-db.sh`，再用 `miniredis`（db-redis 已有的测试依赖，`StartAddr` 起在 127.0.0.1:6399）
+   当真实服务端，**本地复现出同样的 11 条 FAIL**，改成 18 条 PASS。
+
+**顺带抓到的两个真缺陷**：
+
+| 缺陷 | 现象 | 处理 |
+|---|---|---|
+| 配置非法 → 命令树退化 | 重复键的 config 让所有命令变成 `unknown command "db"`，`BAD_ARGUMENT`，与"命令不存在"无法区分 | **未改**，记在 §7 #13：要改就得先定"配置错误码/是否仍注册命令树"，属于契约变更，不在本轮 |
+| stdout 污染判定竞态 | `TestEchoChaos` 在 macOS runner 偶发判成"成功"：RPC 已返回、yamux 流 0 上的污染字节还没被读走，`StdoutOK` 就下了结论（`46554799963` 的 mac job） | 已修（`726a9bf`）：`Client` 加 `stdoutDone`，流 0 排空（EOF）后再判定，`StdoutOK` 最多等 2s；本地 `go test ./internal/cli -count=3` 连绿 |
+
+**闭环**：run `46556625973` 十一 job 全绿，`e2e-backends` 现在跑两步——真 `redis:7` 的最小闭环 +
+完整 `acceptance-db.sh redis`（18 项断言）。
