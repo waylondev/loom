@@ -813,5 +813,18 @@ job 与脚本的语法已在本地校验（`bash -n` 于云主机、`ci.yml` 由
 ③ 契约补全（`audit export` + ADR-058、CI YAML 门禁、状态列机械化）。
 `envelope_version` 未变（无破坏性形状变更，ADR-050 / 03 §6）。
 
+**产物自检（实机，不是"打包成功"就算过）**：把 `loom-0.1.3-windows-amd64.tar.gz` 下下来解开，在干净 `LOOM_HOME` 里跑一遍——
+
+| 断言 | 实测 |
+|---|---|
+| 包内容 = 宿主 + 10 个插件 | `loom.exe` 6.85 MB（I9 < 10 MB）、`plugins/loom-plugin-*.exe` 10 个 + `INSTALL.txt` |
+| 版本口径 | `loom version` → `{"version":"0.1.3", "envelope_version":1}`，进程码 0 |
+| 插件自述可读 | `loom status` → `app` 实例 `state=ready`、`sdk_compatible=true`、`capabilities=[db.query,db.write,db.schema]` |
+| 漂移检测（手工拷入） | 10 个二进制全部被报为 `orphan`，`registry.consistent=false`，warning 明确指出"走 plugin install 让宿主登记哈希" |
+| 真实执行 | 建表 → `affected:0`；两条 INSERT → `affected:2`；`SELECT * FROM t` → `columns=[id,v]`、`rows=[[1,"a"],[2,"b"]]` |
+| 错误保真 | `SELEC 1` → `ok=false`、`code=GENERIC`、`message="SQL logic error: near \"SELEC\": syntax error (1)"`、退出码 1 |
+
+说明：只覆盖 Windows 包；其余四个平台包是同一 `release.yml` 矩阵产物、同一脚本，但本机无对应平台，**未实跑**——不写成"全部平台已验证"。
+
 **边界**：本机能验证的只有宿主侧（`gofmt` / `vet` / 单测 / golden）；产物由 CI 的 release 矩阵构建，
 本地 `dist/` 与根目录旧二进制**不代表** v0.1.3。
