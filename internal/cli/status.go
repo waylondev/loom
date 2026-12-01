@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/waylondev/loom/internal/audit"
 	"github.com/waylondev/loom/internal/config"
 	"github.com/waylondev/loom/internal/envelope"
 	"github.com/waylondev/loom/internal/registry"
@@ -82,6 +83,19 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 			}
+
+			// 5. 审计可写性（05 §4 / 09 §8.44）：审计写失败不阻断调用，但必须在这里可见 ——
+			// 否则"降级可观测"只是一句文档承诺。只探测可追加性，不写测试记录。
+			auditPath := filepath.Join(env.home, "audit.jsonl")
+			auditCheck := map[string]any{"name": "audit", "ok": true, "path": auditPath}
+			if err := audit.Writable(auditPath); err != nil {
+				auditCheck["ok"] = false
+				auditCheck["detail"] = "audit 存储不可写（调用仍可用，但审计缺记录）: " + err.Error()
+			} else if st, err := audit.New(auditPath); err == nil && !st.Healthy() {
+				auditCheck["ok"] = false
+				auditCheck["detail"] = "audit 存储写失败过（降级中）"
+			}
+			checks = append(checks, auditCheck)
 
 			envelope.Emit(envelope.OK("doctor", "", "", map[string]any{
 				"home":         env.home,
