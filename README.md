@@ -126,10 +126,10 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 
 ## 安装（发布产物）
 
-每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.1.5](https://github.com/waylondev/loom/releases/tag/v0.1.5)。
+每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.1.6](https://github.com/waylondev/loom/releases/tag/v0.1.6)。
 
 ```bash
-tar -xzf loom-0.1.5-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
+tar -xzf loom-0.1.6-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
 sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
 mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
 loom init                                      # 生成 $LOOM_HOME/config.yaml 骨架 + plugins/
@@ -138,7 +138,7 @@ loom version && loom status                    # 版本 / 注册状态（JSON �
 
 包内 `INSTALL.txt` 是同一条路径的离线副本。宿主是**纯净版**：不含任何协议实现，能力全部来自 `plugins/`。
 
-从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.1.5 linux arm64`。
+从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.1.6 linux arm64`。
 
 ---
 

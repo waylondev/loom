@@ -58,6 +58,8 @@ type Store struct {
 	path     string
 	lastHash string // 链尾 prev_hash
 	ok       bool   // 审计通道健康（失败后不可写放行）
+	lockMiss bool   // 跨进程锁没取到过（链可能有分支，Healthy 会反映）
+
 }
 
 // New 打开审计存储（创建目录、校验文件不存在符号链接）。
@@ -131,8 +133,33 @@ func tailHash(path string) (string, error) {
 	return "", nil
 }
 
-// lockedAppend 追加记录（已持锁）。
+// lockedAppend 追加记录（已持进程内锁）。
+//
+// **跨进程链完整性（09 §8.46）**：一次 loom 调用是一个进程，Agent 并发调用时
+// 多个进程会同时追加同一 audit.jsonl。仅靠 sync.Mutex + O_APPEND 不够——各进程
+// New 时读到的链尾可能相同，于是写出相同 prev_hash，`audit verify` 直接红
+// （实测 6 个真进程并发 → `line 3: prev_hash mismatch`）。
+//
+// 所以：打开审计文件 → 在**这个句柄上**取 OS 级排他锁（lockExclusive，区间在
+// 文件末尾之外，读方不受影响）→ 持锁后重读链尾 → 算 hash → 追加 → 解锁关文件。
+// 取不到锁不阻断调用，只置降级标记供 doctor 看见（审计是可观测记录，不是授权层）。
 func (s *Store) lockedAppend(r *Record) error {
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if unlock, lerr := lockExclusive(f); lerr != nil {
+		s.lockMiss = true // 降级：链可能出现分支，Healthy() 会反映
+	} else {
+		defer unlock()
+		// 持锁后以文件真实链尾为准：内存里的 lastHash 可能已被其它进程推进。
+		if last, herr := tailHash(s.path); herr == nil {
+			s.lastHash = last
+		}
+	}
+
 	r.Version = 1
 	r.Time = time.Now().UTC()
 	r.PrevHash = s.lastHash
@@ -141,15 +168,7 @@ func (s *Store) lockedAppend(r *Record) error {
 	r.Hash = hex.EncodeToString(sum[:])
 
 	line := string(mustMarshal(r)) + "\n"
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
 	if _, err := f.WriteString(line); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
 		return err
 	}
 	s.lastHash = r.Hash
@@ -187,10 +206,11 @@ func (s *Store) LogOutcome(ev EventType, instance, plugin, command, detail strin
 }
 
 // Healthy 报告审计通道是否健康（供 doctor/自检观察；不参与调用授权）。
+// 写失败（ok=false）与"没取到跨进程锁"（lockMiss，链可能有分支）都算降级。
 func (s *Store) Healthy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ok
+	return s.ok && !s.lockMiss
 }
 
 // Verify 校验整条哈希链；返回 (记录数, 坏记录行号, 错误)。

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.1.6 — 审计跨进程链完整 + doctor 审计可写性 + `registry.Find` 惰性化（2026-12-01）
+
+- **审计哈希链不再被多进程并发打断（09 §7 #17 / §8.46）**。一次调用一个进程，Agent 并发调用就是多个进程
+  同时追加同一个 `audit.jsonl`；原来只有进程内 `sync.Mutex` + `O_APPEND`，各进程 `New` 时各自读链尾，
+  并发时写出相同 `prev_hash`，`audit verify` 报 `line N: prev_hash mismatch`（6 个真进程并发必现，
+  4 个并发曾侥幸通过——是时序运气）。改法：追加时对**审计文件自身的句柄**取 OS 级排他锁
+  （Linux `flock` / Windows `LockFileEx`，Windows 锁区间在文件末尾之外，不挡 `verify`/`export` 读方），
+  **持锁后重读链尾**再算 hash；取不到锁不改语义——记录照写、调用照成功，只把 `Healthy()` 置 false 让
+  `doctor` 看见降级。实现路径上被证伪过两版：`O_EXCL` 轮询锁在 8 写者下饥饿（断在 `line 8`）；独立
+  `.lock` 文件 + 常驻锁句柄并发正确但信封 +14ms，且句柄常驻让 Windows 上 `t.TempDir()` 清理失败。
+  Windows 另有一个坑：`LockFileEx` 要求句柄带读权限，`O_WRONLY` 打开会 `Access is denied`（错误被
+  "降级"分支吞掉后表现为"锁形同虚设"），因此追加句柄改用 `O_RDWR|O_APPEND`。新增依赖
+  `golang.org/x/sys`（原 indirect，现直接）。
+- **`doctor` 补上审计可写性检查（09 §7 #15 / §8.44）**。`audit.jsonl` 被目录占据时调用仍成功（降级是对的），
+  但 `doctor` 五项检查里没有审计项，文档却声称"doctor 可见降级"。`audit.New` 不能当探针（路径是目录也返回
+  成功），故新增 `audit.Writable`：建目录 + 拒符号链接 + 以 `O_CREATE|O_WRONLY|O_APPEND` 打开后立即关闭
+  （**只打开不写**，不污染哈希链）；`doctor` 新增第 5 项 `audit`，不可写 → `ok:false` + 原因，降级中 → `ok:false`。
+- **`registry.Find` 的 `LookPath` 惰性化（09 §7 #16 / §8.45）**。每次调用跑两遍 `Find`（建树 + `bind`），
+  每遍 21–53ms 几乎全花在 `exec.LookPath`（Windows PATH × PATHEXT），而插件目录命中时 LookPath 结果必然被丢弃。
+  改为"先查目录、命中即返回，未命中才走 PATH"。交错 A/B：信封中位 302→247ms、宿主前段 173→110ms、wall 475→357ms，
+  语义不变（PATH 兜底仍在，4 个用例锁死）。
+- **仍不做的两件事（09 §7 #14 / §8.43）**：进程池/帧格式/分页改名仍在"条件触发"状态（常驻/serve 或单会话多能力
+  连续调用出现，或实测进程启动 + 哈希占比 > 50% 才启动），现在不做。`pathroot` 的符号链接父目录逃逸面列为待验证
+  （§7 #18），未证实前不动代码。
+
 ## v0.1.5 — 单次调用延迟：manifest 两层缓存（2026-12-01）
 
 - **§7 #7 单次调用延迟落地（09 §8.41）**。先固定测量口径（同机同 home，`loom db query --instance app --sql "select 1 as n"`，

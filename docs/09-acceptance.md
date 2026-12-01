@@ -154,6 +154,8 @@
 | 15 | 审计"降级不阻断"只有 Store 级用例，`loom doctor` 从不检查审计可写性，文档却声称"doctor/审计自检可观测" | 实测：`audit.jsonl` 被目录占据时 `db query` 照常成功（降级本身是对的），但 `doctor` 五项检查里没有审计项——用户侧看不到降级。**`audit.New` 不能当探针**：它只建目录、查符号链接、读链尾，路径是目录时照样返回成功 | **已修复（§8.44）**：`audit.Writable` 只做"建目录 + 打开/创建 + 关闭"（不写记录、不污染哈希链）；`doctor` 新增第 5 项 `audit` 检查（不可写 → `ok:false` + 原因；曾写失败降级 → `ok:false`）；端到端 + 对照组用例 |
 
 | 16 | 单次调用里 `registry.Find` 的 `exec.LookPath` 是无谓开销（dir 命中时结论必然被丢弃），且每次调用跑两次 Find（`buildCatalog` + `session.bind`） | 实测：插桩后单次 Find 21–53ms（Windows PATH × PATHEXT 全目录 stat）；`buildCatalog` 47–63ms（单实例、manifest 已命中缓存，成本几乎全在 Find） | **已优化（§8.45）**：Find 改为"先查 dir，命中即返回"，LookPath 惰性化；语义不变（dir 未命中仍走 PATH 兜底）。同一 home 交错 A/B：信封中位 302→247ms、宿主前段 173→110ms、wall 475→357ms |
+| 17 | 审计哈希链在多进程并发下断裂：`lockedAppend` 只有进程内 `sync.Mutex` + `O_APPEND`，而每个进程 `New` 时各自读链尾 | 实测：6 个并发 `db query` 真进程 → `audit.jsonl` 10 条，`audit verify` 报 `line 3: prev_hash mismatch`（并发 4 时曾侥幸通过，是时序运气不是保护） | **已修复（§8.46）**：追加时对 `audit.jsonl` 自身句柄取 OS 级排他锁（Linux `flock` / Windows `LockFileEx`，Windows 锁区间在文件末尾之外、不挡 `verify`/`export` 读方），**持锁后重读链尾**再算 `prev_hash`；取不到锁降级不阻断调用（`Healthy()`=false 由 doctor 看见） |
+| 18 | `pathroot.Within` 的"符号链接父目录"逃逸面（候选，未证实） | 代码可疑处：`EvalSymlinks(target)` **失败时**（写新文件则 target 不存在）跳过复核直接退到前缀判定；`TestSymlinkEscape` 在 Windows 直接 `Skip` | **待验证（下一步 B）**：先补"父目录是符号链接 + 目标尚不存在"的用例，证实或证伪再决定是否收口 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -1223,3 +1225,59 @@ wall 中位 | 475ms | 357ms | **−118ms（−25%）** |
 进程模型的固有成本**，两者都不是"可删的重复功"（§7 #14 的结论对它同样适用）。
 所以在现状设计前提下，已经没有两位数毫秒级的"白给"成本可捡；再往下走要么触发 §7 #14 的条件
 （常驻/多调用），要么改安全口径——两者都要 ADR，不属于随手优化。
+
+### 8.46 §7 #17 审计哈希链跨进程并发：锁追加句柄 + 持锁重读链尾
+
+**先证伪自己，再改代码**
+
+`internal/audit` 的 `lockedAppend` 原本只有进程内 `sync.Mutex` + `O_APPEND`：单进程多 goroutine
+没问题（互斥在内存里），但 loom 的模型是**一次调用一个进程**，Agent 并发调用 = 多个进程同时追加
+同一个 `audit.jsonl`。`New` 打开时读尾部 64KB 求 `lastHash`，两个进程同时打开就拿到同一个链尾，
+于是写出相同 `prev_hash` → `verify` 报 `line N: prev_hash mismatch`。
+
+关键：这个缺陷**能活到 v0.1.5 是因为它不稳定复现**。并发 4 时曾侥幸通过，并发 6 才现形。
+
+实测取证：
+- 进程内探针（两个 Store 交错写 4 条）→ 立即复现 `line 2`；
+- 真进程（旧二进制 `loom-base2.exe`、6 个并发 `db query`）→ 10 条记录，`verify` 报 `line 3`。
+
+**三版方案，前两版被证伪**
+
+| 版本 | 做法 | 实测结果 |
+|---|---|---|
+| ① | 独立 `<audit.jsonl>.lock` + `O_CREATE\|O_EXCL` 轮询 + 陈旧锁回收 | 单/双写者绿；**8 写者 × 5 条断在 `line 8`**，探针 `unhealthy stores = 1/8`（一个写者 200ms 超时后仍追加）→ 轮询有饥饿，弃用 |
+| ② | 独立锁文件 + OS 级锁（`unix.Flock` / `windows.LockFileEx`），锁句柄进程内复用 | 并发绿（8×5、10 真进程 20 条）；但 A/B **信封 258→272ms、wall 357→386ms（+14/+29ms）**——每次追加要 open 新路径；且句柄常驻使 Windows 上 `t.TempDir()` 清理失败（6 个既有用例报 `being used by another process`） |
+| ③ | **不另建锁文件**，直接对追加句柄加锁，持锁后重读链尾 | 并发绿（3 用例 + 10 真进程 20 条 `valid:true`）；**信封与基线同量**（逐轮差值中位 0ms）；无额外 open、无句柄常驻、清理正常 |
+
+**Windows 上的两个坑（都写进了注释与用例）**
+
+1. `LockFileEx` 要求句柄**带读权限**。用 `os.OpenFile(s.path, O_CREATE|O_WRONLY|O_APPEND)` 打开再锁，
+   返回 `Access is denied`；而"取不到锁就降级"的逻辑会把它吞掉，症状就退化成"锁形同虚设、链照断"
+   （这正是第二版句柄方案看起来"互斥了"、第三版一开始却报 `line 2` 的原因）。追加句柄因此改为
+   **`O_RDWR|O_APPEND`**：追加语义不变（Go 两侧都按 append 定位），锁才真正生效。`TestLockIsExclusive` 锁死这一点。
+2. 锁区间放在**文件末尾之外**（Windows `OffsetHigh = 1<<8` → offset `1<<40`、长度 1 字节；Unix 是整文件
+   advisory `flock`），所以锁不覆盖真实数据行，`audit verify` / `audit export` 这些只读方不被挡住。
+
+**降级语义不变**：取不到锁 → `lockMiss = true`，记录**照写**、调用**照成功**、`Healthy()` 变 false
+（`doctor` 第 5 项显示"降级中"）。审计是可观测记录，不是授权层，它的失败从不阻断业务路径（与 §8.44 同一条原则）。
+
+**测试（3 个，`internal/audit/concurrency_test.go`）**
+
+| 用例 | 断言 |
+|---|---|
+| `TestConcurrentStoresKeepChain` | 两 Store 交错写 4 条 → `verify` 必绿、4 条，且都不降级 |
+| `TestConcurrentManyStoresKeepChain` | 8 写者 × 5 条 = 40 条 → 链连续（第一版在这里断） |
+| `TestLockIsExclusive` | 8 句柄抢锁，任何时刻持锁者唯一（锁原语自身的互斥性，不靠"恰好没撞上"） |
+
+真进程端到端：10 个并发 `db query`（`--home dist\perf\conc4`）→ `audit verify` 得 `records:20, valid:true, bad_line:0`。
+
+**延迟**：逐轮（base → 新）差值中位 **0ms**，信封量级不变；`internal/audit` 1.2s 绿、`internal/cli` 184.2s 绿、`go vet ./...` 干净。
+与第二版 `+14ms` 的差别来自"不再为每次追加开新句柄"。
+
+**诚实边界**：Unix 侧是 advisory `flock`，NFS 等网络文件系统上不可靠（本地盘可靠）；`lockedAppend` 仍**不 `fsync`**
+（ADR-058 的口径不变：审计不为持久性付每记录一次磁盘同步的代价），所以断电仍可能丢尾部行——链的完整性只在
+"进程崩溃 / 多进程并发"范围内被保证，不在"断电"范围内。
+
+**为什么不算重构**：改动只在 `internal/audit` 一个包的追加路径（`lock.go` / `lock_unix.go` / `lock_windows.go` +
+`lockedAppend`），信封、错误码、能力面与插件侧全未触碰；唯一新增依赖是 `golang.org/x/sys`（原为 indirect，现直接），
+符合 AGENTS"组合优于自研：先用成熟库"。
