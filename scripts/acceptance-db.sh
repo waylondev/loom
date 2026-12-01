@@ -34,7 +34,10 @@ DBFILE="$WORK/app.db"
 
 pass=0; fail=0
 ok()   { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-50s %s\n' "$1" "${2:-}"; }
-bad()  { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-50s %s\n' "$1" "$2"; }
+bad()  { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-50s %s\n' "$1" "$2"
+         # CI 下同时发 check-run annotation：job 日志下载要 token，annotation 匿名可读
+         [[ -n "${GITHUB_ACTIONS:-}" ]] && printf '::error::%s | %s\n' "$1" "$2"
+         return 0; }
 
 # assert <desc> <want_exit> <want_substr> -- <cmd...>
 # want_substr 以 '!' 开头表示"必须不含该子串"
