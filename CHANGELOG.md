@@ -2,6 +2,13 @@
 
 ## 未发布
 
+- **游标续读有了真翻页验收，并揪出一个契约缺陷**（09 §8.39，run `46579157688` 十二 job全绿）。`e2e-mq` 新增
+  `kafka-paging` 模式：在独立 topic `loom-ci-paging` 上顺序发 6 条，再按 `next_offset` 续读 3 批（每批 2 条），
+  断言载荷顺序、`next_offset = 本批末条 +1`、6 条各出现一次、空批游标原样回显、不给 `offset` 时起点是分区最早一条。
+  红过两次：先是 topic 复用导致 `offset 0` 不是首条（断言在验别步污染）；改独立 topic 后暴露**真缺陷**——
+  kafka-go 的 `ReaderConfig.StartOffset` **只对消费组生效**，无组单分区直读时 `--offset` 被静默忽略，每批都从
+  最早一条重读，Agent 照 `next_offset` 续读会无限重复同一批。修法：无组时建 Reader 后显式 `r.SetOffset(*offset)`
+  （组消费仍归 broker 组位置），`mq-kafka` 升 **0.2.1**。
 - **`SASL_SSL` 与 MQTT 凭据有了真实验证：新增 CI job `e2e-mq-security`（09 §8.38，run `46571633341` 十二 job 全绿）**。
   之前 §7 #8 的写法是"SASL（PLAIN / SCRAM）+ TLS 已实现，托管实例（SASL_SSL）未接"——单测只证明 `buildDialer`
   拼得对，不证明真 broker 认这个拼法。厂商托管实例要账号（凭据不该进公开仓库 CI），于是把服务端自己起出来：
