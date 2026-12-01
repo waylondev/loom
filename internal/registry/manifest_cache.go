@@ -1,7 +1,7 @@
 // manifest 读取的进程内 + 磁盘缓存（09 §7 #7 延迟优化）。
 //
 // 为什么需要：manifest 只能靠**执行插件进程的 `validate` 子命令**取得
-//（registry.ReadManifest）。一次按能力调用（`loom db query …`）要读 manifest
+// （registry.ReadManifest）。一次按能力调用（`loom db query …`）要读 manifest
 // 两次——buildCatalog 聚合命令树一次、session.bind 校验能力声明一次——Windows
 // 上单次 validate 进程约 80ms，等于每次调用都在为"读一段 JSON"付两次进程启动。
 //
@@ -25,10 +25,10 @@ import (
 
 // manifestCacheFile 是磁盘缓存载荷：二进制身份 + manifest 原文。
 type manifestCacheFile struct {
-	Path      string          `json:"path"`
-	Size      int64           `json:"size"`
-	MTimesNS  int64           `json:"mtime_ns"`
-	Manifest  json.RawMessage `json:"manifest"`
+	Path     string          `json:"path"`
+	Size     int64           `json:"size"`
+	MTimesNS int64           `json:"mtime_ns"`
+	Manifest json.RawMessage `json:"manifest"`
 }
 
 // manifestMemoKey 是进程内缓存键（二进制身份）。
