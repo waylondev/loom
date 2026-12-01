@@ -103,7 +103,7 @@ assert "A1 缺 --instance → BAD_ARGUMENT(2)" 2 "BAD_ARGUMENT" -- "$BIN" --home
 assert "A2 未知 instance → UNKNOWN_INSTANCE(2)" 2 "UNKNOWN_INSTANCE" -- "$BIN" --home "$WORK" db query --instance ghost --sql "SELECT 1"
 assert "A3 缺 --sql → BAD_ARGUMENT(2)" 2 "BAD_ARGUMENT" -- L db write --instance app
 if [[ "$MODE" == "redis" ]]; then
-  printf '%s\n' 'version: 1' 'instances:' '  bad:' '    plugin: db-redis' '    config:' '      dsn: "redis://127.0.0.1:1/0"' >> "$WORK/config.yaml"
+  printf '%s\n' '  bad:' '    plugin: db-redis' '    config:' '      dsn: "redis://127.0.0.1:1/0"' >> "$WORK/config.yaml"
   assert "A4 不可达 Redis → CONNECT_FAILED(5)" 5 "CONNECT_FAILED" -- L db query --instance bad --sql "GET k"
 fi
 
