@@ -79,11 +79,11 @@
 | `db-file` | modernc.org/sqlite（纯 Go） | ✅ 全绿 | ✅ 本地文件库，见 §4 |
 | `db-postgres` | pgx v5（**simple protocol**） | ✅ 全绿 | ✅ **真实 Neon PG 17.12**：`acceptance-pg.ps1` 48 PASS / 0 FAIL / 2 WARN（CRUD / DDL / 事务回滚 / 列自省 / 多语句 affected / 错误保真；WARN 为 COPY 输入流与 pooler 会话断言） |
 | `db-redis` | redis/go-redis/v9（官方） | ✅ 全绿（miniredis 仅作**测试服务端**） | ✅ CI `e2e-backends`（redis:7 容器）冒烟：连 / 读 / 写 / 错误原文 / 协议契约（§8.18）；完整 `acceptance-db.sh redis` 需 `REDIS_DSN`（§7 #5） |
-| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`） |
+| `mq-kafka` | segmentio/kafka-go | ✅ 全绿 | ✅ CI `e2e-mq`（真实 `apache/kafka:3.9.0` KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 连不上 exit 5 + 原文含 refused → 协议契约（§8.28，run `46385461793`）；另由 CI `e2e-mq-security` 在**真 `SASL_SSL` 监听**（自签 CA）上验证 PLAIN / 独立 SCRAM 用户 / 缺 `tls_ca` / 错密码 / 机制串用（§8.38，run `46571633341`） |
 | `file-sftp` | pkg/sftp + x/crypto/ssh | ✅ 全绿（**进程内真实 SSH 服务端**：write→list→open→delete、`max_bytes` 截断、root 越界 `PATH_VIOLATION`、host key pinning） | ✅ 进程内真协议单测 + CI `e2e-file`（`atmoz/sftp` 真 sshd）：写 / 分块读 / stat / mkdir / chmod / rename / 双侧 root 边界 / 错误原文 / 协议契约；三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，§8.31） |
 | `db-mysql` | go-sql-driver/mysql（官方） | ✅ 全绿 | ✅ CI `e2e-backends`（mysql:8.0 容器）冒烟（§8.18）；`multiStatements` + `AllRowsAffected` 逐句累加已单测 |
 | `db-oracle` | sijms/go-ora（纯 Go，免 CGO） | ✅ 全绿 | ✅ **真实服务端闭环**：CI `e2e-oracle` 真跑绿（run `46425102003`，11 job 全绿，§8.33）；首次 `46417733583` 揪出 `NUMBER` 以字符串呈现的断言口径问题（已修）。`user_tables`/`user_tab_columns` 列自省、TNS 错误分类已单测 |
-| `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ✅ CI `e2e-mq`（真实 Mosquitto 2.x）：retained 发布 → 回读 → 连不上原文 → 协议契约（§8.28，run `46385461793`）；无 offset 语义如实退化为观测游标 |
+| `mq-mqtt` | eclipse/paho.mqtt.golang（官方） | ✅ 全绿 | ✅ CI `e2e-mq`（真实 Mosquitto 2.x）：retained 发布 → 回读 → 连不上原文 → 协议契约（§8.28，run `46385461793`）；无 offset 语义如实退化为观测游标；另由 CI `e2e-mq-security` 验证 `username/password` 可发布、错密码与匿名被 `allow_anonymous=false` 拒（§8.38，run `46571633341`） |
 
 > **本表「真实服务 E2E」列的判定口径**：只写**有记录可查**的闭环——本机实跑（§8 编号）或 CI 实跑（run id）；
 > 代码 + 单测绿≠真实闭环，缺服务的如实标 ⚠️。README 的能力表是本表的指针，由 `TestDocsBackendStatus` 对齐。
@@ -142,7 +142,7 @@
 | 5 | redis 完整 acceptance（`acceptance-db.sh redis`，非冒烟） | **已闭环（§8.36）**：`e2e-backends` 现在跑真 `redis:7` 上的完整口径 18 项断言（run `46556625973` 十一 job 全绿）。首跑红（`46546800122`）的根因是脚本自己把 `version: 1` / `instances:` 写了两遍 → YAML 重复键 → 命令树退化 → 全部 `unknown command` | 与最小闭环互补：最小闭环盯协议，完整口径盯客户端语义 |
 | 6 | 多语句 `affected` | 已修正：`affected` 取真实变更行数（多语句为各句之和，触发器副作用计入与否依库语义） | 实测：2 条 INSERT → 2，3 条 → 3，1 insert + 1 trigger update → 2 |
 | 7 | 单次调用延迟 | db-file 单次查询信封内约 0.5–1.3s（每次新进程 + 建连） | 优化项 |
-| 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **已实现**（ADR-034）：`sasl_mechanism`（plain/scram-sha-256/scram-sha-512）、`sasl_user`、`sasl_password`（支持 `@credName`）、`tls`（true/skip-verify）、`tls_ca`；构造为纯函数 `buildDialer`，6 项单测覆盖。PLAINTEXT 真 broker 已由 `e2e-mq` 闭环（§8.28），**托管 SASL_SSL 形态未接真实实例** | 能力已具备；托管实例（Aiven Free / Confluent 试用）待接入 |
+| 8 | Kafka SASL/TLS | ~~仅 PLAINTEXT~~ → **协议形态已闭环（§8.38）**：`e2e-mq-security` 在同一真 broker 的 `SASL_SSL` 监听（自签 CA + broker 证书现生成）上跑通 TLS 握手 + PLAIN 用户 + 只存在于 SCRAM 存储的用户（SCRAM-SHA-256），并断言缺 `tls_ca`（x509 原文）、错密码、SCRAM 用户串用 PLAIN 三类失败都是原文；PLAINTEXT 另由 `e2e-mq` 闭环（§8.28）。能力四键（`sasl_mechanism`/`sasl_user`/`sasl_password`/`tls`+`tls_ca`）与 `buildDialer` 单测不变 | 仅剩**厂商托管实例**未接（需账号，非工程缺口）；MQTT 的 TLS 不在 `mq-mqtt` 能力内（插件只认 `tcp://`/`ssl://` + 系统根，无 `tls_ca`），自签 CA 形态因此只验了凭据，未强行扩能力 |
 | 9 | 审计轮转 / 上限 | 每次能力调用写 2 条（读也记，ADR-054），`audit.jsonl` 只追加；**ADR-058 已定为设计选择**：loom 只提供 `audit export`（逐字节副本 + 自证）与 `audit verify`，轮转/删除归外部工具 | 不是缺口；文档已显式写明"磁盘管理是使用者责任"（05 §4.3），不再列为待办 |
 | 10 | SDK 不能 `go get` | ~~module path 与托管地址不匹配，tag 只是版本标记~~ → **已闭环（ADR-056）**：module 身份改为真实地址（宿主 `github.com/waylondev/loom`、SDK `.../sdk`、插件 `.../plugins/<dir>`），SDK 随仓库打 `sdk/v0.3.0`，`go get` 实测可解析（§8.25）；`sdk/v0.2.0` 作废 | 外部作者可直接 `require ... v0.3.0`，离线场景仍可 `replace`；仓库内构建一律 `replace => sdk/` |
 | 11 | 能力级 `destructive` / `idempotent` 元数据（外部评审曾建议） | **不做（已定案）**：能力名是语句透传（`db.write` 可为 `INSERT` 也可为 `DROP TABLE`），能力级只能填保守值 ≈ 无信息；要填准就得解析 SQL —— 正是 ADR-027 禁止的自研分类器。宿主也不得据此限制调用（§1.1） | 不加字段、不加 `plugin check` 限制；判断留给调用方，loom 只保证 `audit_class` 如实（03 §5.3） |
@@ -722,7 +722,7 @@ v0.1.2 把 `file` 的能力面补宽（`file.stat` / `file.rename` / `file.mkdir
 
 1. `ci.yml` 的每个 job 必须出现在 07 §3.1 的 job 表（新增 CI job 必须同时写进门禁文档）；
 2. `e2e-backends` 存在 ⇒ README 与 09 §5 的 `db-mysql` / `db-redis` 行必须引用该 job，且不得再写"待服务环境"；
-3. `e2e-mq` 存在 ⇒ `mq-kafka` / `mq-mqtt` 行同理；`e2e-file` 存在 ⇒ `file-sftp` 行必须引用 `e2e-file`，且 09 必须有 §8.31（禁止悬空引用）；
+3. `e2e-mq` 存在 ⇒ `mq-kafka` / `mq-mqtt` 行同理；`e2e-file` 存在 ⇒ `file-sftp` 行必须引用 `e2e-file`，且 09 必须有 §8.31（禁止悬空引用）；`e2e-mq-security` 存在 ⇒ 09 必须有 §8.38（同理）；
 4. 文档里"N 个插件 module"/"构建 N 个插件"的数字必须等于磁盘上 `plugins/*/go.mod` 的真实数量。
 
 **边界**：只挡机械漂移（job 增删、计数、状态措辞），不判断文案好坏；能力面的语义判断仍由 09 §5 的口径说明承担。
@@ -895,3 +895,47 @@ YAML 出现重复顶层键 → 配置解析失败 → **命令树整体退化成
 | 同一坏 config + `loom version` / `loom schema` | `version` exit 0 照常；`schema` exit 2 + `CONFIG_INVALID` |
 | 正常 config + `loom db qery`（真拼错） | exit 2 + `BAD_ARGUMENT`（两件事不合并） |
 | 坏 config + `--config` 显式指向坏文件 | 同上 `CONFIG_INVALID`（`envFromArgs` 同一路径） |
+
+### 8.38 `SASL_SSL` 与 MQTT 凭据的真实验证：`e2e-mq-security`
+
+**起点**：§7 #8 一直写着"SASL（PLAIN / SCRAM）+ TLS 已实现，托管实例（SASL_SSL）未接"。单测只证明
+`buildDialer` 拼得对，不证明**真 broker 认这个拼法**——握手、机制协商、证书链校验都在服务端才见分晓。
+
+**为什么不接厂商托管实例**：Aiven Free / Confluent / HiveMQ Cloud 都要账号与凭据，凭据进不了公开仓库的
+CI（也不该进）。结论是**把 SASL_SSL 服务端自己起出来**：安全形态是可复现配置，不是某个厂商的特权。
+
+**新 job**（`e2e-mq-security`，第十二个 job）：`docker run` 起 `apache/kafka:3.9.0`，同时开
+`PLAINTEXT://127.0.0.1:9092` 与 `SASLSSL://127.0.0.1:9094`（`listener.security.protocol.map` 里
+`SASLSSL:SASL_SSL`）；CA 与 broker 证书由 `openssl` 在 runner 上现生成（SAN 必须是 `IP:127.0.0.1`，
+Go 客户端按 IP 校验主机名），`cat broker.crt broker.key > broker.pem` 直接给 `PEM` 型 keystore/truststore。
+MQTT 侧起 `eclipse-mosquitto:2`，`password_file` + `allow_anonymous=false`。
+
+**五个 Kafka 实例 = 五条结论**（`acceptance-mq.sh kafka-sasl`）：
+
+| 实例 | 断言 |
+|---|---|
+| `app` | TLS 握手 + PLAIN 认证 → publish / consume 回环逐字对账 / partitions / 协议契约 |
+| `scram` | 只存在于 broker SCRAM 存储、**不在** JAAS PLAIN 列表里的用户，走 `SCRAM-SHA-256` 完成同一套回环（独立 topic，从 offset 0 起） |
+| `no-ca` | `tls: true` 但无 `tls_ca` → 必须 x509 失败（原文进信封） |
+| `bad-pass` | 错密码 → 认证失败原文 |
+| `plain-as-scram` | SCRAM 用户配成 `sasl_mechanism: plain` → 认证失败原文（机制串用不能被静默容忍） |
+
+**三个 MQTT 实例**（`acceptance-mq.sh mqtt-auth`）：`app`（`username`/`password` 发布 → 回读）、
+`bad-pass`（认证失败原文）、`anon`（不给凭据 → 被 `allow_anonymous=false` 拒）。
+
+**这一轮踩到的四个坑**（都是真跑出来的，不是预判）：
+
+1. `apache/kafka` 镜像自带的 `configure` 在 KRaft + SSL 下死 `!1: unbound variable` → 放弃 env 配置，
+   改为挂完整 `server.properties` + `--entrypoint kafka-server-start.sh`，并先 `kafka-storage.sh format`。
+2. `Could not find a 'KafkaServer' or 'saslssl.KafkaServer' entry in the JAAS configuration` → broker 要
+   **listener 级** `listener.name.saslssl.*.sasl.jaas.config`（全局那份不满足），且监听器名只能是
+   `SASLSSL`（`SASL_SSL` 里的下划线在 `listener.name.<name>.*` 里有歧义）。
+3. SCRAM 回环断言错：配了组时入参 `--offset` 被组位置覆盖，读回的是别的消息 → SCRAM 用独立 topic。
+4. MQTT 步 `chmod ... Operation not permitted`：`password_file` 是容器内 root 建的，runner 普通用户改不了
+   → 生成与 `chmod 644` 一起放进容器内 `sh -c` 执行。
+
+**结果**：run `46571633341`（`97402cd`）**十二 job 全绿**。取证手段同 §8.36：job 日志要 token，
+check-run annotation 匿名可读（配额约 10 条/check-run，失败聚合成一条并附 setup log）。
+
+**仍然没验的**：厂商托管实例本身（凭据问题，非工程缺口）；`mq-mqtt` 的 TLS——插件只认 `tcp://`/`ssl://`
+且用系统根，**没有** `tls_ca` 参数，自签 CA 形态下只能验凭据。补 TLS/CA 属能力扩展，不在这轮做。
