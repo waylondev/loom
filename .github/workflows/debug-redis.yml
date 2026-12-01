@@ -1,0 +1,75 @@
+name: debug redis acceptance
+
+# 临时诊断 workflow：public 仓库的 job 日志要 token 才能下载，但 check-run annotation 匿名可读。
+# 所以把每条命令的完整 stdout / exit code 打到 annotation 上，用来定位
+# `acceptance-db.sh redis` 在 CI 上 "root 级 BAD_ARGUMENT" 的真实原因。诊断完即删。
+
+on:
+  push:
+    paths:
+      - .github/workflows/debug-redis.yml
+
+jobs:
+  probe:
+    name: probe (redis:7)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build host + db-redis
+        shell: bash
+        run: |
+          set -uo pipefail
+          WORK="$PWD/dist/probe"
+          mkdir -p "$WORK/plugins"
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o "$WORK/loom" ./cmd/loom
+          host_code=$?
+          echo "::error::host build exit=$host_code size=$(du -h "$WORK/loom" 2>/dev/null | cut -f1)"
+          ( cd plugins/db-redis && GOWORK=off CGO_ENABLED=0 go build -ldflags="-s -w" -o "$WORK/plugins/loom-plugin-db-redis" . )
+          plug_code=$?
+          echo "::error::plugin build exit=$plug_code files=$(ls "$WORK/plugins" | tr '\n' ',')"
+          printf '%s\n' 'version: 1' 'instances:' '  app:' '    plugin: db-redis' '    config:' '      dsn: "redis://127.0.0.1:6379/0"' > "$WORK/config.yaml"
+          echo "::error::config=$(tr '\n' '|' < "$WORK/config.yaml")"
+
+      - name: probe flag shapes
+        shell: bash
+        run: |
+          set -uo pipefail
+          WORK="$PWD/dist/probe"
+          BIN="$WORK/loom"
+          probe() {
+            tag="$1"; shift
+            out="$("$@" 2>&1)"
+            code=$?
+            echo "::error::${tag} exit=${code} out=${out}"
+          }
+          probe FLAG_BEFORE "$BIN" --home "$WORK" db write --instance app --sql "SET probe:v 1"
+          probe FLAG_AFTER "$BIN" db write --instance app --sql "SET probe:v 2" --home "$WORK"
+          probe ENV_HOME env LOOM_HOME="$WORK" "$BIN" db write --instance app --sql "SET probe:v 3"
+          probe QUERY_SHAPE "$BIN" --home "$WORK" db query --instance app --sql "GET probe:v"
+          probe BAD_INST "$BIN" --home "$WORK" db query --instance ghost --sql "SELECT 1"
+          probe HOST_VERSION "$BIN" version
+
+      - name: probe acceptance-db.sh redis
+        shell: bash
+        run: |
+          set -uo pipefail
+          REDIS_DSN="redis://127.0.0.1:6379/0" bash scripts/acceptance-db.sh redis > /tmp/acc.log 2>&1
+          code=$?
+          echo "::error::script exit=${code}"
+          tail -c 2500 /tmp/acc.log | tr '\n' '|' > /tmp/acc.tail
+          echo "::error::tail=$(cat /tmp/acc.tail)"
