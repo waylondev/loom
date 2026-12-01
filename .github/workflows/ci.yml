@@ -463,28 +463,32 @@ jobs:
         run: |
           set -euo pipefail
           M="$PWD/.ci/mosq"; mkdir -p "$M"
-          # 容器内 mosquitto 以 uid 1883 运行：生成密码文件要显式提权（否则 /work 不可写），
-          # 之后放开读权限（mosquitto 只对 world-readable 告警，不拒绝启动）。
-          # 用 --entrypoint 直接指定 mosquitto_passwd，不依赖镜像 entrypoint 的参数改写。
-          if ! out="$(docker run --rm --user 0 -v "$M:/work" \
-                --entrypoint /usr/bin/mosquitto_passwd eclipse-mosquitto:2 \
-                -c -b /work/passwd loom loompass 2>&1)"; then
-            printf '::error::mosquitto_passwd 失败: %s\n' \
-              "$(printf '%s' "$out" | tr '\n' ' ' | tail -c 900)"
-            exit 1
-          fi
+          # 全量输出落盘：失败时由后面的 step 把它塞进 annotation（日志要 token 才下得动）。
+          exec > >(tee "$PWD/.ci/mosq-setup.log") 2>&1
+          echo "[1/4] 生成密码文件"
+          # 容器内 mosquitto 以 uid 1883 运行：生成密码文件要显式提权（否则 /work 不可写）。
+          docker run --rm --user 0 -v "$M:/work" eclipse-mosquitto:2 \
+            mosquitto_passwd -c -b /work/passwd loom loompass
           ls -l "$M/passwd"
-          chmod 644 "$M/passwd"
+          chmod 644 "$M/passwd"   # mosquitto 只对 world-readable 告警，不拒绝启动
+
+          echo "[2/4] 写配置"
           printf 'listener 1883\nallow_anonymous false\npassword_file /mosq/passwd\npersistence false\n' \
             > "$M/mosq.conf"
+          cat "$M/mosq.conf"
+
+          echo "[3/4] 起 broker（沿用 e2e-mq 的 sh -c 形状：镜像 ENTRYPOINT 不可假设）"
           docker run -d --name loom-mqtt-auth -p 1883:1883 -v "$M:/mosq:ro" eclipse-mosquitto:2 \
-            mosquitto -c /mosq/mosq.conf
+            sh -c 'exec mosquitto -c /mosq/mosq.conf'
+          sleep 1
+          docker ps -a --filter name=loom-mqtt-auth
+
+          echo "[4/4] 等待就绪"
           for i in $(seq 1 30); do
             if (echo > /dev/tcp/127.0.0.1/1883) >/dev/null 2>&1; then echo "mosquitto ready ($i)"; exit 0; fi
             sleep 1
           done
-          printf '::error::mosquitto(auth) 未在 30s 内就绪: %s\n' \
-            "$(docker logs loom-mqtt-auth 2>&1 | tail -8 | tr '\n' ' ' | tail -c 900)"
+          echo "::error::mosquitto(auth) 未在 30s 内就绪"
           exit 1
 
       - name: mqtt auth acceptance (凭据生效 / 错密码与匿名被拒)
@@ -508,6 +512,9 @@ jobs:
               agg="$agg [$c] 容器不存在"
             fi
           done
+          if [[ -f "$PWD/.ci/mosq-setup.log" ]]; then
+            agg="$agg [mqtt-setup] $(tail -20 "$PWD/.ci/mosq-setup.log" | tr '\n' ' ' | tail -c 700)"
+          fi
           printf '::error::%s\n' "$(printf '%s' "$agg" | tail -c 1400)"
   e2e-backends:
     name: e2e real backends (postgres / mysql / redis)
