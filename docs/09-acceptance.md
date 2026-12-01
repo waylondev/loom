@@ -151,6 +151,8 @@
 | 13 | 配置非法时命令树整体退化 | `version: 1` 重复键的 `config.yaml` → 所有命令变成 `unknown command "db" for "loom"`，与"命令真的不存在"无法区分（I3 错误可判的弱化）。实测见 §8.36 | **已修复（§8.37）**：新增 `error.code = CONFIG_INVALID`（exit 2），建树期与会话期两条路径都按"配置不可用"归因；退出码表不变（仍属"输入/环境"层），只是 code 可分 |
 | 14 | 进程池 + 帧格式 + 分页契约（外部评审建议 P0/P0.5/P1/P2） | **现在不做（条件触发，对账见 §8.43）**：① 帧格式是上游 hashicorp go-plugin v1.7.0 的 wire（magic cookie 行 + net/rpc），插件侧用官方 `Serve`，改成长度前缀 = 改 SDK + 全部插件，破坏"插件零改动"；② 分页已存在（mq `offset`/`next_offset` 真 broker 验收、结果体量 `--max-bytes`/`--offset`），`page.cursor`/`has_more` 只是命名偏好；③ 一次命令 = 一次 `Invoke`，池无复用面；④ 单次调用里进程启动约 1/3，其余是安全校验与 rpc，不是"可删的重复功" | 触发条件（任一成立再按"先定契约、再实现池"做，并写 ADR 明确破坏插件零改动的代价）：引入常驻/serve 或单会话多能力连续调用；或实测进程启动 + 哈希占比 > 单次调用的 50% |
 
+| 15 | 审计"降级不阻断"只有 Store 级用例，`loom doctor` 从不检查审计可写性，文档却声称"doctor/审计自检可观测" | 实测：`audit.jsonl` 被目录占据时 `db query` 照常成功（降级本身是对的），但 `doctor` 五项检查里没有审计项——用户侧看不到降级。**`audit.New` 不能当探针**：它只建目录、查符号链接、读链尾，路径是目录时照样返回成功 | **已修复（§8.44）**：`audit.Writable` 只做"建目录 + 打开/创建 + 关闭"（不写记录、不污染哈希链）；`doctor` 新增第 5 项 `audit` 检查（不可写 → `ok:false` + 原因；曾写失败降级 → `ok:false`）；端到端 + 对照组用例 |
+
 ## 8. 扩展性与能力边界（实测口径）
 
 ### 8.1 加驱动（同 kind 新后端）：宿主与 SDK 零改动
@@ -1121,3 +1123,45 @@ SHA-256（06 §3 / 05 §0 T7）。
 
 **在这之前的 P0**：契约文档与实现的一致性。这一项才是"随每次提交收窄"的东西——
 `TestDocsBackendStatus` 这类门禁存在的理由就是把漂移变成红灯，而不是靠人工评审追着版本号跑。
+
+### 8.44 §7 #15 审计降级可观测：`doctor` 补 audit 检查（可测，非重构）
+
+§8.43 的最后一句是"先做契约文档与实现的一致性"。这一节就是**第一处实际漂移的修复**：
+`internal/cli/session.go` 的注释写着"打开失败 → 仅 `Healthy` 降级、doctor/审计自检可观测"，
+但 `newDoctorCmd` 只查 config / plugin_dir / instance / plugin_files，**没有任何审计项**。
+换句话说，"可观测"当时只是一句文档承诺，没有任何东西在验它。
+
+**先复现，再修**
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| `audit.jsonl` 被目录占据（追加必失败） | `db query` exit 0、`{columns:["n"],rows:[[1]]}`（降级正确）；`doctor` 五项全 ok，**看不出审计缺记录** | 同上调用结果不变；`doctor` 的 `checks` 出现 `{name:"audit",ok:false,path:…,detail:"audit 存储不可写（调用仍可用，但审计缺记录）: …"}` |
+| 审计正常 | — | `{name:"audit",ok:true,path:"<home>/audit.jsonl"}` |
+
+**一个必须记住的坑：`audit.New` 不是可写性探针**
+
+第一版实测就红了：`audit.New(<目录路径>)` 返回 `err=nil`、`Healthy()=true`。
+原因是 `New` 只做三件事——`MkdirAll` 父目录、`Lstat` 拒符号链接、`tailHash` 读尾部 64KB；
+路径被目录占据时 `os.Open` 打开目录是成功的，`Stat().Size()==0` 直接返回空链尾，于是"看起来健康"。
+所以新增 `internal/audit/writable.go` 的 `Writable(path)`：
+
+1. `MkdirAll` 父目录；2. `Lstat` 拒符号链接（与 `New` 同一条安全口径，05 §4.2）；
+3. `OpenFile(path, O_CREATE|O_WRONLY|O_APPEND, 0o600)` 后立刻 `Close`。
+
+**只打开不写**是关键：写一条探针记录会污染哈希链（`audit verify` 会把假事件当成真事件），
+而打开/关闭足以证明"能创建、能追加"。
+
+**测试（4 个，全绿）**
+
+| 用例 | 断言 |
+|---|---|
+| `internal/audit` `TestWritable_DirOccupied` | 路径是目录 → `Writable` 必报错（`New` 看不出来的那种） |
+| `internal/audit` `TestWritable_OK` | 正常路径 → nil，且落盘文件 `size==0`（探针不写记录） |
+| `internal/cli` `TestAuditDegrade_InvokeSurvivesAndDoctorSeesIt` | 端到端：审计不可写时 `db query` exit 0 / `ok:true` / `row_count==1`；`doctor` 的 audit 项 `ok:false` 且 detail 含"不可写"；审计路径仍是目录未被替换 |
+| `internal/cli` `TestDoctorAuditCheckOK` | 对照组：审计可写时 audit 项 `ok:true` 且回带 `path`——防止"永远 false"蒙混 |
+
+口径说明：这是**测"路径不可写"，不是测"磁盘满"**。两者对宿主是同一路径（`lockedAppend` 返回错误 → 置 `Healthy=false` 不阻断），
+但磁盘满需要真实写满卷，不纳入本机验收；`TestFailClosedOnWriteError`（Store 级，父路径被文件占据）与上表第 3 条共同覆盖"写失败不阻断"。
+
+**边界**：本改动只加观测点，不动审计写入语义——仍然同步写、不 fsync、append 一行、失败降级。
+`doctor` 只探测可追加性，不写记录，也不清理任何文件。
