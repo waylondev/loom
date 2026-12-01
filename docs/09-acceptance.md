@@ -22,7 +22,7 @@
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-file；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
