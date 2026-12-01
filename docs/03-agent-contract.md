@@ -211,10 +211,12 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 ## 6. 契约演进规则（稳定性承诺）
 
+**只承诺最新版本。** loom 不做多版本共存、不设弃用期、不产生 `deprecated` 标记或"两套形状并行"的过渡态——项目年轻，存量消费方没有需要被照顾的历史形状，任何过渡期都只会变成第二份真相（AGENTS §1）。变异只有两种：**兼容新增**（旧读法照样成立）与**破坏性变更**（一次切换，旧形状同版本即消失）。
+
 1. **向后兼容新增**：新增可选字段（如 `metrics` 增键）、新增 error.code、新增服务/能力 —— 允许，且必须同步本文件与 08；**不递增 `envelope_version`**。
 2. **禁止**：重命名字段、改变已有字段类型、改变退出码含义、让成功信封缺 `result`（可 null）。
-3. **破坏性变更**：必须走 ADR + N12 文档变更 + 主版本号提升（SemVer），并**递增 `envelope_version`**（ADR-050），且在 `loom schema` 的 `$comment` 或版本字段标注弃用期。
-4. **Agent 端建议**：只解析你需要的字段；对未知字段保持容忍（`additionalProperties` 允许）。
+3. **破坏性变更**：必须走 ADR + 文档变更（N12）+ 主版本号提升（SemVer），并**递增 `envelope_version`**（ADR-050）。切换是原子的：同一次发布里旧字段删除、新形状到位，**不留 `$comment` 弃用注释、不留兼容分支、不留"读旧写新"**。
+4. **Agent 端建议**：只解析你需要的字段；对未知字段保持容忍（`additionalProperties` 允许）；升级时以 `envelope_version` 判断代数，而非探测字段是否存在。
 
 ## 7. 与 05/08 的一致性锚点
 
