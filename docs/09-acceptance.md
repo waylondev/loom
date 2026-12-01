@@ -22,7 +22,7 @@
 | M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
@@ -1054,3 +1054,30 @@ SHA-256（06 §3 / 05 §0 T7）。
 **没变的**：宿主启动、插件进程拉起、16MB 二进制 SHA-256 都还在——这三项加起来约 400ms 是
 "一次性 CLI + 子进程插件"的结构性成本，不在这条优化项里；要再降就得改进程模型（常驻/复用），
 那是 05/06 的边界问题，不在本项。
+### 8.42 v0.1.5 发布：单次调用延迟（manifest 两层缓存）
+
+**这一版的性质**：只做一件事——把 §7 #7 从"优化项"改成"已闭环"（实现与口径见 §8.41）。
+没有新能力、没有协议变更、没有安全口径变更（`VerifySHA256` 仍每次 spawn 前独立执行）。
+单独发一版是为了让"同一台机器上 db 调用的信封耗时"这个用户可感知的指标有可对照的基线。
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.1.5`（annotated `5811ea8` → commit `7e81381`，2026-12-01） |
+| 发布前 CI | run `46609095877`：十二 job 全绿（首跑 `46607832600` 红在 `lint`：`manifest_cache.go` 结构体对齐没 gofmt，修后重跑全绿） |
+| release 产物 | run `46610706160`：五个 package job + publish 全 success |
+| 资产 | linux/amd64 61,041,511 B、linux/arm64 55,198,793 B、darwin/amd64 62,088,066 B、darwin/arm64 57,508,260 B、windows/amd64 62,537,616 B、`SHA256SUMS.txt` 483 B |
+| 完整性 | `loom-0.1.5-windows-amd64.tar.gz` 实测 SHA-256 = `ec46908a…65b861`，与 `SHA256SUMS.txt` 该行逐字一致 |
+
+**产物自检（实机，下载 + 解包 + 干净 home 跑）**：
+
+| 检查 | 结果 |
+|---|---|
+| 版本口径 | `loom version` → `{"version":"0.1.5"}`，exit 0 |
+| 初始化 | `loom init` → `created:true`，生成 home + `config.yaml` + `plugins/` |
+| 包内插件 | `plugin list`（`--plugin-dir <包内 plugins>`）= **10 个**，含 `db-file` 0.1.0 / `db-redis` 0.3.0 / `file-sftp` 0.2.1 / `mq-kafka` 0.2.1 / `mq-mqtt` 0.2.0 |
+| 登记 + 调用 | `plugin adopt --all` 登记 10 个；`db query --instance app --sql "select 1 as n"` → `{"columns":["n"],"rows":[[1]]}` |
+| 新缓存生效 | 调用后 `<home>/cache/manifests/loom-plugin-db-file.exe.json` 出现；连续 5 次信封 303/277/330/282/286ms（首次含冷启动，中位 **286ms**；同机 `v0.1.4` 同命令中位 358ms） |
+
+**发布后仍留在 §7 的项**：#9 审计轮转（ADR-058 定案归外部工具）；#11 / #12（定案不做）；
+#8 只剩"厂商托管实例未接"（需账号，非工程缺口）；插件签名仍只到 SHA-256 基线。
+#7 已按 §8.41 闭环，剩下的约 400ms 属"一次性 CLI + 子进程插件 + 二进制哈希"的结构性成本。
