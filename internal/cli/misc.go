@@ -10,7 +10,7 @@ import (
 )
 
 // version 在构建期注入（-ldflags "-X main.version=..." 未必可用，内联默认即可）。
-var version = "0.1.6"
+var version = "0.1.7"
 
 // newVersionCmd: `loom version`（豁免命令：instance/plugin 空串，03 §2.3）
 func newVersionCmd() *cobra.Command {

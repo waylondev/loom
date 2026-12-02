@@ -42,8 +42,24 @@ func Within(root, p string) (string, error) {
 	}
 	target = path.Clean(target)
 
-	// 本地存在时解析符号链接复核（远端路径在本机不存在 → 跳过，保持语法层结论）
-	if resolved, err := filepath.EvalSymlinks(filepath.FromSlash(target)); err == nil {
+	// 本机存在 root 时才做符号链接复核（远端 root 在本机不存在 → 保持语法层结论）。
+	//
+	// 复核必须覆盖"目标尚不存在"的写路径：`root/link/new.txt` 里 link 是指向外部的
+	// 符号链接时，EvalSymlinks(整个目标) 必然失败（new.txt 不存在），旧实现因此跳过复核、
+	// 放行了一个真实写入会落到 root 外的路径（§7 #18）。所以改为解析**最近的已存在祖先**
+	// （`root/link`）再把剩余段拼回，符号链接在这一步被展开。
+	if resolvedRoot, err := filepath.EvalSymlinks(filepath.FromSlash(rootNorm)); err == nil {
+		rtRoot := normalizeSlash(resolvedRoot)
+		if resolved, ok := resolveExisting(filepath.FromSlash(target)); ok {
+			rt := normalizeSlash(resolved)
+			if !hasPrefixPath(rtRoot, rt) {
+				return "", types.E(types.ErrPathViolation,
+					"path 经符号链接越界（root="+rootNorm+" resolved="+rt+"）")
+			}
+			target = rt
+		}
+	} else if resolved, rerr := filepath.EvalSymlinks(filepath.FromSlash(target)); rerr == nil {
+		// root 本机不存在但目标恰好可解析（少见）：保持原有的目标级复核
 		rt := normalizeSlash(resolved)
 		if !hasPrefixPath(rootNorm, rt) {
 			return "", types.E(types.ErrPathViolation,
@@ -57,6 +73,23 @@ func Within(root, p string) (string, error) {
 			"path 越界（root="+rootNorm+" target="+target+"）")
 	}
 	return target, nil
+}
+
+// resolveExisting 解析符号链接：目标不存在（写新文件）时解析最近的已存在祖先，
+// 再把剩余段拼回。全部都不存在（如远端 root 的语法路径）→ ok=false。
+func resolveExisting(p string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved, true
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return "", false
+	}
+	rp, ok := resolveExisting(parent)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(rp, filepath.Base(p)), true
 }
 
 // normalizeSlash 统一分隔符并 Clean（保留尾部无分隔）。
