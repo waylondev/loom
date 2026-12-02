@@ -134,3 +134,52 @@ func TestSymlinkEscape(t *testing.T) {
 		t.Error("symlink escaping root must be rejected")
 	}
 }
+
+// TestSymlinkParentEscapeNewFile §7 #18：root 内的符号链接指向外部，且目标文件**尚不存在**
+// （写路径的常态）。旧实现 EvalSymlinks(整个目标) 必然失败 → 跳过复核 → 放行；
+// 实际写入会穿过符号链接落到 root 外。现在按"最近已存在祖先"解析，必须拒绝。
+func TestSymlinkParentEscapeNewFile(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	_, err := Within(filepath.ToSlash(dir), "link/new.txt")
+	if err == nil {
+		t.Fatal("符号链接父目录 + 新文件必须拒绝（否则写入会落到 root 外）")
+	}
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrPathViolation {
+		t.Fatalf("code=%v (want PATH_VIOLATION)", err)
+	}
+}
+
+// TestSymlinkInsideAllowed 符号链接指向 root 内部（真实子目录）→ 允许，且返回解析后的真实路径。
+func TestSymlinkInsideAllowed(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(dir, "alias")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	got, err := Within(filepath.ToSlash(dir), "alias/new.txt")
+	if err != nil {
+		t.Fatalf("root 内的符号链接不应被拒: %v", err)
+	}
+	if want := filepath.ToSlash(filepath.Join(sub, "new.txt")); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// TestRemoteRootStaysSyntactic 远端 root（本机不存在）保持纯语法判定：
+// 不能因为"本机解析不到"就误判越界，也不能因为"本机有同名目录"而误判合法。
+func TestRemoteRootStaysSyntactic(t *testing.T) {
+	got, err := Within("/srv/uploads", "sub/new.txt")
+	if err != nil {
+		t.Fatalf("远端 root 不应报错: %v", err)
+	}
+	if got != "/srv/uploads/sub/new.txt" {
+		t.Fatalf("got %q", got)
+	}
+}

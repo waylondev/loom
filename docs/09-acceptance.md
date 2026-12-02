@@ -155,7 +155,7 @@
 
 | 16 | 单次调用里 `registry.Find` 的 `exec.LookPath` 是无谓开销（dir 命中时结论必然被丢弃），且每次调用跑两次 Find（`buildCatalog` + `session.bind`） | 实测：插桩后单次 Find 21–53ms（Windows PATH × PATHEXT 全目录 stat）；`buildCatalog` 47–63ms（单实例、manifest 已命中缓存，成本几乎全在 Find） | **已优化（§8.45）**：Find 改为"先查 dir，命中即返回"，LookPath 惰性化；语义不变（dir 未命中仍走 PATH 兜底）。同一 home 交错 A/B：信封中位 302→247ms、宿主前段 173→110ms、wall 475→357ms |
 | 17 | 审计哈希链在多进程并发下断裂：`lockedAppend` 只有进程内 `sync.Mutex` + `O_APPEND`，而每个进程 `New` 时各自读链尾 | 实测：6 个并发 `db query` 真进程 → `audit.jsonl` 10 条，`audit verify` 报 `line 3: prev_hash mismatch`（并发 4 时曾侥幸通过，是时序运气不是保护） | **已修复（§8.46）**：追加时对 `audit.jsonl` 自身句柄取 OS 级排他锁（Linux `flock` / Windows `LockFileEx`，Windows 锁区间在文件末尾之外、不挡 `verify`/`export` 读方），**持锁后重读链尾**再算 `prev_hash`；取不到锁降级不阻断调用（`Healthy()`=false 由 doctor 看见） |
-| 18 | `pathroot.Within` 的"符号链接父目录"逃逸面（候选，未证实） | 代码可疑处：`EvalSymlinks(target)` **失败时**（写新文件则 target 不存在）跳过复核直接退到前缀判定；`TestSymlinkEscape` 在 Windows 直接 `Skip` | **待验证（下一步 B）**：先补"父目录是符号链接 + 目标尚不存在"的用例，证实或证伪再决定是否收口 |
+| 18 | `pathroot.Within` 的"符号链接父目录"逃逸面（写路径） | 实测证实：`root` 内的符号链接指向外部，目标文件**尚不存在**时，`EvalSymlinks(整个目标)` 必然失败 → 旧实现跳过复核 → 放行 `root/link/new.txt`，真实写入落到 root 外（Linux 复现：`Within` 返回 "…/001/link/new.txt"，实际目标 "…/002/new.txt"） | **已修复（§8.47）**：本机存在 root 时按"最近的已存在祖先"解析符号链接，再把剩余段拼回；指向 root 外 → `PATH_VIOLATION`，指向 root 内 → 放行并返回真实路径；远端 root（本机不存在）仍是纯语法判定 |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -1286,3 +1286,40 @@ wall 中位 | 475ms | 357ms | **−118ms（−25%）** |
 **为什么不算重构**：改动只在 `internal/audit` 一个包的追加路径（`lock.go` / `lock_unix.go` / `lock_windows.go` +
 `lockedAppend`），信封、错误码、能力面与插件侧全未触碰；唯一新增依赖是 `golang.org/x/sys`（原为 indirect，现直接），
 符合 AGENTS"组合优于自研：先用成熟库"。
+
+### 8.47 §7 #18 路径边界：符号链接父目录 + 新文件不再逃逸
+
+**复现（Linux，先证实再改）**
+
+`Within` 的复核是 `EvalSymlinks(整个目标)`，只在**解析成功**时生效。写路径的常态恰恰是目标
+**不存在**（新建文件），于是解析必然失败、复核被跳过，只剩语法前缀判定：
+
+```
+root = /tmp/x/001            inside 里建 link -> /tmp/x/002
+Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
+真实写入落点               = "/tmp/x/002/new.txt"         ← 已出 root
+```
+
+这不是"理论可疑"，是构造用例直接跑出来的（旧的 `TestSymlinkEscape` 只测了"目标已存在"的读路径，
+而且它在 Windows 上被 `Skip`，所以这条缝一直没被覆盖）。
+
+**改法（一处，五行逻辑）**
+
+本机存在 `root` 时，改为解析**最近的已存在祖先**再把剩余段拼回（`resolveExisting`）：
+`root/link` 存在 → 解析出 `/tmp/x/002` → 与解析后的 root 比前缀 → 越界拒绝、内部放行并返回真实路径。
+`root` 在本机不存在（远端 SFTP root）→ 不进这套逻辑，仍是纯语法判定（远端语义不变，05 §1.1 的已知边界保留）。
+
+**测试（`internal/pathroot/pathroot_test.go`，3 个新增）**
+
+| 用例 | 断言 |
+|---|---|
+| `TestSymlinkParentEscapeNewFile` | 符号链接指向 root 外 + 新文件 → `PATH_VIOLATION`（修复前放行） |
+| `TestSymlinkInsideAllowed` | 符号链接指向 root 内 → 允许，且返回解析后的真实路径 |
+| `TestRemoteRootStaysSyntactic` | 远端 root（本机不存在）→ 不误判越界，结论仍是 `/srv/uploads/sub/new.txt` |
+
+`FuzzWithin` 的不变量随之加强：成功结论必须真在 root 内，且新增的解析路径也必须满足段边界前缀。
+
+**边界面（诚实说明）**：这里保证的是"宿主语法层 + 本机符号链接层"不越界。远端 root 的符号链接仍由服务端
+在 open 时解析，宿主无从得知——`file-sftp` 的正确性依赖服务端 jail/权限（05 §1.1 未变）；另外 TOCTOU
+仍然存在（校验后、插件 open 前，别人可以把 `root/link` 换成另一个软链），单机单进程模型下这不是本次要解的
+问题，写在这里是为了不让"已修"被读成"彻底安全"。

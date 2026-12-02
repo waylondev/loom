@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.7 — 路径边界收口：符号链接父目录 + 新文件不再逃逸（2026-12-02）
+
+- **§7 #18 的缝是真的（09 §8.47）**。`pathroot.Within` 只在 `EvalSymlinks(整个目标)` 成功时复核符号链接，
+  而写路径的常态是目标**尚不存在**——解析必然失败、复核被跳过，只剩语法前缀判定。Linux 上构造
+  `root/link -> 外部目录` 后 `Within(root, "link/new.txt")` 直接放行，真实写入落到 root 外。
+- **改法**：本机存在 root 时解析**最近的已存在祖先**再把剩余段拼回（`resolveExisting`），越界拒绝、
+  内部放行并返回真实路径；远端 root（本机不存在）仍是纯语法判定，SFTP 语义不变。
+- **测试**：`TestSymlinkParentEscapeNewFile`（修复前放行）、`TestSymlinkInsideAllowed`（内部软链放行且返回真实路径）、
+  `TestRemoteRootStaysSyntactic`（远端 root 不被误判）。`go vet ./...` 干净、`go test ./...` 全绿。
+- **边界面**：远端软链仍由服务端解析（05 §1.1）；校验与 open 之间的 TOCTOU 不在本次范围（单进程模型下不构成实际绕过）。
+
 ## v0.1.6 — 审计跨进程链完整 + doctor 审计可写性 + `registry.Find` 惰性化（2026-12-01）
 
 - **审计哈希链不再被多进程并发打断（09 §7 #17 / §8.46）**。一次调用一个进程，Agent 并发调用就是多个进程

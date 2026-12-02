@@ -37,12 +37,15 @@ instance 的 `root` 定义该实例可达的文件树。所有 `file.*` 能力�
 
 ```
 分隔符统一为 `/` → Clean（消解 `.`/`..`）→ 相对路径 join(root)
-→ 段边界前缀判定 → 本地可解析时 EvalSymlinks 复核
+→ 段边界前缀判定 → 本地 root 存在时复核符号链接（解析"最近已存在祖先"）
 ```
 
 - 越界 → `PATH_VIOLATION`(3)；`root`/`path` 缺失或格式非法 → `BAD_ARGUMENT`(2)。
 - 归一化必须与平台无关（slash 语义）：远端 root（SFTP `/srv/uploads`）在 Windows 上不能被 `filepath.Abs` 拼成盘符路径。
-- **已知边界**：远端符号链接由服务端在 open 时解析，宿主本地复核对其无效——远端安全依赖服务端 chroot/jail。
+- 符号链接复核覆盖**写路径**：目标文件尚不存在时，解析最近的已存在祖先再把剩余段拼回
+  （`root/link/new.txt` 里 `link` 指向 root 外 → 直接拒绝；指向 root 内 → 放行并返回真实路径，09 §8.47）。
+- **已知边界**：远端 root 本机不存在 → 只做语法判定；远端符号链接由服务端在 open 时解析，
+  宿主本地复核对其无效——远端安全依赖服务端 chroot/jail。
 
 ### 1.2 连接边界（DSN）
 
