@@ -10,6 +10,12 @@
 - **测试**：`TestSymlinkParentEscapeNewFile`（修复前放行）、`TestSymlinkInsideAllowed`（内部软链放行且返回真实路径）、
   `TestRemoteRootStaysSyntactic`（远端 root 不被误判）。`go vet ./...` 干净、`go test ./...` 全绿。
 - **边界面**：远端软链仍由服务端解析（05 §1.1）；校验与 open 之间的 TOCTOU 不在本次范围（单进程模型下不构成实际绕过）。
+- **Ubuntu 全量能力验收 + 两处命令面修（09 §8.49）**：10 个插件、9 个实例、32 个能力在 Ubuntu 22.04 上
+  全部实连真跑（PG/MySQL/Redis/Kafka/MQTT/sshd 全本机真起），9 条自带验收脚本 PASS 0 FAIL。
+  验证中抓到两处命令面问题并修：①`loom --help` 有两条 `echo`、`loom echo echo` 被静态命令吃掉，
+  `dynamicKindCmds` 现按 `root.go` 原注释的本意跳过 `echo` kind（一个 kind 一种命令面）；②`plugin init`
+  骨架开箱 build 只报裸 `missing go.sum entry`，`buildFailHint` 追加一句"先 go mod tidy"（构建命令不替用户改工程文件）。
+  同时把 `cache-memory` 不跨调用、`config` 键平铺（`root` 在实例级）两条口径写进 README。
 - **`doctor` 补上两条空头承诺（09 §7 #19 / §8.48）**：文档说它检查"插件可执行"与"keyring 可用性"，实际只查文件存在性。
   现在 `instance:<id>` 追加可执行位判定（Unix `mode&0o111`，Windows 无该语义），并新增 `credentials:<id>` 检查
   ——逐条 `Parse`/`Resolve` 只判"取不取得到"，失败报引用名与原因、绝不回显值。两个用例都先在修复前跑红。
