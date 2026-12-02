@@ -10,6 +10,9 @@
 - **测试**：`TestSymlinkParentEscapeNewFile`（修复前放行）、`TestSymlinkInsideAllowed`（内部软链放行且返回真实路径）、
   `TestRemoteRootStaysSyntactic`（远端 root 不被误判）。`go vet ./...` 干净、`go test ./...` 全绿。
 - **边界面**：远端软链仍由服务端解析（05 §1.1）；校验与 open 之间的 TOCTOU 不在本次范围（单进程模型下不构成实际绕过）。
+- **`doctor` 补上两条空头承诺（09 §7 #19 / §8.48）**：文档说它检查"插件可执行"与"keyring 可用性"，实际只查文件存在性。
+  现在 `instance:<id>` 追加可执行位判定（Unix `mode&0o111`，Windows 无该语义），并新增 `credentials:<id>` 检查
+  ——逐条 `Parse`/`Resolve` 只判"取不取得到"，失败报引用名与原因、绝不回显值。两个用例都先在修复前跑红。
 
 ## v0.1.6 — 审计跨进程链完整 + doctor 审计可写性 + `registry.Find` 惰性化（2026-12-01）
 

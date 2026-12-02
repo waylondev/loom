@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/waylondev/loom/internal/audit"
 	"github.com/waylondev/loom/internal/config"
+	"github.com/waylondev/loom/internal/credentials"
 	"github.com/waylondev/loom/internal/envelope"
 	"github.com/waylondev/loom/internal/registry"
 	"github.com/waylondev/loom/sdk/types"
@@ -63,13 +65,29 @@ func newDoctorCmd() *cobra.Command {
 						})
 						continue
 					}
-					_, ferr := registry.Find(kind, driver, env.pluginDir)
+					binPath, ferr := registry.Find(kind, driver, env.pluginDir)
 					instanceCheck := map[string]any{"name": "instance:" + inst.ID, "ok": true}
 					if ferr != nil {
 						instanceCheck["ok"] = false
 						instanceCheck["detail"] = "plugin binary not found: " + registry.BinaryName(kind, driver)
+					} else if !isExecutable(binPath) {
+						// 06 §3：doctor 承诺检查"插件可执行"。只查到文件存在是不够的——Unix 上缺 +x 时
+						// 每次 spawn 都会 permission denied，status 报 error 而 doctor 全绿（09 §8.48）。
+						instanceCheck["ok"] = false
+						instanceCheck["detail"] = "plugin binary not executable (chmod +x): " + binPath
 					}
 					checks = append(checks, instanceCheck)
+				}
+			}
+
+			// 5. 凭据可解析性（05 §3）：doctor 回答"环境能不能用"，凭据取不到就该在这里可见，
+			// 而不是等真调用时才 CREDENTIAL_NOT_FOUND。只报引用名与失败原因，绝不回显解析出的值。
+			if cfg != nil {
+				for _, inst := range cfg.Instances {
+					if len(inst.Credentials) == 0 {
+						continue
+					}
+					checks = append(checks, credentialCheck(inst.ID, inst.Credentials))
 				}
 			}
 
@@ -84,7 +102,7 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
-			// 5. 审计可写性（05 §4 / 09 §8.44）：审计写失败不阻断调用，但必须在这里可见 ——
+			// 6. 审计可写性（05 §4 / 09 §8.44）：审计写失败不阻断调用，但必须在这里可见 ——
 			// 否则"降级可观测"只是一句文档承诺。只探测可追加性，不写测试记录。
 			auditPath := filepath.Join(env.home, "audit.jsonl")
 			auditCheck := map[string]any{"name": "audit", "ok": true, "path": auditPath}
@@ -107,6 +125,51 @@ func newDoctorCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// isExecutable 判断插件二进制是否可执行。
+//
+// Windows 没有 +x 权限位（可执行性看扩展名），因此只在 Unix 上检查权限位；
+// 这条检查的目的很具体：能发现"文件拷进去忘了 chmod +x"这种 doctor 全绿、
+// 每次调用都 permission denied 的状态（09 §8.48）。
+func isExecutable(path string) bool {
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return st.Mode()&0o111 != 0
+}
+
+// credentialCheck 解析某个实例声明的全部凭据引用（env/file/keyring），只判断"取不取得到"。
+//
+// 不写盘、不缓存、不打印值：值只可能在调用期进入插件进程（05 §3.1 的 fail-closed 语义不变），
+// 这里只回答"这份配置在这台机器上现在能不能用"。
+func credentialCheck(instanceID string, refs map[string]string) map[string]any {
+	check := map[string]any{"name": "credentials:" + instanceID, "ok": true}
+	keys := make([]string, 0, len(refs))
+	for k := range refs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var bad []string
+	for _, k := range keys {
+		src, err := credentials.Parse(refs[k])
+		if err != nil {
+			bad = append(bad, k+"（引用非法）")
+			continue
+		}
+		if _, err := credentials.Resolve(src); err != nil {
+			bad = append(bad, k+"："+err.Error())
+		}
+	}
+	if len(bad) > 0 {
+		check["ok"] = false
+		check["detail"] = "凭据取不到（调用会 CREDENTIAL_NOT_FOUND）: " + strings.Join(bad, "; ")
+	}
+	return check
 }
 
 // newStatusCmd: `loom status`（豁免命令）列出已配置实例与插件生命周期状态（04 §6/§7）。
