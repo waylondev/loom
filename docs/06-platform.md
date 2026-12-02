@@ -71,4 +71,4 @@
 ## 6. 与安全/契约的联动
 
 - 凭据文件权限校验（05 §3）在 Windows 上的等价形态：best-effort ACL + 显式文档（不因 Windows 弱化 fail-closed）。
-- `loom doctor` 列出各平台检查项（权限/路径/插件可执行/keyring 可用性）。
+- `loom doctor` 列出检查项：config 可读、plugin 目录、各实例二进制可发现**且可执行**（Unix 查 `+x`）、各实例凭据引用可解析（`env:`/`file:`/`keyring:` 逐条试取）、审计可追加（09 §8.48/§8.44）。

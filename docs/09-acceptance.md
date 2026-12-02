@@ -156,6 +156,7 @@
 | 16 | 单次调用里 `registry.Find` 的 `exec.LookPath` 是无谓开销（dir 命中时结论必然被丢弃），且每次调用跑两次 Find（`buildCatalog` + `session.bind`） | 实测：插桩后单次 Find 21–53ms（Windows PATH × PATHEXT 全目录 stat）；`buildCatalog` 47–63ms（单实例、manifest 已命中缓存，成本几乎全在 Find） | **已优化（§8.45）**：Find 改为"先查 dir，命中即返回"，LookPath 惰性化；语义不变（dir 未命中仍走 PATH 兜底）。同一 home 交错 A/B：信封中位 302→247ms、宿主前段 173→110ms、wall 475→357ms |
 | 17 | 审计哈希链在多进程并发下断裂：`lockedAppend` 只有进程内 `sync.Mutex` + `O_APPEND`，而每个进程 `New` 时各自读链尾 | 实测：6 个并发 `db query` 真进程 → `audit.jsonl` 10 条，`audit verify` 报 `line 3: prev_hash mismatch`（并发 4 时曾侥幸通过，是时序运气不是保护） | **已修复（§8.46）**：追加时对 `audit.jsonl` 自身句柄取 OS 级排他锁（Linux `flock` / Windows `LockFileEx`，Windows 锁区间在文件末尾之外、不挡 `verify`/`export` 读方），**持锁后重读链尾**再算 `prev_hash`；取不到锁降级不阻断调用（`Healthy()`=false 由 doctor 看见） |
 | 18 | `pathroot.Within` 的"符号链接父目录"逃逸面（写路径） | 实测证实：`root` 内的符号链接指向外部，目标文件**尚不存在**时，`EvalSymlinks(整个目标)` 必然失败 → 旧实现跳过复核 → 放行 `root/link/new.txt`，真实写入落到 root 外（Linux 复现：`Within` 返回 "…/001/link/new.txt"，实际目标 "…/002/new.txt"） | **已修复（§8.47）**：本机存在 root 时按"最近的已存在祖先"解析符号链接，再把剩余段拼回；指向 root 外 → `PATH_VIOLATION`，指向 root 内 → 放行并返回真实路径；远端 root（本机不存在）仍是纯语法判定 |
+| 19 | `doctor` 承诺检查"插件可执行"与"keyring 可用性"，实际只查文件存在性；凭据引用坏了要等调用才炸 | 实测：插件二进制 `chmod 644` 后 `loom doctor` 的 `instance:a` 仍 `ok:true`，而 `loom status` 是 `manifest invalid: fork/exec …: permission denied`，每次调用必失败；配置里 `keyring:`/`env:` 取不到时 doctor 毫无提示 | **已修复（§8.48）**：`instance:` 检查增加可执行位（Unix `mode&0o111`，Windows 无该语义跳过）；新增 `credentials:<id>` 检查，逐条 `Parse`+`Resolve` 只判"取不取得到"，失败报引用名与原因、**绝不回显值** |
 
 ## 8. 扩展性与能力边界（实测口径）
 
@@ -1323,3 +1324,39 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 在 open 时解析，宿主无从得知——`file-sftp` 的正确性依赖服务端 jail/权限（05 §1.1 未变）；另外 TOCTOU
 仍然存在（校验后、插件 open 前，别人可以把 `root/link` 换成另一个软链），单机单进程模型下这不是本次要解的
 问题，写在这里是为了不让"已修"被读成"彻底安全"。
+
+### 8.48 09 §7 #19 doctor 的两条空头承诺：插件可执行 + 凭据可解析
+
+**问题（06 §3 写在文档里、代码里没有）**
+
+`docs/06-platform.md` 说 `loom doctor` 列出"权限/路径/**插件可执行**/keyring 可用性"，
+`status.go` 实际只做四件事：config、plugin_dir、`instance:<id>`（调 `registry.Find`）、audit。
+其中 `Find` 内部的 `usableBinary` 只判断"存在 + 不是目录 + 绝对化"，**不看可执行位**；凭据（`env:/file:/keyring:`）
+在 doctor 里一次都没被解析过。
+
+两条都实测过（Linux）：
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| 插件二进制 `chmod 644` | `doctor` 的 `instance:a` `ok:true`；`status` 报 `fork/exec …: permission denied`，调用必失败 | `instance:a` `ok:false`，detail 含 `not executable (chmod +x): <path>` |
+| 配置 `credentials: {dsn: "env:LOOM_DOCTOR_TEST_MISSING"}` | `doctor` 全绿；调用期才 `CREDENTIAL_NOT_FOUND` | 新增 `credentials:a` `ok:false`，detail 点出 `dsn` 与失败原因，**不含值** |
+
+**改法（两处，都在 doctor 的检查列表里）**
+
+1. `instance:<id>` 命中二进制后追加 `isExecutable(path)`：Unix 看 `mode&0o111`，Windows 直接 `true`（没有 +x 语义）。
+2. 新增 `credentialCheck(id, refs)`：按 key 排序逐条 `credentials.Parse` + `Resolve`，只聚合"哪条取不到 + 为什么"；
+   解析出的值不落任何输出（凭据值只可能在调用期进入插件进程，05 §3.1 的 fail-closed 语义不变）。
+
+信封结构没变（`checks` 数组多一项名称而已），`doctor` 仍是豁免命令、退出码 0。
+
+**测试（`internal/cli/doctor_checks_test.go`，2 个）**
+
+| 用例 | 断言 |
+|---|---|
+| `TestDoctorPluginNotExecutable` | 0o644 → `ok:false` 且 detail 含 `not executable`；`chmod 0o755` 后回到 `ok:true`（防误伤正常安装） |
+| `TestDoctorCredentialsUnresolved` | 缺失引用 → `ok:false`、detail 点出 `dsn` 且**不含值**；把引用指向已存在变量 → `ok:true` 且 detail 不含值 |
+
+两条用例都在修复前先跑红（`不可执行的插件被判为 ok` / `doctor 缺 credentials:a 检查项`），修复后转绿。
+
+**为什么不是"加策略"**：这两条都不是新规则，而是把文档已经承诺的**环境前置条件**变成可观测事实
+（AGENTS §1.1 原则 3：loom 不判断"该不该做"，只保证"做完了结果能被稳定消费"）。不新增能力、不改 envelope、不动插件侧。
