@@ -147,3 +147,16 @@ func TestReconcileManifest(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildFailHint 断言 go.sum 缺失时 build 失败信息带「下一步」（09 §8.49）：
+// 骨架开箱无 go.sum，原始 go 输出只说 missing go.sum entry，不说怎么修。
+func TestBuildFailHint(t *testing.T) {
+	out := "main.go:24:2: missing go.sum entry for module providing package github.com/waylondev/loom/sdk/types"
+	if hint := buildFailHint(out); !strings.Contains(hint, "go mod tidy") {
+		t.Fatalf("missing go.sum 失败应提示 go mod tidy，实际 %q", hint)
+	}
+	// 其它构建失败不硬塞无关提示。
+	if hint := buildFailHint("undefined: foo"); hint != "" {
+		t.Fatalf("非 go.sum 失败不应附加提示，实际 %q", hint)
+	}
+}

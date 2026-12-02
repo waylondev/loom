@@ -260,6 +260,13 @@ func mergeFallbackSpecs(c *catalog, kind string, seenKind map[string]bool) {
 func (c *catalog) dynamicKindCmds() []*cobra.Command {
 	cmds := make([]*cobra.Command, 0, len(c.kinds))
 	for _, kind := range c.kinds {
+		// echo 是唯一保留静态命令面的 kind（newEchoCmd：message 是位置参数，
+		// flag 推导不覆盖位置语义）。静态 `echo` 已在 root 上注册，动态树再建一棵
+		// 同名子树会让 help 出现两条 echo、且 `loom echo echo` 被静态命令吃掉——
+		// 这里跳过 echo kind，保持「一个 kind 只有一种命令面」（09 §8.49）。
+		if kind == "echo" {
+			continue
+		}
 		kindSpecs := c.specs[kind]
 		names := make([]string, 0, len(kindSpecs))
 		for capName := range kindSpecs {

@@ -103,7 +103,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28）；另由 `e2e-mq-security` 验证 `username/password` 与匿名被拒（09 §8.38） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）+ CI `e2e-file`（atmoz/sftp 真 sshd）：三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，09 §8.31） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
-| `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件 |
+| `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件。**注意语义**：loom 每次调用起独立进程（ADR-010），所以 `set` 之后另起一次 `get` 必然 `found:false`——它是扩展模型实证件，不是可用的缓存客户端（09 §8.49） |
 
 > **状态列只是指针，不是事实源。** 判定依据只有两处：`docs/09` 的实跑记录（§5 / §8.x）与
 > `.github/workflows/ci.yml` 里对应 e2e job 的存在性——两者由 `internal/cli` 的
@@ -218,6 +218,11 @@ instances:
     config:
       dsn: "rediss://default:pass@xxx.upstash.io:6379"
 ```
+
+> `config` 下的键**原样平铺成插件的 `ConnConfig.Params`**，不要写成 `config.params` 再嵌套一层
+> （插件只会看到一个叫 `params` 的 JSON 字符串）。`root` 是例外：它写在**实例级**（`root:` 与
+> `plugin:` 同级），既是 pathroot 边界，也是 file 类连接的默认寻址。SFTP 这类多参驱动按
+> `host / port / user / password`（或 `private_key`）平铺，密码建议走 `credentials:` 引用。
 
 凭据不要写进配置文件，用引用（解析后只留在宿主，不进插件环境）：
 

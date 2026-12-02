@@ -1360,3 +1360,47 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 
 **为什么不是"加策略"**：这两条都不是新规则，而是把文档已经承诺的**环境前置条件**变成可观测事实
 （AGENTS §1.1 原则 3：loom 不判断"该不该做"，只保证"做完了结果能被稳定消费"）。不新增能力、不改 envelope、不动插件侧。
+
+### 8.49 Ubuntu 平台全量能力验收（2026-12-02）：32 个能力实连真跑 + 两处命令面修
+
+**为什么要做**：此前端到端只在 Windows 上有记录，`internal/cli` 的 22 条用例被 `GOOS=="windows"` 门控；CI 的 ubuntu job 跑的是验收脚本，缺一份"每个插件每个能力在 Linux 上真连真跑"的完整账。
+
+**环境**：Ubuntu 22.04.5 LTS（内核 6.6.95，go1.26.11 linux/amd64）。本机实起 PostgreSQL 14.24、MariaDB 10.6.23、Redis 7、Mosquitto 2、Kafka 3.7.1（KRaft 单机：`kafka-storage.sh format` 后 `kafka-server-start.sh`）、OpenSSH（sftp 用户 `loomsftp`）。代码基线 `e87d2b2`（v0.1.7）。
+
+**项目自带脚本（在 Ubuntu 上跑，不是只跑单测）**
+
+| 脚本 | 模式 | 结果 |
+|---|---|---|
+| `acceptance-db.sh` | sqlite | 31 PASS / 0 FAIL |
+| `acceptance-db.sh` | redis | 18 PASS / 0 FAIL |
+| `acceptance-backend.sh` | postgres | 13 PASS / 0 FAIL |
+| `acceptance-backend.sh` | mysql | 13 PASS / 0 FAIL |
+| `acceptance-backend.sh` | redis | 16 PASS / 0 FAIL |
+| `acceptance-file.sh` | 真实 sshd | 29 PASS / 0 FAIL |
+| `acceptance-mq.sh` | kafka | 12 PASS / 0 FAIL |
+| `acceptance-mq.sh` | kafka-paging | 16 PASS / 0 FAIL |
+| `acceptance-mq.sh` | mqtt | 9 PASS / 0 FAIL |
+
+**逐能力（宿主真实调用）**：9 个实例 / 32 个能力实例全部通过——`db.query/write/schema`（file / postgres / mysql）、`db.query/write/schema/scan/pipeline`（redis，pipeline 3 条命令 0 失败）、`cache.get/set/del`、`echo.echo`、`file.list/open/write/delete/stat/rename/mkdir/chmod`（真 sshd，含 `chmod 0640` 与 `../../etc/evil` → `PATH_VIOLATION`）、`mq.publish/consume/partitions/offsets`（Kafka 发 3 条得 offset 0/1/2，`--offset 2` 起只回 1 条、`next_offset:3`）、`mq.publish/consume`（MQTT：retained 发布后 consume 收到 1 条；非 retained 后订阅收不到，符合 MQTT 语义）。
+
+宿主命令面同样在 Linux 过一遍：`init` / `version` / `config show` / `plugin init·build·check·install·list·adopt·uninstall` / `status`（9 实例全 ready）/ `schema` / `audit list·verify·export` / `doctor`。Linux 专属三条沿用 v0.1.7 的结论复核：跨进程并发写审计全链 `valid:true, bad_line:0`（`flock` 生效）、`chmod 644` 让 `instance:<id>` 变红、未解析凭据让 `credentials:<id>` 变红且调用期 fail-closed。
+
+**发现并修的两处（都不是 Linux 兼容性问题）**
+
+| # | 现象 | 改法 |
+|---|---|---|
+| 1 | `loom --help` 列出**两条 `echo`**：静态 M1 命令与动态能力树同名；`loom echo echo …` 被静态命令吃掉（`accepts 1 arg(s), received 2`），`echo.echo` 在 CLI 上不可达 | `dynamicKindCmds` 跳过 `echo` kind。`root.go` 的注释早就写着"echo 不并入动态命令树"，实现却建了子树——本次把实现改回与注释一致（一个 kind 一种命令面） |
+| 2 | `plugin init` 骨架开箱 `plugin build` 只会得到裸 `missing go.sum entry`，不说下一步（`plugin-guide §6` 才写了要 `go mod tidy`） | `buildFailHint`：构建失败输出命中 `missing go.sum entry` 时追加一句"先在插件目录执行 go mod tidy…"。**不替用户跑 tidy**——构建命令不改工程文件 |
+
+顺带把两处口径补进用户可见文档（不新增行为）：README 插件表注明 `cache-memory` 每次调用独立进程、`set`/`get` 不跨调用（扩展模型实证件，不是可用缓存客户端）；README 配置段注明 `config` 的键**原样平铺**成 `ConnConfig.Params`（不要嵌套 `params:`），`root` 写在实例级。
+
+**测试与门禁**
+
+| 项 | 结果 |
+|---|---|
+| `TestDynamicTreeSkipsEchoKind` | 构造 `kinds=[db,echo]` 的目录，断言只生成 `db` 一棵子树 |
+| `TestBuildFailHint` | `missing go.sum entry` → 提示含 `go mod tidy`；`undefined: foo` → 无提示（不硬塞无关文案） |
+| 实机复核 | 新二进制 `loom --help` 中 `echo` 仅 1 条；`loom echo --instance ec "hi"` 仍 `{"message":"echo: hi-linux"}`；新骨架 build 失败信封带提示 |
+| 全量 | `gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` 全绿、11 个模块单测全绿 |
+
+**未覆盖（如实记录）**：Oracle（本机无容器、无实例，CI `e2e-oracle` 承担）；`kafka-sasl` 与 `mqtt-auth`（需自签 CA 与带认证 broker，CI `e2e-mq-security` 承担）；`internal/cli` 的 22 条 Windows 门控用例（卡点只是用例里写死 `.exe` 文件名，`buildPlugin` 本身跨平台）——是否跨平台化仍未拍板。

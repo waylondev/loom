@@ -201,3 +201,24 @@ func TestBoundaryDeclarationShape(t *testing.T) {
 		t.Fatalf("边界声明形状错: %#v", b)
 	}
 }
+
+// TestDynamicTreeSkipsEchoKind 断言 echo kind 不并入动态命令树（09 §8.49）：
+// echo 的命令面只由静态 newEchoCmd 提供（message 是位置参数）。若动态树也为
+// echo kind 建子树，`loom --help` 会出现两条 echo，且 `loom echo echo` 被静态
+// 命令吃掉（报 accepts 1 arg(s)），即 echo.echo 能力在 CLI 上不可达。
+func TestDynamicTreeSkipsEchoKind(t *testing.T) {
+	c := &catalog{
+		specs: map[string]map[string]*capabilitySpec{
+			"echo": {"echo.echo": {capability: "echo.echo", name: "echo", kind: "echo"}},
+			"db":   {"db.query": {capability: "db.query", name: "query", kind: "db"}},
+		},
+		kinds: []string{"db", "echo"},
+	}
+	cmds := c.dynamicKindCmds()
+	if len(cmds) != 1 {
+		t.Fatalf("动态树应只生成 db 一棵 subtree，实际 %d 棵", len(cmds))
+	}
+	if cmds[0].Use != "db" {
+		t.Fatalf("保留的 subtree 应为 db，实际 %q", cmds[0].Use)
+	}
+}

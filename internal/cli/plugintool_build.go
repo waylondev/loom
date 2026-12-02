@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -46,7 +47,7 @@ func newPluginBuildCmd() *cobra.Command {
 			bcmd.Env = os.Environ() // build 需要完整环境（GOPROXY/PATH 等，非插件运行时）
 			if b, err := bcmd.CombinedOutput(); err != nil {
 				emitToolFail("plugin.build", "GENERIC",
-					fmt.Sprintf("go build failed: %v\n%s", err, string(b)), start)
+					fmt.Sprintf("go build failed: %v\n%s%s", err, string(b), buildFailHint(string(b))), start)
 				return nil
 			}
 
@@ -60,6 +61,17 @@ func newPluginBuildCmd() *cobra.Command {
 	}
 	pluginToolFlags(c, &dir)
 	return c
+}
+
+// buildFailHint 给 go build 的常见失败补一句「下一步」（09 §8.49）：
+// `plugin init` 的骨架只有 require、没有 go.sum，在仓库外（无 go.work 解析）
+// 直接 build 会报 `missing go.sum entry`；原始 go 输出不含怎么修，人工得去
+// plugin-guide §6 才看到。这里只补提示，不替用户跑 tidy（构建命令不改工程文件）。
+func buildFailHint(output string) string {
+	if strings.Contains(output, "missing go.sum entry") {
+		return "\n提示：该目录缺少 go.sum —— 先在插件目录执行 go mod tidy（或按 plugin-guide §1 第 2 步改用已发布的 SDK 版本），再 loom plugin build。"
+	}
+	return ""
 }
 
 // validatePluginYAML 校验 plugin.yaml 自洽（kind/driver/version/sdkVersion/capabilities）。
