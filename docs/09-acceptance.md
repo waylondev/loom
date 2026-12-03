@@ -1425,3 +1425,7 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 **复验**：本机 Windows（go1.26.11 amd64）`go test ./...` 全绿（cli 214.3s）、11 个模块单测全绿；修复后 CI 重跑见 §8.51。
 
 **教训**：§8.47 只在 Linux 上验过就上了 tag。跨平台修（路径、大小写、软链、短名）必须在三平台都跑一遍再打 tag——这次是 CI 挡住的，不是本地门禁。
+**测试侧的第二处**（CI 47127116416）：`Within` 返回真实路径后，用例里 `want` 仍按未解析的
+`filepath.Join` 拼（`C:/Users/RUNNER~1/...`），字符串比较同样假红。加 `wantReal` 把期望路径的
+父目录也 `EvalSymlinks` 一次再比。本机 Windows（普通用户）建符号链接会 `SKIP`，所以这一层
+只能在有权限的 CI runner 上验证——本地跳过掩盖了它。

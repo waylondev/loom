@@ -167,9 +167,21 @@ func TestSymlinkInsideAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root 内的符号链接不应被拒: %v", err)
 	}
-	if want := filepath.ToSlash(filepath.Join(sub, "new.txt")); got != want {
+	if want := wantReal(t, filepath.Join(sub, "new.txt")); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+}
+
+// wantReal 断言用的期望路径也先解析成真实形态：Within 返回的是真实路径，而
+// Windows 8.3 短名（`RUNNER~1`→`runneradmin`）与 macOS `/var`→`/private/var`
+// 会让同一个目录出现两种写法，直接比字符串会假红（09 §8.50）。
+func wantReal(t *testing.T, p string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil {
+		t.Fatalf("解析父目录失败 %q: %v", p, err)
+	}
+	return filepath.ToSlash(filepath.Join(dir, filepath.Base(p)))
 }
 
 // TestRemoteRootStaysSyntactic 远端 root（本机不存在）保持纯语法判定：
@@ -202,7 +214,7 @@ func TestRootSymlinkResolvedForInsidePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root 是软链时, 内部路径不应被拒: %v", err)
 	}
-	if want := filepath.ToSlash(filepath.Join(real, "new.txt")); got != want {
+	if want := wantReal(t, filepath.Join(real, "new.txt")); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
