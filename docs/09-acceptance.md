@@ -1403,7 +1403,7 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 | 实机复核 | 新二进制 `loom --help` 中 `echo` 仅 1 条；`loom echo --instance ec "hi"` 仍 `{"message":"echo: hi-linux"}`；新骨架 build 失败信封带提示 |
 | 全量 | `gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` 全绿、11 个模块单测全绿 |
 
-**未覆盖（如实记录）**：Oracle（本机无容器、无实例，CI `e2e-oracle` 承担）；`kafka-sasl` 与 `mqtt-auth`（需自签 CA 与带认证 broker，CI `e2e-mq-security` 承担）；`internal/cli` 的 22 条 Windows 门控用例（卡点只是用例里写死 `.exe` 文件名，`buildPlugin` 本身跨平台）——是否跨平台化仍未拍板。
+**未覆盖（如实记录）**：Oracle（本机无容器、无实例，CI `e2e-oracle` 承担）；`kafka-sasl` 与 `mqtt-auth`（需自签 CA 与带认证 broker，CI `e2e-mq-security` 承担）；`internal/cli` 的平台门控用例（当时 22 条 `GOOS != "windows"` 跳过，卡点是用例里写死 `.exe` 文件名 + 每条各自 `go build`）——**已在 §8.51 摘除，三平台同跑**。
 
 ### 8.50 v0.1.7 的 pathroot 修在 Windows / macOS 上误报（CI 47123049157）
 
@@ -1422,10 +1422,47 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 
 **测试**：新增 `TestRootSymlinkResolvedForInsidePath`——root 自身是软链时，`root/new.txt` 必须放行且返回真实目录下的路径。Linux 上等价于 `root` 指向另一目录；Windows/macOS 上即 8.3 短名与 `/var` 的情形。
 
-**复验**：本机 Windows（go1.26.11 amd64）`go test ./...` 全绿（cli 214.3s）、11 个模块单测全绿；修复后 CI 重跑见 §8.51。
+**复验**：本机 Windows（go1.26.11 amd64）`go test ./...` 全绿（cli 214.3s）、11 个模块单测全绿；CI run `47128404024` 12/12 全 success（含 windows / macOS 的 build·vet·test·size·golden）。
 
 **教训**：§8.47 只在 Linux 上验过就上了 tag。跨平台修（路径、大小写、软链、短名）必须在三平台都跑一遍再打 tag——这次是 CI 挡住的，不是本地门禁。
 **测试侧的第二处**（CI 47127116416）：`Within` 返回真实路径后，用例里 `want` 仍按未解析的
 `filepath.Join` 拼（`C:/Users/RUNNER~1/...`），字符串比较同样假红。加 `wantReal` 把期望路径的
 父目录也 `EvalSymlinks` 一次再比。本机 Windows（普通用户）建符号链接会 `SKIP`，所以这一层
 只能在有权限的 CI runner 上验证——本地跳过掩盖了它。
+
+### 8.51 `internal/cli` 平台门控摘除：22 条端到端用例改为三平台同跑
+
+**为什么**：v0.1.7 的 §8.49 记着"22 条用例被 `GOOS=="windows"` 门控、是否跨平台化未拍板"。这不是平台差异，
+是"只在我机器上跑"：`internal/cli` 的 schema 声明、审计链、信封/错误码、db-file/db-redis 端到端在
+Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实际跳过了这一整片。用例要么跨平台，
+要么"绿"只是本机绿。
+
+**归类（只留真差异，摘掉假判定）**
+
+| 类别 | 位置 | 处理 |
+|---|---|---|
+| 真平台语义：无 `+x` 权限位 | `TestDoctorPluginNotExecutable`（`GOOS=="windows"` 跳过）、`status.isExecutable` | 保留 |
+| 真平台语义：chmod 只有只读位 | `audit_export_test.go` 的 `0600` 断言 | 保留 |
+| 真平台语义：二进制扩展名 | `pluginBin()` 一处（Windows `.exe`，其余不带） | 收口为单点 |
+| 假判定：每条用例各自 `go build` 太重 | 22 处 `t.Skip("…本测试默认 Windows 跑")` | **摘除** |
+
+**改法**
+
+1. 新增 `internal/cli/pluginbin_test.go`：`buildPluginShared` 按模块**进程内只构建一次**（`sync.Mutex` +
+   `pluginBuildDone` 表），`installPlugin` 把结果硬链（跨盘则复制 + `0755`）进 `<home>/plugins`；`TestMain`
+   收尾删共享构建目录。22 条用例从"各自编译"变成"各自安装"，跨平台不再有成本借口。
+2. 二进制名不再由用例拼 `.exe`：`firstPartyPlugins` 一张表给模块 → `kind-driver`（`plugins/echo` 的产物是
+   `loom-plugin-echo-echo`，与 06 §3 完整性校验、`release-package.sh` 同一规则），文件名由 `pluginBin` 按平台生成。
+3. `buildPlugin` 不再硬塞 `GOPROXY=https://goproxy.cn,direct`：只在调用方没给 `GOPROXY` 时顶替——CI runner 有自己的
+   proxy 与模块缓存，硬塞境外代理只会让三平台构建更慢、更易超时。
+
+**验证**
+
+| 项 | 结果 |
+|---|---|
+| 本机 Windows（go1.26.11 amd64） | `go test ./internal/cli` 全绿 80.2s（改前 214.3s：省掉重复编译） |
+| 摘除后仍被跳过 | 只剩 3 处真语义门控：`GOOS=="windows"`（无 `+x`）、`GOOS!="windows"`（0600）、`pluginBin`（扩展名） |
+| 三平台 | CI 的 `build/vet/test (ubuntu) (windows) (macos)` 同一套用例同跑（日志见 run 记录） |
+
+**教训**：跳过原因写"构建太重"时，先问它是平台事实还是成本问题。成本该用缓存解决，平台事实才配门控；
+把成本写成门控，等于让 CI 的绿失去覆盖含义。

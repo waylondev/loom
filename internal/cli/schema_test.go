@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -12,12 +11,8 @@ import (
 // audit_class（审计分类，不是权限）、boundaries（边界参数）、plugin（能力来源），
 // 且与命令树同源——内建兜底能力在 schema 里也可见。
 func TestSchemaCarriesDeclarations(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要构建 db-file 插件")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	installPlugin(t, home, "db-file")
 
 	dsn := strings.ReplaceAll(filepath.Join(home, "demo.db"), `\`, `/`)
 	writeConfig(t, home, fmt.Sprintf(`version: 1
@@ -72,12 +67,8 @@ instances:
 // TestSchemaPluginCarriesDeclarations 断言 `schema plugin <ref>` 与 `plugin show`
 // 读的是同一份声明面（ADR-046）——两者字段集不一致就是漂移。
 func TestSchemaPluginCarriesDeclarations(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要构建 db-file 插件")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	installPlugin(t, home, "db-file")
 
 	// 不依赖 config：schema plugin 直接读 manifest。
 	out, _ := runCLI("--home", home, "schema", "plugin", "db:file")

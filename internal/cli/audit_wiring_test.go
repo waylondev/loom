@@ -3,7 +3,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -13,12 +12,8 @@ import (
 // TestAuditWiringWriteEvents 端到端验证写命令的审计接线（05 §4 触发点②）：
 // db.write 落 write_invoke + write_result，且哈希链完整（audit verify 通过）。
 func TestAuditWiringWriteEvents(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
@@ -66,12 +61,8 @@ func TestAuditWiringWriteEvents(t *testing.T) {
 // TestAuditWiringCredentialLoad 验证凭据装载审计（05 §4 触发点①）：
 // 带 credentials 的实例 → credential_load 记录键名，不含明文值。
 func TestAuditWiringCredentialLoad(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
@@ -171,12 +162,8 @@ func readAuditRecords(t *testing.T, path string) []audit.Record {
 // TestAuditWiringReadEvents 验证非写调用的审计（05 §4 触发点④，ADR-054）：
 // db.query 落 invoke + invoke_result，结果事件带 duration_ms 与 exit_code。
 func TestAuditWiringReadEvents(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
