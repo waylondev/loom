@@ -3,7 +3,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -28,12 +27,8 @@ func blockAuditPath(t *testing.T, home string) string {
 //  2. 同一次运行后 `loom doctor` 的 checks 里 audit 项 ok:false，detail 说明降级；
 //  3. 审计路径没被悄悄替换（仍是那个目录）。
 func TestAuditDegrade_InvokeSurvivesAndDoctorSeesIt(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)

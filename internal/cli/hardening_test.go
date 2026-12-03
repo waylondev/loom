@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,12 +83,8 @@ func TestEnvelopeFieldSetConstant(t *testing.T) {
 // ---- ADR-017：插件侧错误码经 net/rpc 后仍然保真（不再退化为 GENERIC） ----
 
 func TestPluginErrorCodeSurvivesRPC(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("插件构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
@@ -223,14 +218,10 @@ instances:
 // ---- UNKNOWN_INSTANCE 语义（03 §3.1：exit 2） ----
 
 func TestUnknownInstance(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要插件构建")
-	}
 	home := newTestHome(t)
 	// 元驱动命令树由 config 实例 + manifest 生成：必须先有一个已安装插件的
 	// db instance，`db query` 命令才会出现；再用不存在的 instance 名触发 L1 解析。
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	installPlugin(t, home, "db-file")
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
 	writeConfig(t, home, fmt.Sprintf(`version: 1
@@ -254,12 +245,8 @@ instances:
 // ---- 环境最小化：插件进程只收到显式白名单环境 ----
 
 func TestPluginEnvNoPolicyLeak(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要插件构建")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-echo-echo.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"), bin)
+	installPlugin(t, home, "echo")
 	writeConfig(t, home, `version: 1
 instances:
   - id: main
@@ -283,12 +270,8 @@ instances:
 // ---- 02 §4 配置面：映射形态 + 裸写 plugin 引用在真实链路上生效 ----
 
 func TestConfigDocShapeE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 echo 插件构建")
-	}
 	home := newTestHome(t)
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"),
-		filepath.Join(home, "plugins", "loom-plugin-echo-echo.exe"))
+	installPlugin(t, home, "echo")
 	// 严格照 02 §4 写：instances 是映射，plugin 是裸写的 "echo-echo"
 	writeConfig(t, home, `version: 1
 instances:
@@ -309,12 +292,8 @@ instances:
 // ---- 失败信封必须带 instance/plugin 定位（03 §2.3 只对豁免命令留空） ----
 
 func TestFailureEnvelopeCarriesInstance(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 db-file 插件构建")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 	dbPath := filepath.Join(home, "demo.db")
 	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
 		t.Fatalf("initdb: %v\n%s", err, b)
@@ -343,12 +322,8 @@ instances:
 // ---- 05 §3.2 内联凭据引用：dsn: "env:VAR" 由宿主解析进 ConnConfig（不进插件环境） ----
 
 func TestInlineCredentialRefE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 db-file 插件构建")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 	dbPath := filepath.Join(home, "demo.db")
 	if b, err := execCommand(bin, "initdb", dbPath); err != nil {
 		t.Fatalf("initdb: %v\n%s", err, b)
@@ -396,14 +371,9 @@ instances:
 // UNKNOWN_INSTANCE(2)，mq.* / file.* 能力在 CLI 层整体不可用。
 // 正确行为：按 meta.Kind 选实现集 → 连不上服务端时是 CONNECT_FAILED(5)。
 func TestFileMQConnectDispatch(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要 file-sftp / mq-kafka 插件构建")
-	}
 	home := newTestHome(t)
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "file-sftp"),
-		filepath.Join(home, "plugins", "loom-plugin-file-sftp.exe"))
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "mq-kafka"),
-		filepath.Join(home, "plugins", "loom-plugin-mq-kafka.exe"))
+	installPlugin(t, home, "file-sftp")
+	installPlugin(t, home, "mq-kafka")
 
 	writeConfig(t, home, `version: 1
 instances:

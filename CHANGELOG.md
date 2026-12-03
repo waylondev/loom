@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
+
+- **门控是假判定，不是平台差异（09 §8.51）**。v0.1.7 的 `internal/cli` 有 22 处
+  `if runtime.GOOS != "windows" { t.Skip("…本测试默认 Windows 跑") }`：schema 声明、审计链、
+  信封/错误码、db-file/db-redis 端到端在 Linux / macOS 上从未执行。CI 的 12/12 里 ubuntu
+  那一档实际跳过了这一整片——"绿"只是本机绿。
+- **改法**：新增 `pluginbin_test.go`，插件按模块在进程内**只构建一次**（`sync.Mutex` + 表），
+  用例共享并按需硬链进 `<home>/plugins`；`TestMain` 收尾清理。22 条用例从"各自 go build"
+  变成"各自安装"，跨平台不再是成本问题（本机 `internal/cli` 214.3s → 约 80s）。
+- **二进制名收口到一处**：`firstPartyPlugins` 表给模块 → `kind-driver`（`plugins/echo` 的产物是
+  `loom-plugin-echo-echo`），文件名由 `pluginBin()` 按平台生成，用例不再拼 `.exe`。
+- **`buildPlugin` 不再硬塞 `GOPROXY=https://goproxy.cn,direct`**：调用方已给 `GOPROXY` 时不顶替
+  （CI runner 有自己的 proxy 与模块缓存）。
+- **保留的门控只剩真平台语义**：无 `+x` 权限位（`TestDoctorPluginNotExecutable` 与
+  `status.isExecutable`）、`chmod` 只有只读位（`audit_export_test.go` 的 `0600` 断言）、
+  二进制扩展名（`pluginBin()`）。
+- **门禁**：本机 Windows `gofmt`/`go vet ./...` 干净、`go test ./...` 全绿；三平台覆盖以 CI
+  `build/vet/test (ubuntu|windows|macos)` 为账。
+
 ## v0.1.7 — 路径边界收口：符号链接父目录 + 新文件不再逃逸（2026-12-02）
 
 - **§7 #18 的缝是真的（09 §8.47）**。`pathroot.Within` 只在 `EvalSymlinks(整个目标)` 成功时复核符号链接，

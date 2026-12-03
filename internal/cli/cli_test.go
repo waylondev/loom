@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,17 +27,19 @@ func runCLI(args ...string) (string, int) {
 	return strings.TrimSpace(buf.String()), code
 }
 
-// buildPlugin 构建插件二进制到 dir（go build 该模块；返回绝对路径）。
+// buildPlugin 构建插件二进制到 out（go build 该模块；返回绝对路径）。
 func buildPlugin(t *testing.T, moduleDir, out string) string {
 	t.Helper()
 	// 在 ModuleDir 内构建（GOWORK=off：模块独立于 go.work）
 	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, ".")
 	cmd.Dir = moduleDir
-	cmd.Env = append(os.Environ(),
-		"GOWORK=off",
-		"GOPROXY=https://goproxy.cn,direct",
-		"CGO_ENABLED=0",
-	)
+	env := []string{"GOWORK=off", "CGO_ENABLED=0"}
+	// 只在调用方没给 GOPROXY 时才顶替：CI runner 用默认的 proxy.golang.org +
+	// 模块缓存，硬塞 goproxy.cn 反而可能超时（三平台构建都要走这条路径）。
+	if os.Getenv("GOPROXY") == "" {
+		env = append(env, "GOPROXY=https://goproxy.cn,direct")
+	}
+	cmd.Env = append(os.Environ(), env...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", moduleDir, err, string(b))
 	}
@@ -144,12 +145,8 @@ func TestExemptCommandsNoInstanceNoPlugin(t *testing.T) {
 
 // TestSchemaEmptyInstance schema 输出合成 draft-07，且不含任何授权字段（ADR-027）。
 func TestSchemaEmptyInstance(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("需要构建 db-file 插件")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	installPlugin(t, home, "db-file")
 
 	dsn := strings.ReplaceAll(filepath.Join(home, "demo.db"), `\`, `/`)
 	writeConfig(t, home, fmt.Sprintf(`version: 1
@@ -219,12 +216,8 @@ instances:
 
 // TestStatusLifecycleReady 构建 echo 插件 → status 显示 ready + 版本/能力。
 func TestStatusLifecycleReady(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("echo 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-echo-echo.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"), bin)
+	installPlugin(t, home, "echo")
 	writeConfig(t, home, `version: 1
 instances:
   - id: main
@@ -294,12 +287,8 @@ instances:
 func echoE2E(t *testing.T, chaos bool) (string, int) {
 	t.Helper()
 	home := newTestHome(t)
-	// 构建 echo 插件
-	bin := filepath.Join(home, "plugins", "loom-plugin-echo-echo.exe")
-	if runtime.GOOS != "windows" {
-		bin = filepath.Join(home, "plugins", "loom-plugin-echo-echo")
-	}
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "echo"), bin)
+	// 构建 echo 插件（进程内共享构建，见 pluginbin_test.go）
+	installPlugin(t, home, "echo")
 	// echo 与 db/mq/file 共用标准插件流程 → 需要配置实例（ADR-008 以 instance 寻址）
 	writeConfig(t, home, `version: 1
 instances:
@@ -363,12 +352,8 @@ func TestEchoChaos(t *testing.T) {
 // ---- db.query 集成：真实 db-file 插件 ----
 
 func TestDBQueryGoldenE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-file 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-file.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-file"), bin)
+	bin := installPlugin(t, home, "db-file")
 
 	dbPath := filepath.Join(home, "demo.db")
 	dsn := strings.ReplaceAll(dbPath, `\`, `/`)
@@ -409,12 +394,10 @@ instances:
 
 // ---- db-redis E2E（真实协议：db-redis 插件 + miniredis 内存后端） ----
 
-// buildDBRedis 构建 db-redis 插件（回到 home/plugins）。
+// buildDBRedis 安装 db-redis 插件（共享构建 → home/plugins）。
 func buildDBRedis(t *testing.T, home string) string {
 	t.Helper()
-	bin := filepath.Join(home, "plugins", "loom-plugin-db-redis.exe")
-	buildPlugin(t, filepath.Join("..", "..", "plugins", "db-redis"), bin)
-	return bin
+	return installPlugin(t, home, "db-redis")
 }
 
 // requireRedis 门控 db-redis 的 CLI E2E：**必须真实 Redis**（ADR-024：db-redis 不再内置
@@ -444,9 +427,6 @@ instances:
 
 // TestDBRedisQueryE2E db.query + redis 命令：结果转成 columns+rows 信封。
 func TestDBRedisQueryE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
@@ -476,9 +456,6 @@ func TestDBRedisQueryE2E(t *testing.T) {
 // TestDBRedisWriteE2E db.write 无需任何策略文件即直达 Redis：affected=1。
 // 授权由 Redis ACL/账号决定，宿主不设闸门（ADR-027）。
 func TestDBRedisWriteE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
@@ -504,9 +481,6 @@ func TestDBRedisWriteE2E(t *testing.T) {
 // TestDBRedisServerErrorPassthrough 目标系统的原始报错原样进信封（ADR-028）：
 // 不包装、不加插件名前缀，只由 code 表达类别。
 func TestDBRedisServerErrorPassthrough(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
@@ -537,9 +511,6 @@ func TestDBRedisServerErrorPassthrough(t *testing.T) {
 // TestDBRedisQueryWritePassthrough db.query 与 db.write 的区别只是**结果形态**：
 // 写命令走 query 通道同样执行，返回 columns+rows，不存在"通道即权限"。
 func TestDBRedisQueryWritePassthrough(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
@@ -561,9 +532,6 @@ func TestDBRedisQueryWritePassthrough(t *testing.T) {
 
 // TestDBRedisTTLQuery TTL/PTTL 走 db.query（结果形态选择器，不表示权限；ADR-027）。
 func TestDBRedisTTLQuery(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
@@ -585,9 +553,6 @@ func TestDBRedisTTLQuery(t *testing.T) {
 // db-redis 是内存后端 → 跨调用不持久。键累积已由插件单测 TestSchemaKeys 覆盖；
 // 这里验证 CLI 层信封形状 + 空键列表（新进程全新 mem 后端）。
 func TestDBRedisSchemaE2E(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("db-redis 构建依赖本地 GOPROXY/modcache；本测试默认 Windows 跑")
-	}
 	home := newTestHome(t)
 	dsn := requireRedis(t)
 	buildDBRedis(t, home)
