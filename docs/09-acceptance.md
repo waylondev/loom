@@ -1404,3 +1404,24 @@ Within(root, "link/new.txt") = "/tmp/x/001/link/new.txt"   ← 放行
 | 全量 | `gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` 全绿、11 个模块单测全绿 |
 
 **未覆盖（如实记录）**：Oracle（本机无容器、无实例，CI `e2e-oracle` 承担）；`kafka-sasl` 与 `mqtt-auth`（需自签 CA 与带认证 broker，CI `e2e-mq-security` 承担）；`internal/cli` 的 22 条 Windows 门控用例（卡点只是用例里写死 `.exe` 文件名，`buildPlugin` 本身跨平台）——是否跨平台化仍未拍板。
+
+### 8.50 v0.1.7 的 pathroot 修在 Windows / macOS 上误报（CI 47123049157）
+
+**现象**：v0.1.7 的 §8.47 修法在 Linux 全绿，但推上 tag 后 CI 的 `build/vet/test (windows-latest)` 与 `(macos-latest)` 双双红在 `unit tests (mac/windows)`：`TestWithinLocal`、`TestSymlinkInsideAllowed`、`TestNormalizeBoundaryArray` 全部 `PATH_VIOLATION`，而路径其实是 root 内部。
+
+**原因**：`Within` 复核通过后把 `target` 换成了 `resolveExisting` 的**真实路径**，却仍拿**原始** `root` 做最终前缀判定。两处写法在 Windows / macOS 上本来就不等：
+
+| 平台 | root 原文 | EvalSymlinks(root) 之后 |
+|---|---|---|
+| windows-latest | `C:/Users/RUNNER~1/AppData/Local/Temp/.../001` | `C:/Users/runneradmin/AppData/Local/Temp/.../001`（8.3 短名被展开） |
+| macos-latest | `/var/folders/...` | `/private/var/folders/...`（`/var` 是软链） |
+
+日志原文（windows job `144311872726`）：`local join: PATH_VIOLATION: path 越界（root=C:/Users/RUNNER~1/... target=C:/Users/runneradmin/...）`——越界的不是路径，是**同一目录的两种写法**。
+
+**改法（一行语义）**：符号链接复核通过后，**两侧都换成真实形态**再比（`rootNorm, target = rtRoot, rt`），最终前缀判定不再混用原 root。`hasPrefixPath` 本就大小写不敏感（`strings.ToLower`），无需再动。
+
+**测试**：新增 `TestRootSymlinkResolvedForInsidePath`——root 自身是软链时，`root/new.txt` 必须放行且返回真实目录下的路径。Linux 上等价于 `root` 指向另一目录；Windows/macOS 上即 8.3 短名与 `/var` 的情形。
+
+**复验**：本机 Windows（go1.26.11 amd64）`go test ./...` 全绿（cli 214.3s）、11 个模块单测全绿；修复后 CI 重跑见 §8.51。
+
+**教训**：§8.47 只在 Linux 上验过就上了 tag。跨平台修（路径、大小写、软链、短名）必须在三平台都跑一遍再打 tag——这次是 CI 挡住的，不是本地门禁。

@@ -183,3 +183,26 @@ func TestRemoteRootStaysSyntactic(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// TestRootSymlinkResolvedForInsidePath root 自身是符号链接（或 root 含 8.3 短名 / macOS
+// `/var`→`/private/var` 这类等价写法）时，合法内部路径不得被误判越界：
+// 符号链接复核通过后两侧都要换到真实形态再比，不能拿原 root 比解析后的 target。
+// 对应 CI 在 windows / macos 上暴露的 8.3 短名（RUNNER~1）与 /var 软链误报。
+func TestRootSymlinkResolvedForInsidePath(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "rootlink")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	got, err := Within(filepath.ToSlash(link), "new.txt")
+	if err != nil {
+		t.Fatalf("root 是软链时, 内部路径不应被拒: %v", err)
+	}
+	if want := filepath.ToSlash(filepath.Join(real, "new.txt")); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
