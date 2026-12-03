@@ -16,6 +16,10 @@
   `dynamicKindCmds` 现按 `root.go` 原注释的本意跳过 `echo` kind（一个 kind 一种命令面）；②`plugin init`
   骨架开箱 build 只报裸 `missing go.sum entry`，`buildFailHint` 追加一句"先 go mod tidy"（构建命令不替用户改工程文件）。
   同时把 `cache-memory` 不跨调用、`config` 键平铺（`root` 在实例级）两条口径写进 README。
+- **pathroot 跨平台误报（09 §8.50）**。v0.1.7 的 §8.47 修法在 Linux 全绿，Windows/macOS 上
+  `PATH_VIOLATION` 误报了所有内部路径：复核把 target 换成真实路径，却仍拿原始 root 比——Windows 8.3
+  短名（`RUNNER~1`→`runneradmin`）、macOS `/var`→`/private/var` 让同一目录出现两种写法。改法：复核通过后
+  两侧统一到真实形态。新增 `TestRootSymlinkResolvedForInsidePath`。**这条是 CI 47123049157 挡下的**。
 - **`doctor` 补上两条空头承诺（09 §7 #19 / §8.48）**：文档说它检查"插件可执行"与"keyring 可用性"，实际只查文件存在性。
   现在 `instance:<id>` 追加可执行位判定（Unix `mode&0o111`，Windows 无该语义），并新增 `credentials:<id>` 检查
   ——逐条 `Parse`/`Resolve` 只判"取不取得到"，失败报引用名与原因、绝不回显值。两个用例都先在修复前跑红。

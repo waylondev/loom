@@ -56,7 +56,10 @@ func Within(root, p string) (string, error) {
 				return "", types.E(types.ErrPathViolation,
 					"path 经符号链接越界（root="+rootNorm+" resolved="+rt+"）")
 			}
-			target = rt
+			// 复核通过后两侧都换成**真实形态**再做最终前缀判定：root 自身可能被
+			// 解析成另一种写法（macOS `/var`→`/private/var`；Windows 8.3 短名
+			// `RUNNER~1`→`runneradmin`），拿原 root 比真实 target 会误判越界。
+			rootNorm, target = rtRoot, rt
 		}
 	} else if resolved, rerr := filepath.EvalSymlinks(filepath.FromSlash(target)); rerr == nil {
 		// root 本机不存在但目标恰好可解析（少见）：保持原有的目标级复核
