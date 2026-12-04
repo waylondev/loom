@@ -26,7 +26,7 @@ func buildManifest() manifest {
 			"http.get": json.RawMessage(`{
   "type": "object",
   "properties": {
-    "path": {"type": "string", "description": "相对 base_url 的请求路径（以 / 开头，不能含 scheme）"},
+    "path": {"type": "string", "description": "相对 base_url 的路径（以 / 开头，不能含 scheme）；可带 ?k=v 查询串，会解析进 query 而不是编码进路径"},
     "query": {"type": "object", "description": "查询参数（JSON 对象；值为字符串/数字/布尔或它们的数组）"},
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
     "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true，不会报错"}
@@ -38,7 +38,7 @@ func buildManifest() manifest {
   "type": "object",
   "properties": {
     "method": {"type": "string", "description": "任意 HTTP 方法（大小写不敏感）；不是白名单，只做 token 格式校验"},
-    "path": {"type": "string", "description": "相对 base_url 的请求路径（以 / 开头，不能含 scheme）"},
+    "path": {"type": "string", "description": "相对 base_url 的路径（以 / 开头，不能含 scheme）；可带 ?k=v 查询串，会解析进 query 而不是编码进路径"},
     "query": {"type": "object", "description": "查询参数（JSON 对象；值为字符串/数字/布尔或它们的数组）"},
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
     "body": {"type": "string", "description": "请求体原文（不重新编码；JSON 请自带引号与转义）"},

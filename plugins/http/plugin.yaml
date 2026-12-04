@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: http
 driver: raw
 binary: loom-plugin-http-raw
-version: 0.2.0
+version: 0.3.0
 sdkVersion: 0.2.0
 description: 通用 HTTP/REST 传输（不依赖 OpenAPI 文档；认证/超时/有界响应）
 capabilities:

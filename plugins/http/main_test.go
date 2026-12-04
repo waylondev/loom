@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -500,6 +501,136 @@ func TestJenkinsCrumbPreflight(t *testing.T) {
 	}
 	if !sawCrumb {
 		t.Fatal("POST 未带上 Jenkins-Crumb")
+	}
+}
+
+// TestJenkinsCrumbSessionBound 复刻真实 Jenkins 的 DefaultCrumbIssuer 行为：
+// crumb 绑定 JSESSIONID，令牌与会话不是同一会话时一律 403。
+//
+// 这是真机暴露的缺陷：假服务器若只校验"头里有没有 c1"，无 jar 的实现也是绿的，
+// 而真实 Jenkins 会直接拒绝。测试必须把"绑定"这一条建模进去（ADR-067）。
+func TestJenkinsCrumbSessionBound(t *testing.T) {
+	const session = "JSESSIONID=real-session"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/crumbIssuer/api/json", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "real-session", Path: "/"})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"crumb":"c1","crumbRequestField":"Jenkins-Crumb"}`))
+	})
+	mux.HandleFunc("/job/build", func(w http.ResponseWriter, r *http.Request) {
+		ck, err := r.Cookie("JSESSIONID")
+		if err != nil || ck.Value != "real-session" || r.Header.Get("Jenkins-Crumb") != "c1" {
+			http.Error(w, "No valid crumb was included in the request", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	_ = session
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "auth": "basic", "username": "u", "password": "p", "preflight": "jenkins-crumb",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.Invoke(ctx, "t", "http.send", map[string]any{"method": "POST", "path": "/job/build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := out.(map[string]any)["status"]
+	if status != 200 {
+		t.Fatalf("crumb 与会话未同行，真实 Jenkins 会 403，实得 %v", status)
+	}
+}
+
+// TestNoJarWithoutPreflight 保证无 preflight 的路径不受影响：
+// 服务端下发的 cookie 不会被自动回放（默认面无状态）。
+func TestNoJarWithoutPreflight(t *testing.T) {
+	var replayed bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie("sid"); err == nil {
+			replayed = true
+		}
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "x", Path: "/"})
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "auth": "none",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if replayed {
+		t.Fatal("无 preflight 的路径不应回放 cookie")
+	}
+}
+
+// ---- path 里的查询串（ADR-068） ----
+
+func TestPathQueryIsParsedNotEncoded(t *testing.T) {
+	var gotPath, gotQ string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQ = r.URL.Path, r.URL.RawQuery
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{"base_url": srv.URL, "auth": "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/createItem?name=probe&mode=free"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/createItem" {
+		t.Fatalf("? 应被切成查询串，实得路径 %q", gotPath)
+	}
+	if gotQ != "mode=free&name=probe" {
+		t.Fatalf("查询串丢失或错序: %q", gotQ)
+	}
+}
+
+func TestPathQueryConflictRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{"base_url": srv.URL, "auth": "none"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.Invoke(ctx, "t", "http.get", map[string]any{
+		"path":  "/x?a=1",
+		"query": map[string]any{"a": "2"},
+	})
+	if err == nil {
+		t.Fatal("同一个键出现在两处时必须报错，不能静默择一")
+	}
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("应为 BAD_ARGUMENT，实得 %v", err)
+	}
+}
+
+func TestPathFragmentRejected(t *testing.T) {
+	u, err := url.Parse("http://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &instance{base: u}
+	if _, _, err := in.buildRequest(context.Background(), "GET", map[string]any{"path": "/a#frag"}); err == nil {
+		t.Fatal("fragment 永远不会发给服务端，必须拒绝而不是静默丢弃")
 	}
 }
 

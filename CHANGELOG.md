@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.7 — `http:raw` 用真实 Jenkins/Nexus/Jira/Confluence 打通，修掉两个真机缺陷（ADR-067/068）（2026-12-05）
+
+- **修掉真机才暴露的缺陷 1：Jenkins crumb 与会话不同行（ADR-067）**
+  `DefaultCrumbIssuer` 的令牌绑在 `JSESSIONID` 上；插件原本"无 cookie jar"，把取令牌时的 `Set-Cookie` 丢了，
+  于是真实 Jenkins 上 `POST /createItem` 稳定 `403 No valid crumb was included in the request`。
+  修法：**只**在 `preflight: jenkins-crumb` 时挂一个纯内存 `cookiejar`（进程内、不落盘、不跨实例），默认面仍无 jar。
+  原来的单测只校验请求头里有没有令牌值，假服务器不绑会话——**测试全绿、功能全废**。
+- **修掉真机才暴露的缺陷 2：`path` 里的查询串被编码进路径（ADR-068）**
+  `--path "/createItem?name=x"` 时 `?` 被编码成 `%3F`，请求打到另一个资源上（Jenkins 回 404，信封仍 `ok:true`）。
+  改为按 curl 语义在第一个 `?` 处切开解析进 query；`#` 显式拒绝；同一个键同时出现在 `path` 与 `--query` → `BAD_ARGUMENT` 点名。
+- **真实系统验证（不需要任何账号，搭的是真协议实现）**：
+  - Jenkins LTS（自建 18080，真实安全域 + 默认 CSRF）：无 preflight → 403；有 → 建任务 200、读回 `description` 一致、
+    触发构建 `201` → `lastBuild` `number:1 result:SUCCESS`、删任务后 `404`、错口令 `401`。
+  - Nexus CE 3.99.0-15（自建 8081，JDK 25）：`status`/`repositories` 200；EULA `GET`→`POST` 204（空 body）；
+    `PUT` 制品 201 → `GET` 内容逐字节一致 → `DELETE` 204 → `GET` 404；REST 建仓库 201 → 删 204；错口令 401。
+  - Jira `jira.atlassian.com`（10.3.29）：`serverInfo` 200、`myself` 匿名 401（401 是数据不是错误）。
+  - Confluence `confluence.atlassian.com`：`content?limit=1` 200、CQL `search` 200。
+- **仍未实测（如实保留）**：Jira/Confluence 的**写路径**（建 issue、带 `X-Atlassian-Token: no-check` 传附件、建页）
+  需要可写站点 + API token；Atlassian Cloud 免费站点要账号、Server 版要 license，属"无法接入"，保持现状。
+- 版本：宿主 0.2.7；插件 `http-raw` 0.3.0。
+
 ## v0.2.6 — 跨 kind 落地 `AUTHORIZATION_FAILED`（exit 7）+ Kafka 组协调者修正（ADR-066）（2026-12-04）
 
 - **新增错误码 `AUTHORIZATION_FAILED`（退出码 7）**：语义定为"连接与认证都成功，目标系统说这个身份不许做这件事"。
