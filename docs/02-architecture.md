@@ -951,6 +951,10 @@ instances:
   - **默认 cluster 自动探测**：会让"配错了却看起来能用"成为常态；显式开关 fail-closed 更符合 §2.1「不替 agent 决策」。
   - **`tls` 默认 true**：明文内网 Redis 是主流，默认开 TLS 会让既有配置全断。默认由 DSN scheme 决定（`rediss://` 即 TLS），参数只做显式覆盖。
 - **代价与边界**：Cluster 只支持逻辑库 0（Redis Cluster 无 `SELECT`）；`tls_ca` 是文件路径，凭据引用（`env:`/`file:`）由宿主在 `Params` 里已解析，插件只读路径。
+- **集群下的 `db.scan`（同轮修掉的静默缺陷）**：`go-redis` 的 `ClusterClient` **没有**集群级 SCAN——`Cmdable.Scan` 会落到某个随机节点，实测只返回 3/6 个键，且 `done:true`，是典型的"静默少给结果"。库不提供该能力，故按 §4.2 用库的拓扑 API（`ForEachMaster`）逐分片扫描：
+  - 入参 `node`（分片序号）+ 分片内原始 `cursor`，出参恒定回报 `node`/`nodes`；分片按地址排序，跨调用顺序稳定（`ForEachMaster` 的 map 序遍历会漏分片）。
+  - `done` 只在**最后一个分片**的 cursor 归零时为真，避免"第一个分片扫完就宣布结束"。
+  - 单机实例 `node` 恒 0、传非 0 → `BAD_ARGUMENT`（不静默忽略）。
 - **归属**（§6.1.1 三问）：TLS 机制与集群路由属三方库；参数映射与错误码属**插件**；`Params` 的装载与凭据解析属宿主——宿主源码不出现 `tls`/`cluster` 字样。
 - **实测**：见 `docs/09-acceptance.md`「Redis 集群与自定义 CA 真实验证」。
 

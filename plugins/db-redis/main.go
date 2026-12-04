@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -504,6 +506,11 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 
 // scan 用 SCAN 游标翻页（不应提供 KEYS 全量遍历：SCAN 是 Redis 官方给的分批原语，
 // 大库上不阻塞服务；游标由调用方持有，插件不缓存任何位置——02 §1"无隐藏状态"）。
+//
+// 集群语义：go-redis 的 ClusterClient **没有**集群级 SCAN（`Cmdable.Scan` 会落到某个随机
+// 节点），直接调用会只返回一个分片的键——这是"静默少给结果"。这里用库提供的拓扑 API
+// （ForEachMaster）逐分片扫描，游标空间按分片拆分：入参 `node` 指定分片、`cursor` 是该
+// 分片内的原始游标，出参回报 `node`/`nodes`。分片顺序按地址排序，跨进程稳定。
 func (i *impl) scan(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	e, err := i.connFor(instanceID)
 	if err != nil {
@@ -524,7 +531,31 @@ func (i *impl) scan(ctx context.Context, instanceID string, params map[string]an
 	if count > 1000 {
 		count = 1000
 	}
-	keys, next, serr := e.cli.Scan(ctx, uint64(cursor), pat, int64(count)).Result()
+	node := intParam(params, "node")
+	if node < 0 {
+		return nil, types.E(types.ErrBadArgument, "node 必须是非负整数")
+	}
+
+	var shard redis.Cmdable
+	shards := 1
+	if cc, ok := e.cli.(*redis.ClusterClient); ok {
+		masters, merr := clusterMasters(ctx, cc)
+		if merr != nil {
+			return nil, classify(merr)
+		}
+		shards = len(masters)
+		if node >= shards {
+			return nil, types.E(types.ErrBadArgument,
+				fmt.Sprintf("node 超出范围：集群有 %d 个分片（0..%d），收到 %d", shards, shards-1, node))
+		}
+		shard = masters[node]
+	} else if node != 0 {
+		return nil, types.E(types.ErrBadArgument, "node 仅对集群实例有效（单机恒为 0），收到 "+strconv.Itoa(node))
+	} else {
+		shard = e.cli
+	}
+
+	keys, next, serr := shard.Scan(ctx, uint64(cursor), pat, int64(count)).Result()
 	if serr != nil {
 		return nil, classify(serr)
 	}
@@ -536,8 +567,26 @@ func (i *impl) scan(ctx context.Context, instanceID string, params map[string]an
 		"cursor": int64(next),
 		"keys":   keyList,
 		"count":  len(keyList),
-		"done":   next == 0,
+		"done":   next == 0 && node == shards-1,
+		"node":   node,
+		"nodes":  shards,
 	}, nil
+}
+
+// clusterMasters 取集群全部分片的主节点，按地址排序（ForEachMaster 的遍历顺序是 map 序，
+// 不稳定；跨调用必须可复现，否则 agent 按 node 翻页会漏分片）。
+func clusterMasters(ctx context.Context, cc *redis.ClusterClient) ([]*redis.Client, error) {
+	masters := []*redis.Client{}
+	if err := cc.ForEachMaster(ctx, func(_ context.Context, c *redis.Client) error {
+		masters = append(masters, c)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	sort.Slice(masters, func(a, b int) bool {
+		return masters[a].Options().Addr < masters[b].Options().Addr
+	})
+	return masters, nil
 }
 
 // pipeline 把多行命令**一次往返**发往 Redis（go-redis Pipeline，协议实现归客户端库）。
@@ -708,7 +757,8 @@ func manifestJSON() manifest {
 				"properties": {
 					"pattern": { "type": "string", "default": "*", "description": "键模式（支持 * ? [] 通配）" },
 					"cursor":  { "type": "integer", "minimum": 0, "default": 0, "description": "SCAN 游标（用上次返回的 cursor 续读；0=从头）" },
-					"count":   { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "单批建议条数（服务端只是提示）" }
+					"count":   { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "单批建议条数（服务端只是提示）" },
+					"node":    { "type": "integer", "minimum": 0, "default": 0, "description": "集群下的分片序号（单机恒 0；翻页顺序：0..nodes-1，每个分片内用 cursor 续读）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -749,12 +799,14 @@ func manifestJSON() manifest {
 			"db.scan": json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"cursor": { "type": "integer", "description": "下一页游标（0=遍历结束）" },
+					"cursor": { "type": "integer", "description": "下一页游标（0=当前分片遍历结束）" },
 					"keys":   { "type": "array", "items": { "type": "string" } },
 					"count":  { "type": "integer" },
-					"done":   { "type": "boolean" }
+					"done":   { "type": "boolean", "description": "全部分片都遍历完（集群下仅最后一个分片的 cursor 归零时为 true）" },
+					"node":   { "type": "integer", "description": "本次扫描的分片序号（单机恒 0）" },
+					"nodes":  { "type": "integer", "description": "分片总数（单机恒 1）" }
 				},
-				"required": ["cursor", "keys", "count", "done"]
+				"required": ["cursor", "keys", "count", "done", "node", "nodes"]
 			}`),
 			"db.pipeline": json.RawMessage(`{
 				"type": "object",

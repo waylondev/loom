@@ -377,6 +377,18 @@ func TestScanPages(t *testing.T) {
 	if len(got) != 2 || !got["a1"] || !got["a2"] {
 		t.Fatalf("pattern a* 应只剩 a1/a2，实际 %v", got)
 	}
+	// 单机实例的 node/nodes 恒定（集群语义只对 Cluster 生效，不静默忽略 node）
+	res, err := i.Invoke(context.Background(), "r", "db.scan", map[string]any{"pattern": "*"})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["node"] != 0 || m["nodes"] != 1 {
+		t.Fatalf("单机 node/nodes = %v/%v, want 0/1", m["node"], m["nodes"])
+	}
+	if _, err := i.Invoke(context.Background(), "r", "db.scan", map[string]any{"node": 1}); err == nil {
+		t.Fatal("单机传 node=1 必须报错，不能静默忽略")
+	}
 }
 
 // TestPipelinePerCommand 一次往返执行多条命令，逐条回报（一条失败不影响其余）。
