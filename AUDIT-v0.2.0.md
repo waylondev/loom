@@ -81,7 +81,7 @@
 8. **自省给 agent**：`loom schema <capability>` 直接给入参/出参 draft-07 schema，agent 不用读文档猜参数。
 9. **多实例隔离**：同一个 kind 可挂多套系统（`gh` = api.github.com、`bin` = httpbingo 都是 `http:raw`），实例名是唯一寻址单位。
 
-顶层命令 14 个（`audit` `completion` `config` `db` `doctor` `echo` `file` `init` `plugin` `schema` `status` `version` 等）。**协议命令由实例驱动**：没配置实例时 `loom http` 直接报 `unknown command "http"`——这是设计（命令树来自 manifest + 实例），不是缺命令。
+顶层命令 13 个（`audit` `completion` `config` `db` `doctor` `echo` `file` `help` `init` `plugin` `schema` `status` `version`）。**协议命令由实例驱动**：没配置实例时 `loom http` 直接报 `unknown command "http"`——这是设计（命令树来自 manifest + 实例），不是缺命令。
 
 ## 6. 扩展性论证（含实测代价）
 
