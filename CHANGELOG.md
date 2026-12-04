@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 新增 `http` 协议族（`http:raw`，ADR-059）
+## v0.2.0 — 新增 `http` 协议族（`http:raw`，ADR-059）（2026-12-04）
 
 - **loom 缺的协议族是 HTTP/REST，不是某个产品**。新增 `kind=http` 的第一个驱动 `raw`：
   `http.get`（read）/ `http.send`（任意方法，write）。宿主与 SDK **零改动**，命令树、schema、
@@ -27,6 +27,15 @@
 - **instance 级默认头/查询参数**：`config.headers` / `config.query` 连接期解析、逐请求覆盖；
   坏 JSON 连接期报错。起因是实测发现"写进 config 的 headers 被静默忽略"——
   GitHub 的 `Accept` / `X-GitHub-Api-Version`、内网网关的 `X-*` 都需要这一层。
+- **发布前验收（2026-12-04，公共 API，不需要真实 token）**：20 项里 19 项首轮通过——
+  basic 正确/错误（**401 是数据**）、bearer 回显、`PRIVATE-TOKEN`、query 认证（`request.url` 脱敏）、
+  instance 默认头、数组 query、404 是数据、302 不跟随、gzip 自动解压、`max_bytes` 截断、
+  POST/PATCH/DELETE/HEAD、GitHub `/rate_limit` 与 `/octocat`、死域名 `CONNECT_FAILED`（exit 5）、
+  `--path https://…` 逃逸拦截（exit 2）。第 20 项（1s 超时）是**我的阈值设得太紧**
+  （跨境链路 ~1.2s），换 `/delay/3` 复测确认 `TIMEOUT` exit 6。
+- **本地 TLS 夹具验收**：私有 CA（无 `ca_file` → CONNECT_FAILED，有 → 200）、
+  mTLS（带证 200 且服务端看到证书 CN，不带证 → `certificate required`）、
+  `proxy` 三态（env 代理被真正使用、`proxy: none` 无视 env）。
 
 ## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 
