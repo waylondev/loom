@@ -116,13 +116,19 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 }
 
 // rowsToResult 把 *sql.Rows 转为信封可 JSON 化的结果（map 形态，ADR-041）。
-func rowsToResult(rows *sql.Rows) (map[string]any, error) {
+// maxRows>0 时读满即停并标注 truncated=true（ADR-061，显式翻页而非静默截断）。
+func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]any{"columns": cols, "rows": []any{}}
+	truncated := false
 	for rows.Next() {
+		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
+			truncated = true
+			break
+		}
 		raw := make([]any, len(cols))
 		dest := make([]any, len(cols))
 		for j := range raw {
@@ -138,7 +144,22 @@ func rowsToResult(rows *sql.Rows) (map[string]any, error) {
 		out["rows"] = append(out["rows"].([]any), row)
 	}
 	out["row_count"] = len(out["rows"].([]any))
+	out["truncated"] = truncated
 	return out, rows.Err()
+}
+
+// intParam 取整数参数（缺省 0 = 不限）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
 }
 
 // norm 把 sqlite 扫描值归一化为 JSON 友好的类型。
@@ -185,7 +206,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	defer rows.Close()
-	return rowsToResult(rows)
+	return rowsToResult(rows, intParam(params, "max_rows"))
 }
 
 // schema 返回表/视图清单 + 列定义（sqlite_master + PRAGMA table_info）。
@@ -371,7 +392,8 @@ func main() {
 						"type": "object",
 						"required": ["sql"],
 						"properties": {
-							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" }
+							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
+								"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" }
 						},
 						"additionalProperties": false
 					}`),
@@ -396,7 +418,8 @@ func main() {
 						"properties": {
 							"columns":   { "type": "array", "items": { "type": "string" } },
 							"rows":      { "type": "array", "items": { "type": "array" } },
-							"row_count": { "type": "integer" }
+							"row_count": { "type": "integer" },
+							"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 						},
 						"required": ["columns", "rows", "row_count"]
 					}`),

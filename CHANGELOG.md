@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.2 — 客户端完整性：db.query 显式上限（ADR-061）（2026-12-04）
+
+- **`db.query` 增 `--max-rows`**（`max_rows`，0=不限）：读满即停，出参恒定带 `truncated`。
+  补齐能力面最后一个"无上限"缺口；SQL 仍原样下发，不拼 `LIMIT`，不静默截断。
+  四个 db 插件（file/mysql/postgres/oracle）同构实现，flag 由 manifest 自动生成。
+- **实测**：sqlite / PostgreSQL 17.2 / MySQL 8.0.28，5 行表 `--max-rows 2` → 2 行 + `truncated:true`，
+  不带参数 → 5 行 + `truncated:false`；单测 `TestQueryMaxRows`。
+- **记录未实测能力**：`docs/09-acceptance.md` 新增清单，`db:oracle` 明确标注未实测及原因（ADR-061 交叉引用）。
+- **修掉测试基建死锁**：`internal/cli.runCLI` 先 `Run` 后读管道，Windows 管道容量约 4KB，
+  信封涨到 4.1KB 后 `TestSchemaEmptyInstance` 永久阻塞（Linux 64KB 的 CI 一直是绿的）。
+  改为 Run 期间并发读——测试不再依赖"信封恰好小于缓冲区"。
+
 ## v0.2.1 — 真实后端验证 + 同能力多插件声明修复（ADR-060）（2026-12-04）
 
 - **补齐 4 个"仅自省未实测"驱动的真实后端验证**（官方二进制临时起在本机，跑完即停）：
