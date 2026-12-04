@@ -17,7 +17,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -43,6 +42,14 @@ const (
 	sdkVersion = types.SDKVersion
 
 	defaultMaxBytes = 1 << 20 // 1 MiB：单次信封能装下的合理上限
+
+	// drainLimit 是"截断后仍愿读掉"的剩余字节上限：读干净才能复用连接，
+	// 但不能因为对端发 10GB 就把内存/时间赔进去（超出就丢弃连接，下轮重连）。
+	drainLimit = 256 << 10
+
+	// maxResponseHeaderBytes 是响应头硬上限：body 有界、头也必须界内，
+	// 否则一个恶意/异常的网关就能用巨量头把信封撑爆。
+	maxResponseHeaderBytes = 256 << 10
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -75,7 +82,8 @@ type instance struct {
 	auth       authPlan
 	preflight  string // "" | "jenkins-crumb"
 	crumbField string
-	crumb      string // 已取得的前置令牌（进程内缓存，仅本 instance）
+	crumb      string     // 已取得的前置令牌（进程内缓存，仅本 instance）
+	crumbMu    sync.Mutex // 保护 crumb/crumbField：并发写会在 -race 下报数据竞争
 	secrets    []string
 }
 
@@ -98,8 +106,13 @@ func (h *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 
 func (h *impl) Close(ctx context.Context, instanceID string) error {
 	h.mu.Lock()
+	in, ok := h.insts[instanceID]
 	delete(h.insts, instanceID)
 	h.mu.Unlock()
+	if ok {
+		// 释放 keep-alive 连接：进程不退出时不该一直挂着对端。
+		in.client.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -120,6 +133,12 @@ func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params
 	}
 	switch capability {
 	case "http.get":
+		// GET 语义无 body（RFC 9110：GET 的 payload 无定义语义）。静默丢弃是最坏的选择：
+		// agent 会以为发过了。要带 body 发 GET，就走 http.send --method GET（显式声明）。
+		if b, _ := params["body"].(string); b != "" {
+			return nil, types.E(types.ErrBadArgument,
+				"http.get 不接受 body（GET 是读能力）；要带 body 发 GET 请用 http.send --method GET")
+		}
 		return in.do(ctx, http.MethodGet, params)
 	case "http.send":
 		method, err := methodOf(params)
@@ -195,8 +214,22 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// 响应头有界（与 body 的 max_bytes 同构：都不给对端放大信封的机会）。
+	tr.MaxResponseHeaderBytes = maxResponseHeaderBytes
 	if insecure {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // 自签内网实例的显式声明，不是默认
+		// 只关证书校验，不连基线一起丢：沿用 DefaultTransport 的 TLS 设置
+		// （MinVersion=1.2 等），否则"自签实例可用"会顺带把 TLS 1.0 也放进来。
+		tc := tr.TLSClientConfig
+		if tc == nil {
+			tc = &tls.Config{}
+		} else {
+			tc = tc.Clone()
+		}
+		tc.InsecureSkipVerify = true
+		if tc.MinVersion == 0 {
+			tc.MinVersion = tls.VersionTLS12
+		}
+		tr.TLSClientConfig = tc
 	}
 	return &instance{
 		base: u,
@@ -292,6 +325,9 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	truncated := len(raw) > maxBytes
 	if truncated {
 		raw = raw[:maxBytes]
+		// 读掉有界剩余：body 没读干净，Transport 只能丢弃这条连接，于是每次截断都重
+		// 新握手（TLS 下最贵）。超出 drainLimit 就放弃这条连接，语义不受影响。
+		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 	}
 
 	body, encoding := bodyOf(raw, truncated)
@@ -340,10 +376,12 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	u.RawPath = ""
 	u.RawQuery = q.Encode()
 
+	// body 归属由能力决定（http.get 在 Invoke 处已拒绝 body）；能走到这里就照发，
+	// 不再按方法名静默丢弃 —— "驱动支持什么就发什么"。
 	var body io.Reader
 	bodyText, _ := params["body"].(string)
-	if method != http.MethodGet && method != http.MethodHead && bodyText != "" {
-		body = bytes.NewReader([]byte(bodyText))
+	if bodyText != "" {
+		body = strings.NewReader(bodyText)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
@@ -380,7 +418,11 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 // ensureCrumb 取得 Jenkins CSRF token 并附加到本次请求（ADR-059 的"前置往返"维度）。
 //
 // 只在需要时取一次，并在本进程内缓存；GET/HEAD 不触发（它们不需要 crumb）。
+// 加锁是因为 RPC 可以并发进来：两个写请求同时首取会都去打 crumbIssuer，
+// 并且对 crumb/crumbField 构成数据竞争（-race 会直接报）。
 func (in *instance) ensureCrumb(ctx context.Context, req *http.Request) error {
+	in.crumbMu.Lock()
+	defer in.crumbMu.Unlock()
 	if in.crumb == "" {
 		u := *in.base
 		u.Path = strings.TrimSuffix(u.Path, "/") + "/crumbIssuer/api/json"

@@ -14,6 +14,10 @@
 - **出参统一 8 键**（`status/headers/body/encoding/json/size/truncated/request`），非 UTF-8 走 base64。
 - **门禁**：`plugins/http` `gofmt`/`go vet`/`go test` 全绿；`plugin check --strict` 8 项 pass；
   端到端实测见 ADR-059。
+- **连接与资源边界（落地后补）**：截断后有界排污再 `Close`（3 次截断仍复用 1 条连接）、
+  响应头上限 256 KiB、`insecure` 只关证书校验而保留 TLS 1.2 基线、crumb 缓存加锁
+  （8 并发只取一次）、body 归属由能力决定（`http.get` 拒绝 body）。
+  本机无 cgo（`-race` 不可用），CI 对 `plugins/http` 单独跑一次 `go test -race`。
 
 ## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 

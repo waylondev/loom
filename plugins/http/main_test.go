@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	loomtest "github.com/waylondev/loom/sdk/testing"
@@ -363,5 +368,142 @@ func assertCode(t *testing.T, err error, want types.ErrorCode) {
 	pe := types.FromError(err)
 	if pe.Code != want {
 		t.Fatalf("code=%s want %s (msg=%s)", pe.Code, want, pe.Message)
+	}
+}
+
+// ---- 连接复用：截断不许把 keep-alive 赔进去 ----
+
+// 截断后若不把 body 读干净，Transport 只能丢弃连接：每次截断都重新握手（TLS 下最贵）。
+// 这里用服务端视角的连接计数证明"3 次截断请求仍只开 1 条连接"。
+func TestTruncatedBodyKeepsConnectionReusable(t *testing.T) {
+	var newConns int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(strings.Repeat("x", 4096)))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			atomic.AddInt64(&newConns, 1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{"base_url": srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		res, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/big", "max_bytes": 100})
+		if err != nil {
+			t.Fatalf("第 %d 次: %v", i+1, err)
+		}
+		if res.(map[string]any)["truncated"] != true {
+			t.Fatalf("第 %d 次未被标记截断", i+1)
+		}
+	}
+	if got := atomic.LoadInt64(&newConns); got != 1 {
+		t.Fatalf("3 次截断请求用了 %d 条连接（应复用同一条）", got)
+	}
+}
+
+// ---- insecure 只关证书校验，不连 TLS 基线一起丢 ----
+
+func TestInsecureKeepsTLSBaseline(t *testing.T) {
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": "https://self-hosted.internal", "insecure": "true",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := in.client.Transport.(*http.Transport)
+	if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("insecure=true 未生效")
+	}
+	if tr.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatalf("TLS 基线被放宽到 MinVersion=%x（应 >= TLS1.2）", tr.TLSClientConfig.MinVersion)
+	}
+	if tr.MaxResponseHeaderBytes != maxResponseHeaderBytes {
+		t.Fatalf("响应头未设上限: %d", tr.MaxResponseHeaderBytes)
+	}
+}
+
+// ---- body 归属：http.get 拒绝（不静默丢弃），http.send 照发 ----
+
+func TestGetRejectsBodyButSendCarriesIt(t *testing.T) {
+	var gotMethod, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotMethod, gotBody = r.Method, string(b)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{"base_url": srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/p", "body": `{"a":1}`})
+	assertCode(t, err, types.ErrBadArgument)
+
+	// 显式声明方法后可以带 body 发 GET —— 能力边界由能力决定，不由方法名猜。
+	if _, err := h.Invoke(ctx, "t", "http.send", map[string]any{
+		"method": "GET", "path": "/p", "body": `{"a":1}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodGet || gotBody != `{"a":1}` {
+		t.Fatalf("method=%q body=%q（http.send 应原样发出）", gotMethod, gotBody)
+	}
+}
+
+// ---- 前置往返只取一次：并发写不许把 crumbIssuer 打穿，也不许有数据竞争 ----
+
+func TestCrumbFetchedOnceUnderConcurrency(t *testing.T) {
+	var crumbHits, withCrumb int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/crumbIssuer/api/json", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&crumbHits, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"crumb":"c1","crumbRequestField":"Jenkins-Crumb"}`))
+	})
+	mux.HandleFunc("/job/build", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Jenkins-Crumb") == "c1" {
+			atomic.AddInt64(&withCrumb, 1)
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	h := &impl{insts: map[string]*instance{}}
+	ctx := context.Background()
+	if err := h.Connect(ctx, "t", types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "auth": "basic", "username": "u", "password": "p", "preflight": "jenkins-crumb",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := h.Invoke(ctx, "t", "http.send", map[string]any{"method": "POST", "path": "/job/build"}); err != nil {
+				t.Errorf("并发写失败: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := atomic.LoadInt64(&crumbHits); got != 1 {
+		t.Fatalf("crumbIssuer 被打了 %d 次（应只取一次）", got)
+	}
+	if got := atomic.LoadInt64(&withCrumb); got != n {
+		t.Fatalf("只有 %d/%d 个请求带上了 crumb", got, n)
 	}
 }
