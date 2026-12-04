@@ -983,6 +983,20 @@ instances:
 - **正确做法（下一阶段，需单独 ADR）**：在 `sdk/types` 定义一次 `AUTHORIZATION_FAILED`，由各插件在自己的错误映射里把目标系统的授权类错误（Kafka `*_AUTHORIZATION_FAILED`、Redis `NOPERM`、PG `42501`、MySQL `1142/1044`）映到它，退出码与错误码表同步进 03。届时是一次**跨 kind 的契约变更**，须连测试与文档一起落地。
 - **已知缺口（明确记录，不隐藏）**：在补齐之前，调用方判定授权失败只能读 `error.message` 里的目标系统原文（原文保真，I4 保证可判）。
 
+### ADR-065 http:raw 补 OAuth2 client_credentials（令牌派生 + 进程内缓存 + 401 有界重取）
+
+- **背景**：ADR-059 把 HTTP 认证拆成"材料/派生/位置/前置/失败语义"五维，落地了静态材料那几维（basic / bearer / header / query / Jenkins crumb）。**派生类**一直缺：Confluence / Jira Cloud / 各类 SaaS 的服务账号走的是 `client_credentials`——客户端没有长期令牌，只有一对 client 凭据，access_token 要现换、会过期、会被吊销。没有这一维，"接入标准系统"在认证上就是断的。
+- **决策 1（能力边界）**：只做 `client_credentials`（`auth: oauth2`）。授权码/设备码/PKCE 都需要交互式浏览器，与"零交互、一次调用一个进程"（03 §2.1）冲突，不在本能力内。
+- **决策 2（参数面）**：`token_url`、`client_id`、`client_secret`、`scope`、`audience`、`client_auth`（`body`=client_secret_post / `basic`=client_secret_basic）、`token_params`（任意附加表单字段，Auth0 的 `audience`、SAP 的 `resource` 都能表达）。必填缺失 / `token_url` 非绝对 URL / 同时声明 `token`·`username`·`password` → **连接期 `BAD_ARGUMENT`**（fail-closed，I8）。
+- **决策 3（缓存与不落盘）**：令牌按 instance 缓存在**进程内**，`expires_in` 减 30s 余量；响应没给 `expires_in` 时按 300s。**不落盘、不共享**：loom 一次调用一个进程，进程即缓存域，"无隐藏状态"与凭据不进磁盘这两条优先级更高。代价必须说清：**跨 CLI 调用不复用令牌**，每次调用各取一次。
+- **决策 4（401 只重取一次）**：响应 401 且 `auth=oauth2` 时，作废本次所用令牌 → 重取 → **重发一次**。只重试一次是因为另一头也要守住：对端恒 401 时，循环重试就是自己打自己（ADR-009 的一次性语义）。重发后仍是 401 → 作为 `status:401` 的**数据**返回，`ok:true`。
+- **为什么不是别的**：
+  - **用 `golang.org/x/oauth2`**：它的 `clientcredentials` 只解决"取令牌"，401 重取、secret 脱敏、与现有 `http.Client`（不跟重定向、有界头、proxy/TLS 复用一份 Transport）的整合仍要自己写；而取令牌本身是"一个 form POST + 读 JSON"，属 §6.1.1 的"协议机械动作"级别。**若日后出现 refresh_token / PKCE 需求，再引库**（退出条件已写明）。
+  - **把令牌放进 `Authorization` 之外的位置**（query / 自定义头）：OAuth2 的 Bearer 语义就是该头；允许偏移只会造出"配了却不生效"的形态。
+  - **落盘做跨调用缓存**：等于让 loom 成为一个持有活凭据的代理，且要处理并发、过期、清理——与"薄宿主 + 无隐藏状态"直接冲突。
+- **归属**（§6.1.1）：令牌派生与 401 语义属**插件**（目标系统语义）；`http.Client`/TLS/proxy 仍是标准库；宿主零改动（参数走 `ConnConfig.Params`）。
+- **实测**：`docs/09-acceptance.md`「HTTP OAuth2 真实验证」。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/waylondev/loom/sdk/types"
@@ -39,7 +40,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.1.0"
+	version = "0.2.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -76,6 +77,20 @@ type authPlan struct {
 	query  map[string]string
 }
 
+// oauth2Plan 是 client_credentials 这一种授权的静态部分（ADR-065）。
+//
+// 只做一件事：拿一个 access_token，注入 `Authorization: Bearer <token>`。刷新、过期、
+// 401 重取都由实例在进程内管；不落盘、不共享（loom 每 instance 一进程，进程即缓存域）。
+type oauth2Plan struct {
+	tokenURL     string
+	clientID     string
+	clientSecret string
+	scope        string
+	audience     string
+	basicSecret  bool       // true = client_secret_basic（Authorization: Basic），false = 放在表单里
+	extra        url.Values // token_params：允许任意附加表单字段（Auth0 audience、SAP resource 等）
+}
+
 // instance 是一个 http 实例的请求上下文（base_url + 认证 + 网络客户端）。
 // 无连接语义（HTTP 是无状态协议），Connect 只做参数解析与客户端构造。
 type instance struct {
@@ -93,6 +108,11 @@ type instance struct {
 	// 属于最坏的一种——调用方以为声明过了。所以要么生效，要么连接期报错。
 	defHeaders map[string]string
 	defQuery   url.Values
+	// oauth2（client_credentials）的进程内令牌：只在 auth=oauth2 时非空。
+	oauth  *oauth2Plan
+	tokMu  sync.Mutex
+	tok    string
+	tokExp time.Time
 }
 
 // impl 实现 types.Handler（ADR-041 唯一接口）。
@@ -202,6 +222,17 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	oauth, osecrets, err := buildOAuth2(p)
+	if err != nil {
+		return nil, err
+	}
+	if oauth != nil {
+		// auth=oauth2 时不再叠加，否则会出现两个 Authorization 来源（后者静默覆盖前者）。
+		if len(auth.header) > 0 || len(auth.query) > 0 {
+			return nil, types.E(types.ErrBadArgument, "auth=oauth2 不能与 basic/bearer/header/query 同时声明")
+		}
+		secrets = append(secrets, osecrets...)
+	}
 
 	// instance 级默认头/查询参数：config 里的嵌套结构被宿主序列化成 JSON 字符串
 	// （session.connConfig 的平面化约定），这里解回来。声明错就连接期报错，不静默丢弃。
@@ -261,6 +292,7 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		auth:       auth,
+		oauth:      oauth,
 		preflight:  pre,
 		secrets:    secrets,
 		defHeaders: defHeaders,
@@ -358,6 +390,8 @@ func buildAuth(p map[string]string) (authPlan, []string, error) {
 
 	switch scheme {
 	case "", "none":
+	case "oauth2":
+		// 令牌由 oauth2Plan 负责（buildOAuth2 解析、token() 取用），这里不产生静态头。
 	case "basic":
 		user, pass := p["username"], p["password"]
 		if user == "" || pass == "" {
@@ -403,8 +437,163 @@ func buildAuth(p map[string]string) (authPlan, []string, error) {
 	return plan, secrets, nil
 }
 
-// ---- 请求执行 ----
+// buildOAuth2 解析 client_credentials 的声明面（ADR-065）。
+//
+// 只在 auth=oauth2 时返回非 nil：其余 auth 值一律返回 nil，不解析、不生效。
+// 必填项缺失 → BAD_ARGUMENT（fail-closed，不猜不退化，I8）。
+func buildOAuth2(p map[string]string) (*oauth2Plan, []string, error) {
+	if strings.ToLower(strings.TrimSpace(p["auth"])) != "oauth2" {
+		return nil, nil, nil
+	}
+	plan := &oauth2Plan{extra: url.Values{}}
+	// oauth2 只认 client_credentials 的四个键：混着 static token / 用户名密码 → 拒绝，
+	// 否则"配了却没生效"就会变成最难查的一类问题（ADR-059 的同一理由）。
+	if p["token"] != "" || p["username"] != "" || p["password"] != "" {
+		return nil, nil, types.E(types.ErrBadArgument,
+			"auth=oauth2 不接受 token / username / password（令牌由 token_url 派生）")
+	}
+	plan.tokenURL = strings.TrimSpace(p["token_url"])
+	plan.clientID = strings.TrimSpace(p["client_id"])
+	plan.clientSecret = p["client_secret"]
+	plan.scope = strings.TrimSpace(p["scope"])
+	plan.audience = strings.TrimSpace(p["audience"])
 
+	if plan.tokenURL == "" {
+		return nil, nil, types.E(types.ErrBadArgument, "auth=oauth2 需要 token_url")
+	}
+	if u, err := url.Parse(plan.tokenURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, nil, types.E(types.ErrBadArgument, "token_url 必须是绝对的 http(s) URL: "+plan.tokenURL)
+	}
+	if plan.clientID == "" || plan.clientSecret == "" {
+		return nil, nil, types.E(types.ErrBadArgument, "auth=oauth2 需要 client_id 与 client_secret")
+	}
+
+	switch v := strings.ToLower(strings.TrimSpace(p["client_auth"])); v {
+	case "", "body", "post", "client_secret_post":
+	case "basic", "header", "client_secret_basic":
+		plan.basicSecret = true
+	default:
+		return nil, nil, types.E(types.ErrBadArgument, "未知 client_auth: "+v+"（可用 body|basic）")
+	}
+
+	extra, err := queryFromConfig(p["token_params"])
+	if err != nil {
+		return nil, nil, err
+	}
+	plan.extra = extra
+
+	return plan, []string{plan.clientSecret}, nil
+}
+
+// token 返回可用的 access_token：缓存有效就复用，过期或为空就取一次。
+//
+// 过期判定留 30s 余量：在网络往返里过期的令牌等于没取（服务端时钟还不一定一致）。
+// 没有 expires_in 的响应按 300s 处理，并在下一条 401 时立刻重取（见 do）。
+func (in *instance) token(ctx context.Context) (string, error) {
+	in.tokMu.Lock()
+	defer in.tokMu.Unlock()
+	if in.tok != "" && time.Now().Before(in.tokExp) {
+		return in.tok, nil
+	}
+	tok, ttl, err := in.fetchToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	in.tok = tok
+	in.tokExp = time.Now().Add(ttl)
+	return tok, nil
+}
+
+// invalidateToken 作废指定令牌（只当作废的正是当前那个时才清，避免并发下把别人刚取的新令牌丢掉）。
+func (in *instance) invalidateToken(used string) {
+	in.tokMu.Lock()
+	defer in.tokMu.Unlock()
+	if in.tok == used {
+		in.tok, in.tokExp = "", time.Time{}
+	}
+}
+
+// fetchToken 走一次 token 端点。返回明文 token（**不进任何出参**）与有效期。
+//
+// 失败语义：非 2xx → CONNECT_FAILED + 端点原始响应体（OAuth2 的 error/error_description
+// 就是最好的文档，I4）；网络错误 → CONNECT_FAILED 原文。都不做重试（ADR-009）。
+func (in *instance) fetchToken(ctx context.Context) (string, time.Duration, error) {
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("client_id", in.oauth.clientID)
+	if in.oauth.scope != "" {
+		form.Set("scope", in.oauth.scope)
+	}
+	if in.oauth.audience != "" {
+		form.Set("audience", in.oauth.audience)
+	}
+	for k, vs := range in.oauth.extra {
+		for _, v := range vs {
+			form.Set(k, v)
+		}
+	}
+	if !in.oauth.basicSecret {
+		form.Set("client_secret", in.oauth.clientSecret)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.oauth.tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", 0, types.E(types.ErrBadArgument, err.Error())
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if in.oauth.basicSecret {
+		req.SetBasicAuth(in.oauth.clientID, in.oauth.clientSecret)
+	}
+
+	resp, err := in.client.Do(req)
+	if err != nil {
+		return "", 0, types.E(in.errCode(ctx), in.redact(err.Error()))
+	}
+	defer resp.Body.Close()
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if rerr != nil {
+		return "", 0, types.E(in.errCode(ctx), in.redact(rerr.Error()))
+	}
+	text := in.redact(string(raw))
+
+	var payload struct {
+		AccessToken string          `json:"access_token"`
+		TokenType   string          `json:"token_type"`
+		ExpiresIn   json.RawMessage `json:"expires_in"`
+		Error       string          `json:"error"`
+		ErrorDesc   string          `json:"error_description"`
+	}
+	_ = json.Unmarshal(raw, &payload) // 解析失败交给下面的分支报错，不吞
+
+	if resp.StatusCode/100 != 2 {
+		return "", 0, types.E(types.ErrConnectFailed,
+			"token_url 返回 "+strconv.Itoa(resp.StatusCode)+": "+text)
+	}
+	if payload.AccessToken == "" {
+		return "", 0, types.E(types.ErrConnectFailed,
+			"token_url 响应缺少 access_token: "+text)
+	}
+	// token_type 只用于校验：OAuth2 规定 Bearer，给了别的类型说明不是我们理解的接口。
+	if payload.TokenType != "" && !strings.EqualFold(payload.TokenType, "bearer") {
+		return "", 0, types.E(types.ErrConnectFailed,
+			"token_url 返回了非 Bearer 令牌（token_type="+payload.TokenType+"）")
+	}
+
+	ttl := 300 * time.Second
+	if len(payload.ExpiresIn) > 0 {
+		var secs float64
+		if err := json.Unmarshal(payload.ExpiresIn, &secs); err == nil && secs > 0 {
+			ttl = time.Duration(secs) * time.Second
+		}
+	}
+	if ttl > 30*time.Second {
+		ttl -= 30 * time.Second // 提前作废，避免"送出时刚好过期"
+	}
+	return payload.AccessToken, ttl, nil
+}
+
+// ---- 请求执行 ----
 func (in *instance) do(ctx context.Context, method string, params map[string]any) (any, error) {
 	maxBytes, err := maxBytesOf(params)
 	if err != nil {
@@ -415,9 +604,31 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 		return nil, err
 	}
 
+	retried := false // OAuth2 的 401 只允许重取+重发各一次
+
 	resp, err := in.client.Do(req)
 	if err != nil {
 		return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+	}
+	// 401 的 OAuth2 语义是"令牌不被接受"（过期/被吊销/发错受众）。只重取一次、只重发一次：
+	// 不重试的话，长驻进程里一个短寿命令牌就把后续所有调用锁死；循环重试则是另一个极端
+	// （对端一直 401 时会打成 DoS，ADR-009 的一次性语义也不允许）。
+	if resp.StatusCode == http.StatusUnauthorized && in.oauth != nil && !retried {
+		used := req.Header.Get("Authorization")
+		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+		_ = resp.Body.Close()
+		if len(used) > len("Bearer ") {
+			in.invalidateToken(strings.TrimPrefix(used, "Bearer "))
+		}
+		req2, redacted2, berr := in.buildRequest(ctx, method, params)
+		if berr != nil {
+			return nil, berr
+		}
+		resp, err = in.client.Do(req2)
+		if err != nil {
+			return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+		}
+		redacted, retried = redacted2, true
 	}
 	defer resp.Body.Close()
 
@@ -519,6 +730,14 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	}
 	for k, v := range in.auth.header { // 认证头覆盖 agent 传入的同名头（凭据归插件）
 		req.Header.Set(k, v)
+	}
+	if in.oauth != nil {
+		// 令牌在这里取（懒取 + 进程内缓存）；取不到就是本次调用的失败，绝不发一个没有凭据的请求。
+		tok, terr := in.token(ctx)
+		if terr != nil {
+			return nil, "", terr
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
 	if in.preflight == "jenkins-crumb" && method != http.MethodGet && method != http.MethodHead {

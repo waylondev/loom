@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,6 +141,201 @@ func TestAuthSchemes(t *testing.T) {
 					c.desc, got.Header, got.URL.Query())
 			}
 		})
+	}
+}
+
+// ---- OAuth2 client_credentials（ADR-065）----
+
+// oauthFixture 是一个极小的授权服务器 + 受保护 API，令牌"只认最新的那个"——
+// 用它才能既验缓存命中，又验 401 后重取一次（旧令牌被吊销就是这个形状）。
+type oauthFixture struct {
+	api    *httptest.Server
+	token  *httptest.Server
+	mu     sync.Mutex
+	issued int // 已被发出的令牌代数
+	calls  int // 受保护端点被调用次数
+}
+
+func newOAuthFixture(t *testing.T) *oauthFixture {
+	f := &oauthFixture{}
+	f.token = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Form.Get("grant_type") != "client_credentials" ||
+			r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "sec" ||
+			r.Form.Get("scope") != "api.read" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"bad form"}`))
+			return
+		}
+		f.issued++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"tok-` + strconv.Itoa(f.issued) + `","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(f.token.Close)
+
+	f.api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		want := "Bearer tok-" + strconv.Itoa(f.issued)
+		f.calls++
+		f.mu.Unlock()
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(f.api.Close)
+	return f
+}
+
+func (f *oauthFixture) connect(t *testing.T, extra map[string]string) *loomtest.Host {
+	t.Helper()
+	params := map[string]string{
+		"base_url":      f.api.URL,
+		"auth":          "oauth2",
+		"token_url":     f.token.URL + "/token",
+		"client_id":     "cid",
+		"client_secret": "sec",
+		"scope":         "api.read",
+	}
+	for k, v := range extra {
+		params[k] = v
+	}
+	h := loomtest.New(map[string]any{"*": &impl{insts: map[string]*instance{}}})
+	if err := h.Connect(context.Background(), "t", types.ConnConfig{Params: params}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	return h
+}
+
+// TestOAuth2ClientCredentials：取一次令牌、注入 Bearer、进程内缓存（第二次不再取）。
+func TestOAuth2ClientCredentials(t *testing.T) {
+	f := newOAuthFixture(t)
+	h := f.connect(t, nil)
+	ctx := context.Background()
+
+	res, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/x"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if st := res.(map[string]any)["status"]; st != 200 {
+		t.Fatalf("status=%v（令牌没被接受）", st)
+	}
+	if _, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/x"}); err != nil {
+		t.Fatalf("Invoke#2: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.issued != 1 {
+		t.Fatalf("取令牌 %d 次，应为 1（缓存未生效）", f.issued)
+	}
+	if f.calls != 2 {
+		t.Fatalf("API 被调用 %d 次，应为 2", f.calls)
+	}
+}
+
+// TestOAuth2RetryOnceOn401：令牌被吊销（服务端只认最新）→ 401 → 重取一次 → 成功；且只重试一次。
+func TestOAuth2RetryOnceOn401(t *testing.T) {
+	f := newOAuthFixture(t)
+	h := f.connect(t, nil)
+	ctx := context.Background()
+
+	if _, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/x"}); err != nil {
+		t.Fatalf("首调: %v", err)
+	}
+	f.mu.Lock()
+	f.issued += 3 // 让缓存的 tok-1 变成旧令牌（等价于被吊销）
+	f.mu.Unlock()
+
+	res, err := h.Invoke(ctx, "t", "http.get", map[string]any{"path": "/x"})
+	if err != nil {
+		t.Fatalf("401 后重试: %v", err)
+	}
+	if st := res.(map[string]any)["status"]; st != 200 {
+		t.Fatalf("重试后 status=%v，应为 200", st)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.issued != 5 { // 1 次首取 + 1 次重取；401 那次不产生令牌
+		t.Fatalf("令牌代数=%d，应恰好重取一次（1+1 次取用，代数为 5 只因步进 3）", f.issued)
+	}
+	if f.calls != 3 { // 首调 1 + 401 1 + 重发 1
+		t.Fatalf("API 调用 %d 次，应为 3（401 后只重发一次）", f.calls)
+	}
+}
+
+// TestOAuth2Always401Stops：对端一直 401 时不能让调用变慢/变长——只重发一次就返回 status=401。
+func TestOAuth2Always401Stops(t *testing.T) {
+	f := newOAuthFixture(t)
+	// 受保护端点恒 401
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.calls++
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	h := f.connect(t, nil)
+
+	res, err := h.Invoke(context.Background(), "t", "http.get", map[string]any{"path": "/x"})
+	if err != nil {
+		t.Fatalf("401 是数据不该是错误: %v", err)
+	}
+	if st := res.(map[string]any)["status"]; st != 401 {
+		t.Fatalf("status=%v，应为 401", st)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls != 2 {
+		t.Fatalf("API 调用 %d 次，应为 2（重试有界）", f.calls)
+	}
+}
+
+// TestOAuth2TokenEndpointError：token 端点 4xx → CONNECT_FAILED + 端点原文（I4）。
+func TestOAuth2TokenEndpointError(t *testing.T) {
+	f := newOAuthFixture(t)
+	h := f.connect(t, map[string]string{"client_secret": "wrong"})
+	_, err := h.Invoke(context.Background(), "t", "http.get", map[string]any{"path": "/x"})
+	if err == nil {
+		t.Fatal("错误凭据应当失败")
+	}
+	te, ok := err.(*types.PluginError)
+	if !ok || te.Code != types.ErrConnectFailed {
+		t.Fatalf("错误码=%v，应为 CONNECT_FAILED", err)
+	}
+	if !strings.Contains(te.Message, "invalid_client") || !strings.Contains(te.Message, "400") {
+		t.Fatalf("message 应含端点原文与状态码: %s", te.Message)
+	}
+}
+
+// TestOAuth2MissingFields：缺 token_url / client_id / client_secret → 连接期 BAD_ARGUMENT（fail-closed）。
+func TestOAuth2MissingFields(t *testing.T) {
+	cases := []map[string]string{
+		{"auth": "oauth2", "base_url": "https://x.test", "client_id": "c", "client_secret": "s"},
+		{"auth": "oauth2", "base_url": "https://x.test", "token_url": "https://t.test/tok", "client_secret": "s"},
+		{"auth": "oauth2", "base_url": "https://x.test", "token_url": "https://t.test/tok", "client_id": "c"},
+		{"auth": "oauth2", "base_url": "https://x.test", "token_url": "t.test/tok", "client_id": "c", "client_secret": "s"},
+	}
+	for i, p := range cases {
+		if _, err := newInstance(types.ConnConfig{Params: p}); err == nil {
+			t.Fatalf("case %d 应当报错", i)
+		} else if te, ok := err.(*types.PluginError); !ok || te.Code != types.ErrBadArgument {
+			t.Fatalf("case %d 错误码应为 BAD_ARGUMENT: %v", i, err)
+		}
+	}
+}
+
+// TestOAuth2ExcludesOtherSchemes：oauth2 与 basic/bearer 同声明 → 拒绝（两个 Authorization 来源）。
+func TestOAuth2ExcludesOtherSchemes(t *testing.T) {
+	_, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"auth": "oauth2", "base_url": "https://x.test", "token_url": "https://t.test/tok",
+		"client_id": "c", "client_secret": "s", "token": "TOK",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "不接受 token") {
+		t.Fatalf("应拒绝叠加认证: %v", err)
 	}
 }
 

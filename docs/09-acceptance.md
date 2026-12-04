@@ -1560,6 +1560,20 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 复现资产（`dist/` 已 gitignore）：`kafka-acl.properties`、`kafka-acl-start.sh`、`kafka-acl-setup.sh`、`admin-client.properties`。验证完成后 broker 已恢复原 `kafka-sasl.properties`（无 ACL），并复查 `mq publish` 正常。
 
+## HTTP OAuth2 真实验证（ADR-065，2026-12-04）
+
+两侧都用**公网真实服务**：令牌端点是 Duende IdentityServer 演示实例（`https://demo.duendesoftware.com/connect/token`，公开的 `client_credentials` 客户端 `m2m`/`secret`），业务端点用 `https://httpbingo.org`（回显请求头）与 `https://demo.duendesoftware.com`（自带 401/403 语义）。插件 `http:raw` 0.2.0。
+
+| 项 | 配置 / 操作 | 结果 |
+|---|---|---|
+| 令牌派生 + 注入 | `auth: oauth2`，`GET /headers` | `status:200`；httpbingo 回显里 **`Authorization: Bearer eyJ…`** 就是刚换到的 access_token（RS256 JWT，`aud:api`、`client_id:m2m`） |
+| 缓存生效（进程内） | 同一次插件进程内连打两次 | 单测断言"取令牌 1 次、业务端点 2 次"；**跨 CLI 调用不复用**（一次调用一个进程，实测每次都各取一次令牌，约 +2.3s） |
+| 错误凭据 | `client_secret: definitely-wrong` | `CONNECT_FAILED` / exit 5，`token_url 返回 400: {"error":"invalid_client"}`——端点原文 + 状态码，无友好化包装 |
+| 401 有界重试 | `GET /status/401`（恒 401） | `ok:true` + `status:401`（4xx 是数据）；`duration_ms:5964` vs 同实例 `GET /status/200` 的 `2457`——**恰好两倍**，即"重取令牌 + 重发一次"后停手，不是循环 |
+| 配置越界 | `auth: oauth2` 同时给 `token` / 缺 `token_url` / `token_url` 非绝对 URL | 连接期 `BAD_ARGUMENT`（单测覆盖 4 组 + 叠加认证 1 组） |
+
+**一个必须讲清的代价**（已写进 ADR-065 与 README）：令牌缓存的作用域是**一个插件进程**。loom 的"一次调用一个进程、无隐藏状态"决定了两次 `loom http get` 之间不共享令牌，因此每次调用都各取一次。要在多次调用间摊薄，需要长驻会话能力（尚未提供）。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
