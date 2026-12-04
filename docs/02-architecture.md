@@ -852,6 +852,22 @@ instances:
 
 > `insts` 与 crumb 是本插件仅有的两处共享可变状态；本机无 cgo 工具链（`-race` 跑不了），故 CI 对 `plugins/http` 单独跑 `go test -race`。
 
+#### 公网实测（2026-12-04，`dist/loom.exe` + 已安装插件，真实 TLS）
+
+对公共 API 打 20 个用例，20/20 通过（httpbingo / api.github.com / jsonplaceholder）：
+
+| 覆盖面 | 用例与断言 |
+|---|---|
+| 正常读 + JSON | `/get?a=1&b=2&b=3`（数组展开）、GitHub `/repos/golang/go`（6,116 B 全量解析）、`/todos/1` |
+| 状态码是数据 | `/status/404`、GitHub 404（`json.message="Not Found"`）、错误密码 basic → **401 且 `ok:true`** |
+| 不跟随重定向 | `/redirect/1` → `302` + `headers.location=/get` |
+| 认证三位置 | basic 正确→200 / 错误→401、bearer→`/bearer` 回显、query→`args.api_key` 落位且 `request.url` 脱敏为 `***` |
+| 压缩与截断 | `/gzip`（Go 自动解压）、`/stream-bytes/4096` + `max_bytes=100` → `truncated:true size:100` |
+| 写路径 | POST（JSON 体 + 自定义头回显）、PATCH（表单体需显式 `--content-type`，否则服务端按 JSON 解析→400）、DELETE、HEAD（`size:0`）、`/posts`→201 |
+| 失败分类 | 不可解析域名→`CONNECT_FAILED` exit 5、`/delay/3` + `--timeout 1s`→`TIMEOUT` exit 6 |
+
+> 唯一"非预期"结果是 PATCH 表单体：默认 `Content-Type: application/json`（有 body 无声明时的约定）导致服务端按 JSON 解析而 400。这不是 bug，而是默认值的代价——显式 `--content-type` 即 200，已在能力描述里写明。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
