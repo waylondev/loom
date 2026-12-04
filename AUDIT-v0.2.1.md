@@ -1,5 +1,12 @@
 # loom v0.2.1 真实后端验证与收尾审计（2026-12-04）
 
+> **更正（2026-12-04，v0.2.2 之后）**：本报告把"Kafka SASL/TLS、Redis ACL/TLS"写成了缺口，
+> 措辞不准确。实际是**实现早就在**（`mq-kafka.buildDialer` 支持 `tls/tls_ca/sasl_mechanism
+> plain|scram-sha-256|scram-sha-512`；`db-redis` 支持 `rediss://` 与 URL 内 `user:pass`），
+> 缺的是**真实 broker 作证**。Kafka 的 TLS(CA)、TLS(skip-verify)、SASL/PLAIN、SCRAM-SHA-256
+> 已于当日用本机 SASL_SSL broker 全部实测通过，记录见 `docs/09-acceptance.md`
+> 「Kafka 安全层真实验证」；Redis 仍待 Redis 6+ 实例，原因与计划同节末尾。
+
 > 承接 `AUDIT-v0.2.0.md`（能力清单与公网矩阵）。本轮只做三件事：**用真实服务端补齐
 > 四个"仅自省未实测"的驱动**、**复检源码↔源码一致性**、**把复检发现的一个真缺陷修掉**。
 > 版本：`0.2.1`；宿主二进制 7,276,544 B（<10MB）；11 插件 / 37 能力不变。
