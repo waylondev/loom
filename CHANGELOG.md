@@ -24,6 +24,9 @@
   `HTTP(S)_PROXY`、`NO_PROXY` 纳入 `MinimalEnv` 白名单——否则插件进程看不到企业代理，
   "沿用环境"无从生效（表现为全部超时）。
 - **明确不做并记录触发条件**：NTLM/Negotiate、Digest、OAuth2 refresh、cookie 会话登录。
+- **instance 级默认头/查询参数**：`config.headers` / `config.query` 连接期解析、逐请求覆盖；
+  坏 JSON 连接期报错。起因是实测发现"写进 config 的 headers 被静默忽略"——
+  GitHub 的 `Accept` / `X-GitHub-Api-Version`、内网网关的 `X-*` 都需要这一层。
 
 ## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 

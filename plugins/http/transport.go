@@ -87,6 +87,12 @@ type instance struct {
 	crumb      string     // 已取得的前置令牌（进程内缓存，仅本 instance）
 	crumbMu    sync.Mutex // 保护 crumb/crumbField：并发写会在 -race 下报数据竞争
 	secrets    []string
+	// defHeaders / defQuery 是 instance 级的默认请求头与查询参数（config 里声明，逐请求可覆盖）。
+	// 存在的理由：GitHub 要 Accept + X-GitHub-Api-Version、内网网关常要 X-*，这类
+	// "整站一致"的头不该让 agent 每次调用都手抄一遍；而写进 config 却不生效，
+	// 属于最坏的一种——调用方以为声明过了。所以要么生效，要么连接期报错。
+	defHeaders map[string]string
+	defQuery   url.Values
 }
 
 // impl 实现 types.Handler（ADR-041 唯一接口）。
@@ -197,6 +203,17 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 		return nil, err
 	}
 
+	// instance 级默认头/查询参数：config 里的嵌套结构被宿主序列化成 JSON 字符串
+	// （session.connConfig 的平面化约定），这里解回来。声明错就连接期报错，不静默丢弃。
+	defHeaders, err := headerMapFromConfig(p["headers"])
+	if err != nil {
+		return nil, err
+	}
+	defQuery, err := queryFromConfig(p["query"])
+	if err != nil {
+		return nil, err
+	}
+
 	pre := strings.ToLower(strings.TrimSpace(p["preflight"]))
 	switch pre {
 	case "", "none":
@@ -243,9 +260,11 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 			// 不跟随重定向：3xx 是数据，跳不跳归 agent（ADR-059）。
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		auth:      auth,
-		preflight: pre,
-		secrets:   secrets,
+		auth:       auth,
+		preflight:  pre,
+		secrets:    secrets,
+		defHeaders: defHeaders,
+		defQuery:   defQuery,
 	}, nil
 }
 
@@ -451,6 +470,14 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	if err != nil {
 		return nil, "", err
 	}
+	for k, vs := range in.defQuery { // instance 默认参数：逐请求声明优先
+		if _, exists := q[k]; exists {
+			continue
+		}
+		for _, v := range vs {
+			q.Add(k, v)
+		}
+	}
 	for k, v := range in.auth.query { // 认证参数覆盖同名业务参数
 		q.Set(k, v)
 	}
@@ -476,6 +503,9 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	hdr, err := headerMap(params["headers"])
 	if err != nil {
 		return nil, "", err
+	}
+	for k, v := range in.defHeaders { // instance 默认头：逐请求声明优先（请求后写覆盖）
+		req.Header.Set(k, v)
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
@@ -544,6 +574,35 @@ func (in *instance) ensureCrumb(ctx context.Context, req *http.Request) error {
 }
 
 // ---- 入参归一 ----
+
+// decodeConfigJSON 解 config 里的 JSON 字符串值（宿主把嵌套结构平面化成 JSON）。
+// 空值 → nil（未声明）；解析失败 → BAD_ARGUMENT + 原始语法错误（I4）。
+func decodeConfigJSON(raw string) (any, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return nil, types.E(types.ErrBadArgument, err.Error())
+	}
+	return v, nil
+}
+
+func headerMapFromConfig(raw string) (map[string]string, error) {
+	v, err := decodeConfigJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	return headerMap(v)
+}
+
+func queryFromConfig(raw string) (url.Values, error) {
+	v, err := decodeConfigJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	return encodeQuery(v)
+}
 
 func maxBytesOf(params map[string]any) (int, error) {
 	v, ok := params["max_bytes"]

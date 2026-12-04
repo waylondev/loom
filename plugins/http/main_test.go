@@ -559,6 +559,58 @@ func TestProxyNoneIgnoresEnv(t *testing.T) {
 	}
 }
 
+// ---- instance 级默认头/查询：必须生效，且逐请求可覆盖 ----
+
+func TestInstanceDefaults(t *testing.T) {
+	var got *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL,
+		"headers":  `{"X-Inst":"1","Accept":"application/vnd.github+json"}`,
+		"query":    `{"format":["json"]}`,
+	}})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	// 1) 默认生效（agent 不必每次手抄）
+	if _, err := in.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.Get("X-Inst") != "1" || got.Header.Get("Accept") != "application/vnd.github+json" {
+		t.Fatalf("instance 默认头未生效: %v", got.Header)
+	}
+	if got.URL.Query().Get("format") != "json" {
+		t.Fatalf("instance 默认 query 未生效: %v", got.URL.RawQuery)
+	}
+
+	// 2) 逐请求声明优先
+	if _, err := in.do(context.Background(), http.MethodGet, map[string]any{
+		"path":    "/p",
+		"headers": map[string]any{"X-Inst": "2"},
+		"query":   map[string]any{"format": "raw"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.Get("X-Inst") != "2" || got.Header.Get("Accept") != "application/vnd.github+json" {
+		t.Fatalf("逐请求未覆盖默认头: %v", got.Header)
+	}
+	if got.URL.Query().Get("format") != "raw" {
+		t.Fatalf("逐请求未覆盖默认 query: %v", got.URL.RawQuery)
+	}
+
+	// 3) config 里写坏 JSON → 连接期报错（不静默）
+	_, err = newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "headers": `{"X-Inst":`,
+	}})
+	assertCode(t, err, types.ErrBadArgument)
+}
+
 // ---- 连接复用：截断不许把 keep-alive 赔进去 ----
 
 // 截断后若不把 body 读干净，Transport 只能丢弃连接：每次截断都重新握手（TLS 下最贵）。
