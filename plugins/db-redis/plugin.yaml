@@ -1,0 +1,15 @@
+# loom-plugin-db-redis 的作者侧工程文件（04 §3.7 / ADR-048）。
+# 这些字段参与安装期对账：与二进制内 manifest 不一致 -> MANIFEST_MISMATCH。
+apiVersion: loom/v1
+kind: db
+driver: redis
+binary: loom-plugin-db-redis
+version: 0.3.0
+sdkVersion: 0.2.0
+description: Redis（go-redis；命令原样下发 + SCAN + pipeline）
+capabilities:
+  - db.query
+  - db.write
+  - db.schema
+  - db.scan
+  - db.pipeline

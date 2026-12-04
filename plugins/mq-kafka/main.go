@@ -37,7 +37,7 @@ const (
 	kind       = "mq"
 	driver     = "kafka"
 	version    = "0.2.1"
-	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
+	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
 	maxMessages = 1000

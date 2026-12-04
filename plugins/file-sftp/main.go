@@ -32,7 +32,7 @@ const (
 	kind       = "file"
 	driver     = "sftp"
 	version    = "0.2.1"
-	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
+	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
@@ -591,7 +591,16 @@ func manifestJSON() manifest {
 		// 不再出现 `if kind == "file"`——换任何带路径的 kind 都走同一条路径。
 		WriteCapabilities: []string{"file.write", "file.delete", "file.rename", "file.mkdir", "file.chmod"},
 		Boundaries: []manifestBound{
-			{Param: "path", Source: "root"},
+			// capability 留空 = 该 kind 的全部能力（ADR-043），所以带着 path 的七个能力逐个声明；
+			// rename 没有 path 参数（只有 from/to），不能吃这条全局声明，否则
+			// `plugin check --strict` 的 boundary-param 会如实报"边界永不生效"（09 §6.2）。
+			{Capability: "file.list", Param: "path", Source: "root"},
+			{Capability: "file.open", Param: "path", Source: "root"},
+			{Capability: "file.write", Param: "path", Source: "root"},
+			{Capability: "file.delete", Param: "path", Source: "root"},
+			{Capability: "file.stat", Param: "path", Source: "root"},
+			{Capability: "file.mkdir", Param: "path", Source: "root"},
+			{Capability: "file.chmod", Param: "path", Source: "root"},
 			// rename 两个参数都在 root 内：一条能力可声明多个边界参数（ADR-045）。
 			{Capability: "file.rename", Param: "from", Source: "root"},
 			{Capability: "file.rename", Param: "to", Source: "root"},

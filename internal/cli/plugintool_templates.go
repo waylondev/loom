@@ -515,7 +515,7 @@ func pluginExampleYAML(kind, driver string) string {
 	}
 	src := `# 完整声明面示例（04 §3 / ADR-043/044/045/046）。init 生成的 plugin.yaml 只是
 # 索引；真正的 manifest 由插件的 ` + "`validate`" + ` 子命令输出（见 main.go 的 buildManifest）。
-apiVersion: v1
+apiVersion: loom/v1
 kind: {KIND}
 driver: {DRIVER}
 binary: loom-plugin-{KIND}-{DRIVER}

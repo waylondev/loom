@@ -1,0 +1,13 @@
+# loom-plugin-db-file 的作者侧工程文件（04 §3.7 / ADR-048）。
+# 这些字段参与安装期对账：与二进制内 manifest 不一致 -> MANIFEST_MISMATCH。
+apiVersion: loom/v1
+kind: db
+driver: file
+binary: loom-plugin-db-file
+version: 0.1.0
+sdkVersion: 0.2.0
+description: SQLite 数据库（database/sql；SQL 原样下发，不切分不改写）
+capabilities:
+  - db.query
+  - db.write
+  - db.schema
