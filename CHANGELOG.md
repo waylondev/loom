@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.2.3 — Redis 连接面：自定义 CA、skip-verify 与 Cluster（ADR-062）（2026-12-04）
+
+- **`db:redis` 新增连接参数**（宿主零改动，参数走 `ConnConfig.Params`）：
+  - `tls`：`true` / `false` / `skip-verify`，与 `mq:kafka` 同名同义；不写则由 DSN 的 `rediss://` 决定。
+  - `tls_ca`：PEM 文件路径 → `x509.CertPool`，企业自建 CA / 自签证书不再需要灌系统信任库。
+  - `cluster`：多地址 DSN（`rediss://u:p@h1:6379,h2:6379,h3:6379/0`）→ `redis.NewClusterClient`。
+    地址不足两个、或裸多地址 DSN → `BAD_ARGUMENT`，不做自动探测、不退化。
+- **修掉一个静默缺陷**：`db.scan` 在集群上原本只扫一个分片（`ClusterClient` 没有集群级 SCAN，
+  `Cmdable.Scan` 落到随机节点），6 个键只回 3 个且 `done:true`。改为 `ForEachMaster` 逐分片扫描，
+  新增入参 `node` 与出参 `node`/`nodes`，分片按地址排序保证跨调用稳定，`done` 仅在最后一个分片结束时为真。
+- **实测**（Linux 云主机，Redis 6.0.16）：`tls_ca`（系统信任库**不含**该 CA）→ `PING` 通；
+  `skip-verify` → 通；只给 `rediss://` 不给 CA → `x509: certificate signed by unknown authority`；
+  三主分片 TLS 集群 → 跨分片写 6 键 `affected:6`、`db.scan --node 0/1/2` 取回全部 6 键、`--node 9` →
+  `BAD_ARGUMENT`、跨槽 `MGET` → `CROSSSLOT` 原文、集群 `db.pipeline` 2/2 成功；
+  多地址但不加 `cluster` → `MOVED`（说明开关必须显式）。记录见 `docs/09-acceptance.md`。
+- **实测发现的两个真实约束**（已写入 ADR-062 与 README）：集群账号需 `+cluster` 权限（否则 `CONNECT_FAILED`
+  报 `NOPERM … 'cluster' command`）；集群 `db.scan` 必须按 `node` 翻页。
+
 ## v0.2.2 — 客户端完整性：db.query 显式上限（ADR-061）（2026-12-04）
 
 - **`db.query` 增 `--max-rows`**（`max_rows`，0=不限）：读满即停，出参恒定带 `truncated`。

@@ -217,7 +217,19 @@ instances:
     plugin: "db:redis"
     config:
       dsn: "rediss://default:pass@xxx.upstash.io:6379"
+  # 企业自建 CA + 三分片 TLS 集群（ADR-062）：
+  cache-cluster:
+    plugin: "db:redis"
+    config:
+      dsn: "rediss://app:pass@10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000/0"
+      cluster: true
+      tls: true
+      tls_ca: "C:/certs/company-ca.pem"   # 不给就只认系统信任库；联调可用 tls: skip-verify
 ```
+
+> Redis 连接参数：`tls`（`true`/`false`/`skip-verify`，与 Kafka 同名同义）、`tls_ca`（PEM 路径）、
+> `cluster`（多地址 DSN + `cluster: true`）。集群账号需要 `+cluster` 权限，否则建拓扑时就报
+> `NOPERM`；集群下 `db.scan` 需按 `node`（0..nodes-1）逐分片遍历，`done` 只在最后一个分片结束时为真。
 
 > `config` 下的键**原样平铺成插件的 `ConnConfig.Params`**，不要写成 `config.params` 再嵌套一层
 > （插件只会看到一个叫 `params` 的 JSON 字符串）。`root` 是例外：它写在**实例级**（`root:` 与

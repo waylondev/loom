@@ -12,7 +12,7 @@ import (
 // version 在构建期注入（-ldflags "-X main.version=..." 未必可用，内联默认即可）。
 // 这里必须是**当前发布版本**：release-package.sh 的 auto 模式直接读这一行，
 // 源码里写着旧版本、产物却叫新版本，是本仓库曾经踩过的坑（v0.1.8 的二进制报 0.1.7）。
-var version = "0.2.2"
+var version = "0.2.3"
 
 // newVersionCmd: `loom version`（豁免命令：instance/plugin 空串，03 §2.3）
 func newVersionCmd() *cobra.Command {

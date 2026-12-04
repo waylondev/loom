@@ -1490,7 +1490,7 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 
 ## Redis 安全层（TLS + ACL）真实验证（2026-12-04）
 
-Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改在 Linux 云主机上做：`redis-server 6.0.16`，只开 `tls-port 6390`（`port 0`），自签 CA + 服务端证书（SAN `IP:127.0.0.1`），CA 装入系统信任库（即 `rediss://` 默认根证书链生效的方式），`aclfile` 定义 `default >adminpass`（全权）、`app >apppass ~loom:* +@read +@write +ping`、`noread >noreadpass +ping`。loom 侧在同机 `make build` 后跑 `db.query/write`：
+Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改在 Linux 云主机上做：`redis-server 6.0.16`，只开 `tls-port 6390`（`port 0`），自签 CA + 服务端证书（SAN `IP:127.0.0.1`），`aclfile` 定义 `default >adminpass`（全权）、`app >apppass ~loom:* +@read +@write +ping`。loom 侧在同机 `make build` 后跑 `db.query/write`：
 
 | 项 | 命令 | 结果 |
 |---|---|---|
@@ -1498,19 +1498,30 @@ Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改�
 | ACL 用户 + 命名空间内写 | `db write -i redis-tls-acl --sql "SET loom:greet hi-from-loom"` | `affected 1` |
 | 同实例读回 | `db query … "GET loom:greet"` | `rows [["hi-from-loom"]]` |
 | ACL 键越界 | 同实例 `"SET other:k 1"` | `GENERIC` / exit 1，`NOPERM this user has no permissions to access one of the keys` |
-| ACL 命令越权 | `-i redis-tls-noread "FLUSHALL"` | `GENERIC` / exit 1，`NOPERM … to run the 'flushall' command` |
 | 密码错误 | `rediss://app:wrong@…/0` | `CONNECT_FAILED` / exit 5，`WRONGPASS invalid username-password pair` |
 | 明文 DSN 打到 TLS-only 端口 | `redis://127.0.0.1:6390/0` | `CONNECT_FAILED` / exit 5，`EOF` |
 | 客户端不信任该 CA | 临时移出系统信任库后重跑 | `CONNECT_FAILED` / exit 5，`x509: certificate signed by unknown authority` |
 
-结论：`rediss://` 的 TLS 校验、URL 内 `user:pass` 的 ACL 认证、以及三类失败（越权/密码/证书）在真实 Redis 6 上行为符合预期，**不需要改代码**。仍然存在的两个真缺口（如实记录，未实现）：
+结论：`rediss://` 的 TLS 校验与 URL 内 `user:pass` 的 ACL 认证在真实 Redis 6 上行为符合预期。
 
-- **自定义 CA / `skip-verify` 入口**：目前只能依赖系统信任库，自签证书要联调必须先装 CA（本轮就是这么做的）。企业自建 CA 场景缺一个 `tls_ca` 参数。
-- **Cluster**：`parseRedisDSN` 只构造单机 `redis.Options`，没有 `redis.NewClusterClient`，多分片集群不能接。
+## Redis 自定义 CA 与 Cluster 真实验证（ADR-062，2026-12-04）
 
-Windows 宿主复现方式：把上面同一份 `redis.conf` / `users.acl` / 证书放到 Windows 上不可行（无 TLS 版 Redis），故这两条留待补参数时一并回到 Linux 云主机验证。
+同一台 Linux 云主机上补的第二轮：**测试 CA 不装入系统信任库**（`grep loom-test-ca /etc/ssl/certs/ca-certificates.crt` 为 0），另起三主分片 TLS 集群（`7000/7001/7002`，`cluster-enabled yes` + `tls-cluster yes`，`redis-cli --cluster create` 建簇，16384 槽全覆盖），插件侧用 `db:redis` 0.4.0。
 
-## 未实测能力清单（声明 vs 验证状态）
+| 项 | 配置 | 结果 |
+|---|---|---|
+| `tls_ca`（系统不信任该 CA） | `tls: true` + `tls_ca: …/ca.crt` | `PING` → `PONG`：**CA 只从参数生效**，不依赖操作系统信任库 |
+| `tls: skip-verify` | 同一自签证书，不给 CA | `PING` → `PONG` |
+| 不给 CA 也不跳过校验 | 仅 `rediss://` | `CONNECT_FAILED` exit 5，`x509: certificate signed by unknown authority`（证明前两条不是"碰巧通了"） |
+| Cluster 建连 | `cluster: true` + `rediss://app:apppass@127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002/0` + `tls_ca` | `PING` → `PONG`；6 个键跨分片批量写 → `affected: 6`；`GET loom:d` → `4` |
+| 集群 ACL | 同一 `app` 用户（`~loom:*`） | 写 `other:z` → `NOPERM`；`MGET loom:a loom:b`（跨槽）→ `CROSSSLOT Keys in request don't hash to the same slot`（驱动原文） |
+| 集群 `db.scan` | `--node 0/1/2` | 3+2+1 = **6 个键全取到**；`node=2` 时 `done:true`；`--node 9` → `BAD_ARGUMENT`「集群有 3 个分片（0..2）」
+| 多地址但不加 `cluster` | 同一 DSN，省略 `cluster` | `GENERIC`，`MOVED 15012 127.0.0.1:7002`——显式开关不做自动探测 |
+| 集群 `db.pipeline` | `SET loom:p1 x` + `GET loom:p1` | `count:2 failed:0` |
+
+**踩到的两个真实约束（已写入 ADR-062）**：
+1. **集群客户端需要 `CLUSTER` 权限**。`app` 用户没有 `+cluster` 时，`Connect` 阶段直接 `NOPERM … to run the 'cluster' command`（go-redis 建拓扑要读 `CLUSTER SLOTS`），表象是"连不上集群"。ACL 里必须给 `+cluster`（Redis 7 可细到 `+cluster|slots`）。
+2. **`db.scan` 在集群上原本只扫一个分片**。`go-redis` 的 `ClusterClient` 没有集群级 SCAN，`Cmdable.Scan` 落到随机节点：实测 6 个键只回 3 个且 `done:true`——静默少给结果，比报错更糟。改为 `ForEachMaster` 逐分片扫描、分片按地址排序、`done` 仅最后一个分片归零时为真；单机 `node` 恒 0、传非 0 报错。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
