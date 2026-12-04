@@ -1,0 +1,12 @@
+# loom-plugin-http-raw 的作者侧工程文件（04 §3.7 / ADR-048）。
+# 这些字段参与"安装期对账"：与二进制内 manifest 不一致 → MANIFEST_MISMATCH，装不进去。
+apiVersion: loom/v1
+kind: http
+driver: raw
+binary: loom-plugin-http-raw
+version: 0.1.0
+sdkVersion: 0.2.0
+description: 通用 HTTP/REST 传输（不依赖 OpenAPI 文档；认证/超时/有界响应）
+capabilities:
+  - http.get
+  - http.send

@@ -311,7 +311,7 @@ $env:KAFKA_PASSWORD='...'
 ├─ cmd/loom        宿主入口（唯一可执行门面）
 ├─ internal/       宿主：registry / runtime / envelope / audit / credentials / config / pathroot
 ├─ sdk/            client（宿主调用面）+ plugin（插件服务端）+ testing（mock host）+ types（唯一共享类型面）
-├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp / cache-memory / echo）
+├─ plugins/        驱动插件，每个独立 module（db-file / db-postgres / db-mysql / db-oracle / db-redis / mq-kafka / mq-mqtt / file-sftp / http / cache-memory / echo）
 ├─ docs/           设计文档与决策记录（ADR）
 ├─ scripts/        验收脚本（acceptance-db.sh）
 └─ testdata/golden JSON golden 基线

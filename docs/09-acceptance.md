@@ -19,7 +19,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）与 `echo`（测试 kind），共 10 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
+| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 11 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42） |
@@ -303,7 +303,7 @@
 | 13 | `06 §1` 与 ADR-011 写"localhost TCP、非 Unix socket"，而 `runtime.Spawn` 实际按平台支持 unix socket（只认 tcp 会让 Linux/macOS 上每个插件停在握手） | 06 §1、ADR-011 与 `internal/runtime` 注释一并改为"Windows 用 tcp，Linux/macOS 用 unix socket，宿主两种都拨通" |
 | 14 | Go 指令已升到 1.26.11（go.mod / go.work / 11 个模块），09 抬头仍写 Go 1.26.4、CI 各 job 仍钉 1.26.4 | 09 抬头改 1.26.11；CI 统一 `go-version-file: go.mod`，与 07 §1"go.mod 是版本唯一来源"一致 |
 
-8.10 当时的复验命令：`gofmt -l .`（空）、`go vet ./...`（通过）、`go test ./...`（宿主 7 包全绿，含新增文档一致性测试）、`go test ./internal/pathroot -fuzz=FuzzWithin -fuzztime=15s`（PASS，44k execs / 0 fail）、`sdk` 与 10 个插件 module `go test ./...`（全绿）、`go build -ldflags="-s -w"`（7,219,712 B）。
+8.10 当时的复验命令：`gofmt -l .`（空）、`go vet ./...`（通过）、`go test ./...`（宿主 7 包全绿，含新增文档一致性测试）、`go test ./internal/pathroot -fuzz=FuzzWithin -fuzztime=15s`（PASS，44k execs / 0 fail）、`sdk` 与当时全部插件 module `go test ./...`（全绿）、`go build -ldflags="-s -w"`（7,219,712 B）。
 
 ### 8.11 `plugin init` 骨架即契约（ADR-047）
 
@@ -326,7 +326,7 @@
 - `file open --instance fsk --path ../../etc/passwd` → `{"code":"PATH_VIOLATION",...}` exit 3
 - `loom schema file.write` → `audit_class:"write"`、`boundaries:[{"param":"path","source":"root"}]`、`plugin:"file:sk"`、`instances:[]`
 
-**门禁**：宿主 8 包全绿（`internal/cli` 181s）、10 个插件 module 全绿（echo 无测试文件）、`gofmt -l .` 空、`go vet ./...` 通过、体积 **7,180,288 B（6.85 MiB）**、`acceptance-db.sh sqlite` **31 PASS / 0 FAIL**。
+**门禁**：宿主 8 包全绿（`internal/cli` 181s）、全部插件 module 全绿（echo 无测试文件；当时 10 个）、`gofmt -l .` 空、`go vet ./...` 通过、体积 **7,180,288 B（6.85 MiB）**、`acceptance-db.sh sqlite` **31 PASS / 0 FAIL**。
 
 ### 8.12 安装期两份声明对账（ADR-048）
 
@@ -595,7 +595,7 @@ tag `v0.1.0`（提交 `fafe38c`）触发 `release.yml`，五档打包 + `publish
 |---|---|---|
 | module 路径与 tag 合法 | `go get github.com/waylondev/loom/sdk@v0.3.0`（`GOPROXY=direct`，直连 VCS） | 解析到 `v0.3.0`，返回的真实约束是 `requires go >= 1.26.11`——说明**仓库、tag、module 声明三者对齐**（改名前同一命令报的是 `git ls-remote ... Username`，即仓库不存在） |
 | 真能编译、能用 | 全新空 module 里 `require github.com/waylondev/loom/sdk v0.3.0`，写一个 `main` 调 `types.Canonical([][]any{{"hello"}})` 与 `types.Canonical(nil)` | `go list -m` → `github.com/waylondev/loom/sdk v0.3.0`；`go build` 通过；运行输出 `sdk=0.2.0 canonical=[]interface{} <nil>`（协议版本仍是 `0.2.0`，`Canonical` 把二维切片规整成 `[]any`、`nil` 保持 `nil`） |
-| 仓库内构建不依赖 tag | 宿主与 10 个插件 module、SDK 各自 `go test ./...` | 全绿（CI 六个 job 同源复跑亦全绿） |
+| 仓库内构建不依赖 tag | 宿主与全部插件 module、SDK 各自 `go test ./...` | 全绿（CI 六个 job 同源复跑亦全绿） |
 
 **边界（不包装成"全绿"）**：
 

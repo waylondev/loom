@@ -1,0 +1,598 @@
+// Command loom-plugin-http-raw 是 kind=http 的第一个驱动（ADR-059）：
+// 通用 HTTP/REST 传输，**不依赖任何 OpenAPI 文档**。
+//
+// 能力面只有两个（写审计要能静态分类，见 ADR-059 §决策 1）：
+//
+//	http.get   只发 GET   → audit_class=read
+//	http.send  任意方法    → audit_class=write（方法名是入参数据，不是编译期分支）
+//
+// 三条刻意的边界：
+//
+//   - **4xx/5xx/3xx 是数据不是错误**：信封 ok、result.status 如实返回，由 agent
+//     决定下一步。把 404 当异常会让 Nexus 那类"用 404 遮掩未授权"的系统永远调不通，
+//     而宿主没有能力判断"这个 404 意味着什么"（AGENTS §1.1）。
+//   - **不重试、不跟随重定向、无 cookie jar**：一次调用一次请求（ADR-009/010）。
+//     3xx 带 Location 原样返回，跳不跳由 agent 决定。
+//   - **凭据不许出现在任何 result/error 里**（I4 的唯一例外是密文→`***`）。
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/waylondev/loom/sdk/types"
+)
+
+const (
+	kind    = "http"
+	driver  = "raw"
+	version = "0.1.0"
+	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
+	sdkVersion = types.SDKVersion
+
+	defaultMaxBytes = 1 << 20 // 1 MiB：单次信封能装下的合理上限
+)
+
+// manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。
+type manifest struct {
+	Kind          string                     `json:"kind"`
+	Driver        string                     `json:"driver"`
+	Version       string                     `json:"version"`
+	SDKVersion    string                     `json:"sdk_version"`
+	Capabilities  []string                   `json:"capabilities"`
+	ConfigSchemas map[string]json.RawMessage `json:"config_schemas,omitempty"`
+	OutputSchemas map[string]json.RawMessage `json:"output_schemas,omitempty"`
+	// ADR-043：http.send 走任意方法（含 POST/PUT/PATCH/DELETE），是唯一的写能力。
+	WriteCapabilities []string `json:"write_capabilities,omitempty"`
+}
+
+// ---- 实例（每个 instance 的连接、认证与前置策略） ----
+
+// authPlan 是一条认证的最终形态：要么注入头，要么注入 query。
+// 认证的"维度拆解"（材料/派生/位置/前置/失败语义）见 ADR-059；这里是位置与派生的结果。
+type authPlan struct {
+	header map[string]string
+	query  map[string]string
+}
+
+// instance 是一个 http 实例的请求上下文（base_url + 认证 + 网络客户端）。
+// 无连接语义（HTTP 是无状态协议），Connect 只做参数解析与客户端构造。
+type instance struct {
+	base       *url.URL
+	client     *http.Client
+	auth       authPlan
+	preflight  string // "" | "jenkins-crumb"
+	crumbField string
+	crumb      string // 已取得的前置令牌（进程内缓存，仅本 instance）
+	secrets    []string
+}
+
+// impl 实现 types.Handler（ADR-041 唯一接口）。
+type impl struct {
+	mu    sync.Mutex
+	insts map[string]*instance
+}
+
+func (h *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
+	in, err := newInstance(cfg)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.insts[instanceID] = in
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *impl) Close(ctx context.Context, instanceID string) error {
+	h.mu.Lock()
+	delete(h.insts, instanceID)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *impl) get(instanceID string) (*instance, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	in, ok := h.insts[instanceID]
+	if !ok {
+		return nil, types.E(types.ErrUnknownInstance, "instance "+instanceID+" 未连接（Connect 未执行）")
+	}
+	return in, nil
+}
+
+func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params map[string]any) (any, error) {
+	in, err := h.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	switch capability {
+	case "http.get":
+		return in.do(ctx, http.MethodGet, params)
+	case "http.send":
+		method, err := methodOf(params)
+		if err != nil {
+			return nil, err
+		}
+		return in.do(ctx, method, params)
+	default:
+		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+	}
+}
+
+// methodOf 取并校验方法名。
+//
+// 刻意不做方法白名单（§1.1：驱动支持什么，loom 就支持什么）；只做**格式校验**——
+// 方法名必须是一个 HTTP token。这不是"替用户把关"，而是防止方法名里的 CRLF
+// 把请求拆成两个（那是请求走私，不是能力边界）。
+func methodOf(params map[string]any) (string, error) {
+	raw, _ := params["method"].(string)
+	m := strings.ToUpper(strings.TrimSpace(raw))
+	if m == "" {
+		return "", types.E(types.ErrBadArgument, "缺少 method")
+	}
+	for _, r := range m {
+		if !(r >= 'A' && r <= 'Z') && r != '-' && r != '_' {
+			return "", types.E(types.ErrBadArgument, "method 不是合法的 HTTP token: "+raw)
+		}
+	}
+	return m, nil
+}
+
+// ---- 建连：参数 → 实例 ----
+
+func newInstance(cfg types.ConnConfig) (*instance, error) {
+	p := cfg.Params
+
+	raw := strings.TrimSpace(p["base_url"])
+	if raw == "" {
+		raw = strings.TrimSpace(cfg.DSN) // dsn 与 base_url 同义（04 §4.3 的 DSN 惯例）
+	}
+	if raw == "" {
+		return nil, types.E(types.ErrConnectFailed, "instance 缺少 base_url（config.base_url 或 dsn）")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, types.E(types.ErrConnectFailed, err.Error()) // 原文透传（I4）
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, types.E(types.ErrConnectFailed, "base_url 必须是 http(s)://host[:port][/prefix]")
+	}
+
+	auth, secrets, err := buildAuth(p)
+	if err != nil {
+		return nil, err
+	}
+
+	pre := strings.ToLower(strings.TrimSpace(p["preflight"]))
+	switch pre {
+	case "", "none":
+		pre = ""
+	case "jenkins-crumb":
+	default:
+		return nil, types.E(types.ErrBadArgument, "未知 preflight: "+pre+"（可用 none|jenkins-crumb）")
+	}
+
+	insecure := false
+	if v := strings.TrimSpace(p["insecure"]); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return nil, types.E(types.ErrBadArgument, "insecure 只接受 true/false: "+v)
+		}
+		insecure = b
+	}
+
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if insecure {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // 自签内网实例的显式声明，不是默认
+	}
+	return &instance{
+		base: u,
+		client: &http.Client{
+			Transport: tr,
+			Timeout:   cfg.Timeout, // 0 = 无客户端超时，由宿主 ctx deadline 兜底
+			// 不跟随重定向：3xx 是数据，跳不跳归 agent（ADR-059）。
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		auth:      auth,
+		preflight: pre,
+		secrets:   secrets,
+	}, nil
+}
+
+// buildAuth 把声明式认证参数翻译成"注入哪、注什么"。
+//
+// 支持 none|basic|bearer|header|query 五种位置/派生组合；不需要任何产品名分支。
+func buildAuth(p map[string]string) (authPlan, []string, error) {
+	plan := authPlan{header: map[string]string{}, query: map[string]string{}}
+	scheme := strings.ToLower(strings.TrimSpace(p["auth"]))
+	var secrets []string
+
+	switch scheme {
+	case "", "none":
+	case "basic":
+		user, pass := p["username"], p["password"]
+		if user == "" || pass == "" {
+			return plan, nil, types.E(types.ErrBadArgument, "auth=basic 需要 username 与 password")
+		}
+		plan.header["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+		secrets = append(secrets, pass)
+	case "bearer":
+		tok := p["token"]
+		if tok == "" {
+			return plan, nil, types.E(types.ErrBadArgument, "auth=bearer 需要 token")
+		}
+		plan.header["Authorization"] = "Bearer " + tok
+		secrets = append(secrets, tok)
+	case "header":
+		tok := p["token"]
+		if tok == "" {
+			return plan, nil, types.E(types.ErrBadArgument, "auth=header 需要 token")
+		}
+		name := strings.TrimSpace(p["header_name"])
+		if name == "" {
+			name = "X-Api-Key"
+		}
+		if !validHeaderName(name) {
+			return plan, nil, types.E(types.ErrBadArgument, "header_name 不是合法的 HTTP 头名: "+name)
+		}
+		plan.header[name] = tok
+		secrets = append(secrets, tok)
+	case "query":
+		tok := p["token"]
+		if tok == "" {
+			return plan, nil, types.E(types.ErrBadArgument, "auth=query 需要 token")
+		}
+		name := strings.TrimSpace(p["query_name"])
+		if name == "" {
+			name = "api_key"
+		}
+		plan.query[name] = tok
+		secrets = append(secrets, tok)
+	default:
+		return plan, nil, types.E(types.ErrBadArgument, "未知 auth: "+scheme+"（可用 none|basic|bearer|header|query）")
+	}
+	return plan, secrets, nil
+}
+
+// ---- 请求执行 ----
+
+func (in *instance) do(ctx context.Context, method string, params map[string]any) (any, error) {
+	maxBytes, err := maxBytesOf(params)
+	if err != nil {
+		return nil, err
+	}
+	req, redacted, err := in.buildRequest(ctx, method, params)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := in.client.Do(req)
+	if err != nil {
+		return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
+	if err != nil {
+		return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+	}
+	truncated := len(raw) > maxBytes
+	if truncated {
+		raw = raw[:maxBytes]
+	}
+
+	body, encoding := bodyOf(raw, truncated)
+
+	var parsed any
+	if encoding == "utf8" && !truncated && looksJSON(resp.Header.Get("Content-Type"), body) {
+		_ = json.Unmarshal(raw, &parsed) // 解析失败就留 null：body 原文仍在，不丢数据
+	}
+
+	return map[string]any{
+		"status":    resp.StatusCode,
+		"headers":   flatHeaders(resp.Header),
+		"body":      body,
+		"encoding":  encoding,
+		"json":      parsed,
+		"size":      len(raw),
+		"truncated": truncated,
+		"request":   map[string]any{"method": method, "url": redacted},
+	}, nil
+}
+
+// buildRequest 把能力入参拼成 *http.Request，同时返回**脱敏后**的 URL 供结果回显。
+func (in *instance) buildRequest(ctx context.Context, method string, params map[string]any) (*http.Request, string, error) {
+	path, _ := params["path"].(string)
+	if strings.TrimSpace(path) == "" {
+		return nil, "", types.E(types.ErrBadArgument, "缺少 path")
+	}
+	// base_url 是声明式边界（ADR-043/059）：path 只能拼在它后面，不允许自带 scheme 逃逸。
+	if strings.Contains(path, "://") {
+		return nil, "", types.E(types.ErrBadArgument, "path 必须是相对 base_url 的路径（不能包含 scheme）: "+path)
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	q, err := encodeQuery(params["query"])
+	if err != nil {
+		return nil, "", err
+	}
+	for k, v := range in.auth.query { // 认证参数覆盖同名业务参数
+		q.Set(k, v)
+	}
+
+	u := *in.base
+	u.Path = strings.TrimSuffix(u.Path, "/") + path
+	u.RawPath = ""
+	u.RawQuery = q.Encode()
+
+	var body io.Reader
+	bodyText, _ := params["body"].(string)
+	if method != http.MethodGet && method != http.MethodHead && bodyText != "" {
+		body = bytes.NewReader([]byte(bodyText))
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, "", types.E(types.ErrBadArgument, err.Error())
+	}
+
+	hdr, err := headerMap(params["headers"])
+	if err != nil {
+		return nil, "", err
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	ct, _ := params["content_type"].(string)
+	if ct == "" && bodyText != "" {
+		ct = "application/json" // 有 body 无声明时按 JSON：绝大多数 REST 的默认
+	}
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	for k, v := range in.auth.header { // 认证头覆盖 agent 传入的同名头（凭据归插件）
+		req.Header.Set(k, v)
+	}
+
+	if in.preflight == "jenkins-crumb" && method != http.MethodGet && method != http.MethodHead {
+		if err := in.ensureCrumb(ctx, req); err != nil {
+			return nil, "", err
+		}
+	}
+	return req, in.redact(u.String()), nil
+}
+
+// ensureCrumb 取得 Jenkins CSRF token 并附加到本次请求（ADR-059 的"前置往返"维度）。
+//
+// 只在需要时取一次，并在本进程内缓存；GET/HEAD 不触发（它们不需要 crumb）。
+func (in *instance) ensureCrumb(ctx context.Context, req *http.Request) error {
+	if in.crumb == "" {
+		u := *in.base
+		u.Path = strings.TrimSuffix(u.Path, "/") + "/crumbIssuer/api/json"
+		u.RawQuery = ""
+		cr, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return types.E(types.ErrBadArgument, err.Error())
+		}
+		for k, v := range in.auth.header {
+			cr.Header.Set(k, v)
+		}
+		resp, err := in.client.Do(cr)
+		if err != nil {
+			return types.E(in.errCode(ctx), in.redact(err.Error()))
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			return types.E(types.ErrConnectFailed,
+				"crumbIssuer 返回 "+strconv.Itoa(resp.StatusCode)+"（Jenkins 要求 API token 且未关闭 CSRF 时才会走到这里）")
+		}
+		var payload struct {
+			Crumb             string `json:"crumb"`
+			CrumbRequestField string `json:"crumbRequestField"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&payload); err != nil {
+			return types.E(types.ErrConnectFailed, in.redact(err.Error()))
+		}
+		if payload.Crumb == "" || payload.CrumbRequestField == "" {
+			return types.E(types.ErrConnectFailed, "crumbIssuer 响应缺少 crumb/crumbRequestField")
+		}
+		in.crumb, in.crumbField = payload.Crumb, payload.CrumbRequestField
+	}
+	req.Header.Set(in.crumbField, in.crumb)
+	return nil
+}
+
+// ---- 入参归一 ----
+
+func maxBytesOf(params map[string]any) (int, error) {
+	v, ok := params["max_bytes"]
+	if !ok || v == nil {
+		return defaultMaxBytes, nil
+	}
+	n, ok := asInt(v)
+	if !ok {
+		return 0, types.E(types.ErrBadArgument, "max_bytes 必须是整数")
+	}
+	if n <= 0 {
+		return 0, types.E(types.ErrBadArgument, "max_bytes 必须 > 0")
+	}
+	return n, nil
+}
+
+func asInt(v any) (int, bool) {
+	switch t := v.(type) {
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	case float64:
+		return int(t), true
+	case json.Number:
+		n, err := t.Int64()
+		return int(n), err == nil
+	}
+	return 0, false
+}
+
+// encodeQuery 把 object 入参转成有序 query（url.Values.Encode 按键排序，确定性）。
+func encodeQuery(v any) (url.Values, error) {
+	q := url.Values{}
+	obj, ok := v.(map[string]any)
+	if !ok || obj == nil {
+		return q, nil
+	}
+	for k, raw := range obj {
+		vals, err := scalarStrings(raw)
+		if err != nil {
+			return nil, types.E(types.ErrBadArgument, "query."+k+": "+err.Error())
+		}
+		for _, s := range vals {
+			q.Add(k, s)
+		}
+	}
+	return q, nil
+}
+
+func scalarStrings(v any) ([]string, error) {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return []string{t}, nil
+	case bool:
+		return []string{strconv.FormatBool(t)}, nil
+	case float64:
+		return []string{strconv.FormatFloat(t, 'f', -1, 64)}, nil
+	case int:
+		return []string{strconv.Itoa(t)}, nil
+	case int64:
+		return []string{strconv.FormatInt(t, 10)}, nil
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			ss, err := scalarStrings(e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ss...)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("不支持的值类型 %T（只接受字符串/数字/布尔或它们的数组）", v)
+}
+
+func headerMap(v any) (map[string]string, error) {
+	obj, ok := v.(map[string]any)
+	if !ok || obj == nil {
+		return map[string]string{}, nil
+	}
+	out := map[string]string{}
+	for k, raw := range obj {
+		if !validHeaderName(k) {
+			return nil, types.E(types.ErrBadArgument, "不是合法的 HTTP 头名: "+k)
+		}
+		ss, err := scalarStrings(raw)
+		if err != nil {
+			return nil, types.E(types.ErrBadArgument, "headers."+k+": "+err.Error())
+		}
+		for _, s := range ss {
+			if strings.ContainsAny(s, "\r\n") {
+				return nil, types.E(types.ErrBadArgument, "headers."+k+" 含 CR/LF")
+			}
+		}
+		out[k] = strings.Join(ss, ", ")
+	}
+	return out, nil
+}
+
+// validHeaderName 按 RFC 7230 token 判定头名（防止 CRLF 注入）。
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", r):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ---- 出参构造 ----
+
+// flatHeaders 把响应头摊成小写键的字符串表（多值以 ", " 连接，与 HTTP 语义一致）。
+func flatHeaders(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, vs := range h {
+		out[strings.ToLower(k)] = strings.Join(vs, ", ")
+	}
+	return out
+}
+
+// bodyOf 决定 body 的编码：UTF-8 合法就给原文，否则 base64（不丢字节、不猜）。
+func bodyOf(raw []byte, truncated bool) (string, string) {
+	if utf8.Valid(raw) {
+		if truncated { // 截断可能切在多字节字符中间，回退到最后一个完整字符
+			raw = trimToValidUTF8(raw)
+		}
+		return string(raw), "utf8"
+	}
+	return base64.StdEncoding.EncodeToString(raw), "base64"
+}
+
+func trimToValidUTF8(b []byte) []byte {
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func looksJSON(contentType, body string) bool {
+	if strings.Contains(strings.ToLower(contentType), "json") {
+		return true
+	}
+	t := strings.TrimSpace(body)
+	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")
+}
+
+// ---- 错误与脱敏 ----
+
+func (in *instance) errCode(ctx context.Context) types.ErrorCode {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return types.ErrTimeout
+	case errors.Is(ctx.Err(), context.Canceled):
+		return types.ErrCancelled
+	}
+	return types.ErrConnectFailed
+}
+
+// redact 把凭据明文替换为 ***（I4 的唯一例外）。Result 与 error 都必须过一遍。
+func (in *instance) redact(s string) string {
+	for _, secret := range in.secrets {
+		if len(secret) < 3 { // 太短的值（如 "a"）替换会污染正常文本，跳过
+			continue
+		}
+		s = strings.ReplaceAll(s, secret, "***")
+		s = strings.ReplaceAll(s, url.QueryEscape(secret), "***")
+	}
+	return s
+}

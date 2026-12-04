@@ -24,6 +24,7 @@
 | MQTT | eclipse/paho.mqtt.golang v1.5（官方） | `plugins/mq-mqtt` |
 | Kafka | segmentio/kafka-go v0.4 | `plugins/mq-kafka` |
 | SFTP | pkg/sftp + golang.org/x/crypto/ssh | `plugins/file-sftp` |
+| HTTP/REST | 标准库 `net/http`（零第三方 HTTP 客户端） | `plugins/http`（ADR-059；传输与 OpenAPI 解耦） |
 | 测试服务端 | alicebob/miniredis（仅 `_test.go`） | 测试替身，不进产物 |
 | 构建/任务 | go-task（Taskfile.yml）+ Makefile 兼容 | 跨平台统一；也可 `go build` |
 
@@ -46,7 +47,7 @@ loom/  (module github.com/waylondev/loom)
 ├── plugins/
 │   ├── db-file/  db-postgres/  db-mysql/  db-oracle/  db-redis/
 │   ├── mq-kafka/  mq-mqtt/
-│   ├── file-sftp/  cache-memory/  echo/   # 各独立 module
+│   ├── file-sftp/  http/  cache-memory/  echo/   # 各独立 module
 ├── docs/
 └── testdata/golden/
 ```
@@ -61,7 +62,7 @@ loom/  (module github.com/waylondev/loom)
 |---|---|
 | `lint` | `gofmt -l .` 必须为空；`govulncheck ./...`；插件隔离 grep 门禁（插件 go.mod 不得 require 宿主/其他插件，源码不得 import 宿主 `internal`/`cmd`） |
 | `fuzz-smoke` | `go test ./internal/pathroot/ -fuzz=FuzzWithin`，60s（路径边界不变量：不 panic、成功结论必须在 root 内、失败只能是 `PluginError`） |
-| `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；构建 10 个插件 module；`go vet` / `go test` 覆盖宿主 + SDK + 10 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`），`TestDocsBackendStatus` 断言能力表状态列与 `ci.yml` 的 e2e job 一致（09 §8.32） |
+| `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并断言体积 <10MB；产出 10 个插件二进制（`echo` 属测试 kind，不单独出二进制）；`go vet` / `go test` 覆盖宿主 + SDK + 11 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`），`TestDocsBackendStatus` 断言能力表状态列与 `ci.yml` 的 e2e job 一致（09 §8.32） |
 | `e2e-mq` | services `apache/kafka:3.9.0`（KRaft 单节点）+ 容器内 `eclipse-mosquitto:2`（容器内生成 LF 匿名配置，避免工作副本 CRLF 干扰，仅 CI）；`scripts/acceptance-mq.sh kafka\|mqtt` 冒烟：发布 → 回环消费（base64 载荷逐字对账）、Kafka 分区/首末 offset、连不上 → exit 5 + 原文含 refused、协议契约；另有 `kafka-paging` 模式在独立 topic 上做**真翻页**（3 批 × 2 条 + 空批游标回显 + 不给 offset 的起点语义，09 §8.39） |
 | `e2e-mq-security` | `docker run`（services 无法挂载证书，故不用 services）起 `apache/kafka:3.9.0` 的 **SASL_SSL 监听（自签 CA + broker 证书，openssl 现生成，不进仓库）** + 容器内 `eclipse-mosquitto:2`（`password_file` + `allow_anonymous=false`）；`scripts/acceptance-mq.sh kafka-sasl\|mqtt-auth`：TLS 握手 + PLAIN、仅存在于 SCRAM 存储的用户走 SCRAM、`tls_ca` 缺失 → x509 原文、错密码/匿名 → 认证失败原文、协议契约（09 §8.38） |
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）；redis 额外跑一遍完整客户端口径 `scripts/acceptance-db.sh redis`（18 项断言，09 §8.36）。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.18 |
