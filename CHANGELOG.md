@@ -14,13 +14,17 @@
   - SFTP `os.ErrPermission` **与** `*sftp.StatusError` 的 `SSH_FX_PERMISSION_DENIED` 两条都认。
 - **修掉两个真机暴露的缺陷**：
   - **`mq groups` 不找协调者**：kafka-go 的 `DescribeGroups`/`OffsetFetch` 只发到调用方给的地址，单 broker 侥幸能过，
-    多 broker 必然 `NOT_COORDINATOR(16)`（ACL 测试首跑即命中）。改为先 `FindCoordinator` 再请求。
+    多 broker 必然 `NOT_COORDINATOR(16)`（ACL 测试首跑即命中）。改为先 `FindCoordinator` 再请求，
+    并对"组从未提交过"这个时序（首轮必 16、次轮正常）做**有界重试**（最多 3 轮 / 300ms）。
   - **`fsErr` 只认 `StatusError`**：`pkg/sftp` 把 `SSH_FX_PERMISSION_DENIED` 归一化成 `os.ErrPermission`，
     真实服务器上的权限拒绝因此一直报 `GENERIC`(1)。改为先判 `os.ErrPermission`。
   - 附带：`mq groups` 的响应级错误（`resp.Error`/`g.Error`/`p.Error`）统一走 `fail()`，不再绕过授权映射。
+  - 附带：`db-redis` 的 `db.query`（`engine.do`）有独立错误分支、绕过了 `classify()`，`NOPERM` 在 `db.query` 上仍是
+    `GENERIC`（而 `db.pipeline`/`db.scan` 正确）——同一插件三条命令两种答案。已统一走 `classify()`。
 - **真实验证（全部"允许/拒绝"两侧对照）**：PG 17.2（受限角色读写 → 7，超级用户 → 0）、MySQL 8.0.28
   （`1142` 两种 → 7，`1045` → 5）、Kafka 4.4.0 + `StandardAuthorizer`（无权限 topic/group → 7，有权限 → 0，
-  消费后 `lag:0` 对得上）、公网 `test.rebex.net` 只读 SFTP（写 → 7，错口令 → 5）。
+  消费后 `lag:0` 对得上）、公网 `test.rebex.net` 只读 SFTP（写 → 7，错口令 → 5）、
+  Redis 6.0.16 ACL（`NOPERM` 两种 → 7，`WRONGPASS` → 5；在云主机 Linux 上跑，Windows 仅有 5.0 移植版无 ACL）。
 - 单测：每个驱动各一组"授权 vs 认证"边界用例；`internal/envelope` 钉死 `AUTHORIZATION_FAILED → 7` 且不与既有码冲突。
 - 版本：宿主 0.2.6；插件 `mq-kafka` 0.3.1、`db-redis` 0.4.1、`file-sftp` 0.2.2、`db-postgres`/`db-mysql`/`db-oracle` 0.1.1。
 

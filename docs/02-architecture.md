@@ -1012,7 +1012,10 @@ instances:
 - **决策 4（message 不动）**：仍然原样透传目标系统文本（I4）。分类只改 `code`，不改措辞。
 - **顺便修掉的两个真问题**（都是真机暴露的，不是重构）：
   1. **`mq groups` 未找协调者**：kafka-go 的 `Client.DescribeGroups`/`OffsetFetch` 只把请求发到调用方给的地址（`roundTrip` 不做协调者发现）。单节点侥幸能过，**多 broker 必然 `NOT_COORDINATOR(16)`**。改为先 `FindCoordinator`（broker 自己的答案），再带着协调者地址请求。
+     另有一个时序面：组**从未提交过**时 broker 还没为它加载协调者，第一轮 DescribeGroups 会回 16、下一轮就正常。`describeGroups` 因此最多重试 3 轮（300ms，重试前重新 FindCoordinator）；仍失败就把最后一轮的原始错误交出去——**有界重试，不无限、不吞错**。
   2. **`mq groups` 的响应级错误直接写 `GENERIC`**：`ListGroups/DescribeGroups/OffsetFetch` 的 `resp.Error`、`g.Error`、`p.Error` 绕过 `fail()`，导致 `[30] Group Authorization Failed` 仍报 1。统一走 `fail()`。
+  3. **`db-redis` 的 `db.query` 绕过 `classify()`**：`engine.do()` 自带一段 `net.Error`→5/其余→`GENERIC` 的分支，于是 `NOPERM` 在 `db.query` 上是 1，在 `db.pipeline`/`db.scan` 上是 7——同一个插件的三条命令给两种答案。已统一。
+  > 三条同一个病根：**映射函数写了，但某条路径绕过了它**。这也是为什么"只写单测断言映射函数"不够——必须用真实拒绝把每条路径都走一遍。
 - **为什么不是别的**：
   - **并进 `CONNECT_FAILED`**：把"凭据错"和"权限不够"混为一谈，agent 会去重连或换密码，而真正要做的是换身份。
   - **并进 `GENERIC`**：等于承认这类失败不可判（ADR-064 的现状）。

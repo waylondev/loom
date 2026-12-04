@@ -542,13 +542,9 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 
 	// ---- 组详情：状态 + 成员分配 ----
 	// 组相关的两个请求必须落到协调者，不能落到"集群里随便一个 broker"（见 coordAddr）。
-	caddr, cerr := coordAddr(ctx, &cl, addr, group)
-	if cerr != nil {
-		return nil, cerr
-	}
-	dresp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: caddr, GroupIDs: []string{group}})
+	dresp, derr := describeGroups(ctx, &cl, addr, group)
 	if derr != nil {
-		return nil, fail(types.ErrConnectFailed, derr)
+		return nil, derr
 	}
 	if len(dresp.Groups) == 0 {
 		return nil, types.E(types.ErrGeneric, "group 不存在: "+group)
@@ -580,6 +576,10 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	out["member_count"] = len(members)
 
 	// ---- 已提交位置 + 分区末位置 → lag ----
+	caddr, cerr := coordAddr(ctx, &cl, addr, group)
+	if cerr != nil {
+		return nil, cerr
+	}
 	oresp, oerr := cl.OffsetFetch(ctx, &kafka.OffsetFetchRequest{Addr: caddr, GroupID: group})
 	if oerr != nil {
 		return nil, fail(types.ErrConnectFailed, oerr)
@@ -644,6 +644,39 @@ type hostPort struct {
 
 func (h hostPort) Network() string { return "tcp" }
 func (h hostPort) String() string  { return net.JoinHostPort(h.host, strconv.Itoa(h.port)) }
+
+// describeGroups 查组详情，落点由 coordAddr 解析出的协调者决定。
+//
+// 为什么要重试：组**从未提交过**（broker 还没为它加载协调者）时，第一轮
+// DescribeGroups 会返回 NOT_COORDINATOR(16)，下一次同样的请求就正常了。这是
+// Kafka 的协调者加载时序，不是失败——真机上"刚 publish 完立刻查组"稳定复现。
+// 最多 3 轮（300ms 间隔，重试前重新 FindCoordinator），仍失败才把最后一轮的结果交出去，
+// 不无限重试、不把错误吞掉（ADR-009 一次性语义）。
+func describeGroups(ctx context.Context, cl *kafka.Client, addr net.Addr, group string) (*kafka.DescribeGroupsResponse, error) {
+	var last *kafka.DescribeGroupsResponse
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, types.E(types.ErrTimeout, ctx.Err().Error())
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		caddr, err := coordAddr(ctx, cl, addr, group)
+		if err != nil {
+			return nil, err
+		}
+		resp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: caddr, GroupIDs: []string{group}})
+		if derr != nil {
+			return nil, fail(types.ErrConnectFailed, derr)
+		}
+		last = resp
+		if len(resp.Groups) == 0 || !errors.Is(resp.Groups[0].Error, kafka.NotCoordinatorForGroup) {
+			return resp, nil
+		}
+	}
+	return last, nil
+}
 
 // coordAddr 解析消费组的协调者地址。
 //

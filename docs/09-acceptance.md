@@ -1597,11 +1597,23 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 **两个由真机暴露、并已修掉的实现缺陷**（不是重构，是错）：
 
-1. **`mq groups` 没找协调者**：kafka-go 的 `Client.DescribeGroups`/`OffsetFetch` 只发到调用方给的地址。单 broker 侥幸通过，ACL 测试里第一次就撞上 `[16] Not Coordinator For Group`。改为先 `FindCoordinator` 再请求（`coordAddr`）。这条对**多 broker 集群**是必然故障，不是边角。
+1. **`mq groups` 没找协调者**：kafka-go 的 `Client.DescribeGroups`/`OffsetFetch` 只发到调用方给的地址。单 broker 侥幸通过，ACL 测试里第一次就撞上 `[16] Not Coordinator For Group`。改为先 `FindCoordinator` 再请求（`coordAddr`）。这条对**多 broker 集群**是必然故障，不是边角。之后又暴露出同一位置的**时序**问题：查一个从未提交过的组，第一轮仍是 16、第二轮才正常（broker 尚未为该组加载协调者）——`describeGroups` 改为最多 3 轮有界重试（300ms，重试前重新找协调者）。修完复测：`--group never-existed-group` 返回 `state:Dead`（不再是 16），已有组照常。
 2. **`fsErr` 只认 `*sftp.StatusError`**：`pkg/sftp` 的 `normaliseError` 会把 `SSH_FX_PERMISSION_DENIED` **转换成 `os.ErrPermission`**，于是真实服务器上的权限拒绝一直落在 `GENERIC`（实测 exit 1）。改为先 `errors.Is(err, os.ErrPermission)`，再兜 `StatusError`。单测同步加了 `os.ErrPermission` 用例——**原先的用例只构造 StatusError，正是因为只测自己以为的形状才没抓到**。
 3. 附带：`mq groups` 里 `ListGroups/DescribeGroups/OffsetFetch` 的响应级错误（`resp.Error`/`g.Error`/`p.Error`）原本直接写 `GENERIC`，绕过统一映射；已全部改走 `fail()`。
 
-**Redis `NOPERM`**：见下一节（需要 Redis ≥ 6 的 ACL，Windows 只有 5.0 移植版，故在云主机上跑）。
+**一个 broker 侧时序（记录，不是缺陷）**：全新清盘的 KRaft broker 起来后，`__consumer_offsets` 尚未创建，此时查组会返回 `[15] Group Coordinator Not Available`；等约十秒（offsets topic 自动创建）后同一命令正常。这是 broker 自身的初始化窗口，loom 原样透传、不隐藏。
+
+**Redis `NOPERM`**（云主机 Ubuntu，Redis 6.0.16，`127.0.0.1:56379`）：用 `ACL SETUSER limited on >limited-pw ~allow:* +@read +ping` 造出"能读 `allow:*`、不能写"的身份。
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| `limited` `GET allow:greeting`（默认用户已写入 `hello`） | `ok:true`，1 行 `hello` | 0 |
+| `limited` `SET allow:greeting hacked`（无写权限） | `AUTHORIZATION_FAILED` + `NOPERM this user has no permissions to run the 'set' command…` | **7** |
+| `limited` `GET other:key`（不在 `~allow:*` 内） | `AUTHORIZATION_FAILED` + `NOPERM this user has no permissions to access one of the keys…` | **7** |
+| `limited` 错口令 | `CONNECT_FAILED` + `WRONGPASS invalid username-password pair` | 5 |
+| 默认用户 `GET allow:greeting` | `ok:true` | 0 |
+
+**第三个真机缺陷（同一类）**：`db.query` 的 `engine.do()` 有自己的一段错误分支（`net.Error`→5、其余→`GENERIC`），**没有走 `classify()`**。于是 `NOPERM` 在 `db.query` 上仍是 `GENERIC`，只有 `db.pipeline`/`db.scan` 才对——**同一个插件里三条命令给两种答案**。已改为 `do()` 一律走 `classify()`。这条与 Kafka 的响应级错误、SFTP 的 `os.ErrPermission` 是同一个病根：**映射函数存在，但某条路径绕过了它**。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
