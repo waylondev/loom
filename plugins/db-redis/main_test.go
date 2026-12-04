@@ -247,24 +247,75 @@ func TestUnknownInstance(t *testing.T) {
 	}
 }
 
-// TestParseRedisDSN DSN 形态：URL / 裸 host:port / 空。
+// TestParseRedisDSN DSN 形态：URL / 裸 host:port / 空 / 多地址。
 func TestParseRedisDSN(t *testing.T) {
-	opt, err := parseRedisDSN("redis://:secret@127.0.0.1:6390/2")
+	opt, addrs, err := parseRedisDSN("redis://:secret@127.0.0.1:6390/2")
 	if err != nil {
 		t.Fatalf("parse url: %v", err)
 	}
 	if opt.Addr != "127.0.0.1:6390" || opt.Password != "secret" || opt.DB != 2 {
 		t.Fatalf("parsed = %+v", opt)
 	}
-	opt, err = parseRedisDSN("127.0.0.1:6379")
+	if addrs != nil {
+		t.Fatalf("单地址不应产出 addrs: %v", addrs)
+	}
+	opt, _, err = parseRedisDSN("127.0.0.1:6379")
 	if err != nil || opt.Addr != "127.0.0.1:6379" {
 		t.Fatalf("bare addr parsed = %+v, err=%v", opt, err)
 	}
-	if _, err := parseRedisDSN("  "); err == nil {
+	if _, _, err := parseRedisDSN("  "); err == nil {
 		t.Fatal("empty dsn must error")
 	}
-	if _, err := parseRedisDSN("redis://bad url"); err == nil {
+	if _, _, err := parseRedisDSN("redis://bad url"); err == nil {
 		t.Fatal("invalid url must error")
+	}
+
+	// 多地址：userinfo/库号照旧由 ParseURL 解析，地址表单独给出。
+	opt, addrs, err = parseRedisDSN("rediss://app:apppass@h1:6379,h2:6379,h3:6379/0")
+	if err != nil {
+		t.Fatalf("multi addr: %v", err)
+	}
+	if opt.Addr != "h1:6379" || opt.Username != "app" || opt.Password != "apppass" {
+		t.Fatalf("multi addr parsed = %+v", opt)
+	}
+	if len(addrs) != 3 || addrs[2] != "h3:6379" {
+		t.Fatalf("addrs = %v", addrs)
+	}
+	if opt.TLSConfig == nil {
+		t.Fatal("rediss:// 必须带 TLSConfig")
+	}
+	// 裸多地址无法承载凭证语义 → 明确报错，不退化成"只连第一个"。
+	if _, _, err := parseRedisDSN("h1:6379,h2:6379"); err == nil {
+		t.Fatal("bare multi addr must error")
+	}
+}
+
+// TestBuildClientTLS params.tls / tls_ca 的映射（纯函数，不拨号）。
+func TestBuildClientTLS(t *testing.T) {
+	// 未写 tls + rediss:// → 开 TLS（沿用 DSN 语义）
+	if _, _, err := buildClient(types.ConnConfig{DSN: "rediss://127.0.0.1:6390/0"}); err != nil {
+		t.Fatalf("rediss default: %v", err)
+	}
+	// tls 非法值 → BAD_ARGUMENT
+	_, _, err := buildClient(types.ConnConfig{
+		DSN: "rediss://127.0.0.1:6390/0", Params: map[string]string{"tls": "maybe"},
+	})
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("tls=maybe expected BAD_ARGUMENT, got %v", err)
+	}
+	// tls_ca 指向不存在的文件 → BAD_ARGUMENT
+	_, _, err = buildClient(types.ConnConfig{
+		DSN: "rediss://127.0.0.1:6390/0", Params: map[string]string{"tls_ca": "/no/such/ca.pem"},
+	})
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("missing tls_ca expected BAD_ARGUMENT, got %v", err)
+	}
+	// cluster=true 但没有多地址 → BAD_ARGUMENT（不静默退化成单机）
+	_, _, err = buildClient(types.ConnConfig{
+		DSN: "redis://127.0.0.1:6379/0", Params: map[string]string{"cluster": "true"},
+	})
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("cluster without multi addrs expected BAD_ARGUMENT, got %v", err)
 	}
 }
 
