@@ -937,6 +937,23 @@ instances:
 - **顺带修掉测试基建的容量假设**：信封变大后，`internal/cli` 的 `TestSchemaEmptyInstance` 在本机**永久阻塞**（等 600s 超时）。根因不在产品代码：`runCLI` 先 `Run` 再 `ReadFrom`，而 Windows 管道容量实测约 4KB，4.1KB 的信封写满缓冲区后写端阻塞、读端还没开始读——**测试自身死锁**。改为 Run 期间并发读。这也解释了一个更危险的事实：Linux 管道 64KB，CI 一直绿，本机才暴露；"信封多大都行"从来不是测试基建的约定，只是碰巧没越线。
 - **未实测**：`db:oracle` 同一实现与同一 schema，但无可用真实后端（见 09 §未实测能力），仅单测覆盖声明形状。
 
+### ADR-062 db:redis 连接面补齐 TLS 参数与 Cluster（`tls` / `tls_ca` / `cluster`）
+
+- **背景**：`db:redis` 此前只能靠 `rediss://` 表达 TLS，根证书链固定取系统信任库——企业自建 CA / 自签证书联调时必须先把 CA 灌进操作系统信任库；同时只构造 `redis.Options`（单机），`redis.NewClusterClient` 从未接线，多分片集群完全不可达。这两条是"能力天花板"，不是安全策略问题。
+- **决策**：
+  1. 新增连接参数 `tls`（`true` / `false` / `skip-verify`，与 `mq:kafka` **同名同义**）与 `tls_ca`（PEM 文件路径，装入 `x509.CertPool` 作 `RootCAs`）。参数从 `ConnConfig.Params` 读取，**宿主零改动**（ADR-018 的开放参数表就是对的地方）。
+  2. 新增 `cluster`（布尔）。为真时用 `redis.NewClusterClient`（`redis.ClusterOptions` 复用同一份 Username/Password/TLSConfig），地址表来自 DSN 的多地址形态 `rediss://u:p@h1:6379,h2:6379/0`。
+  3. 多地址 DSN 由 `splitAddrs` **只做字符串切分**，凭证/库号仍交给官方 `redis.ParseURL`（单地址归一后再解析）——协议解析仍然只有官方库一处。
+  4. `cluster=true` 但地址不足两个 → `BAD_ARGUMENT`；裸 `host:port,host:port`（无 URL 形态）也报错，不猜、不退化。
+- **为什么不是别的**：
+  - **新开 `db:redis-cluster` 驱动**：同一份命令面、同一份 ACL/TLS 语义，只差构造哪类客户端——拆成两个驱动等于把同一事实写两遍（违反 DRY），且实例配置要在两个驱动间二选一。
+  - **自研槽位路由 / 手写 MOVED 重定向**：`go-redis` 的 ClusterClient 已经实现槽映射、重定向、拓扑刷新，自研即违反 §4 Library-First。
+  - **默认 cluster 自动探测**：会让"配错了却看起来能用"成为常态；显式开关 fail-closed 更符合 §2.1「不替 agent 决策」。
+  - **`tls` 默认 true**：明文内网 Redis 是主流，默认开 TLS 会让既有配置全断。默认由 DSN scheme 决定（`rediss://` 即 TLS），参数只做显式覆盖。
+- **代价与边界**：Cluster 只支持逻辑库 0（Redis Cluster 无 `SELECT`）；`tls_ca` 是文件路径，凭据引用（`env:`/`file:`）由宿主在 `Params` 里已解析，插件只读路径。
+- **归属**（§6.1.1 三问）：TLS 机制与集群路由属三方库；参数映射与错误码属**插件**；`Params` 的装载与凭据解析属宿主——宿主源码不出现 `tls`/`cluster` 字样。
+- **实测**：见 `docs/09-acceptance.md`「Redis 集群与自定义 CA 真实验证」。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

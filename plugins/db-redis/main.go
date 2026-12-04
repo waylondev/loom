@@ -19,6 +19,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.3.0"
+	version    = "0.4.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -61,8 +63,9 @@ type manifestBound struct {
 }
 
 // engine 是每 instance 的 Redis 客户端（官方 go-redis，连接由 DSN 决定）。
+// cli 用 UniversalClient：单机与 Cluster 共用同一套命令面，引擎差异只体现在构造时。
 type engine struct {
-	cli  *redis.Client
+	cli  redis.UniversalClient
 	addr string
 }
 
@@ -86,11 +89,10 @@ func (i *impl) connFor(instanceID string) (*engine, error) {
 // Connect 按 cfg.DSN 建立真实 Redis 连接（幂等可重入；同 instance 重连换新）。
 // DSN 缺失 → BAD_ARGUMENT；连不上 → CONNECT_FAILED（fail-closed，无本地替代后端）。
 func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
-	opt, err := parseRedisDSN(cfg.DSN)
+	cli, addr, err := buildClient(cfg)
 	if err != nil {
-		return types.E(types.ErrBadArgument, err.Error())
+		return err
 	}
-	cli := redis.NewClient(opt)
 	if perr := cli.Ping(ctx).Err(); perr != nil {
 		_ = cli.Close()
 		return types.E(types.ErrConnectFailed,
@@ -102,7 +104,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if old, ok := i.conn[instanceID]; ok {
 		_ = old.cli.Close()
 	}
-	i.conn[instanceID] = &engine{cli: cli, addr: opt.Addr}
+	i.conn[instanceID] = &engine{cli: cli, addr: addr}
 	return nil
 }
 
@@ -117,21 +119,155 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-// parseRedisDSN 把 DSN 解析为 go-redis 选项（ADR-024：交给官方 ParseURL）。
-// 支持 `redis://` / `rediss://` URL 形态与裸 `host:port`。
-func parseRedisDSN(dsn string) (*redis.Options, error) {
+// buildClient 按 DSN + params 构造真实客户端（单机或 Cluster）。
+// 客户端选择、连接池、TLS 握手全由 go-redis 完成；本函数只做参数映射。
+func buildClient(cfg types.ConnConfig) (redis.UniversalClient, string, error) {
+	opt, addrs, err := parseRedisDSN(cfg.DSN)
+	if err != nil {
+		return nil, "", types.E(types.ErrBadArgument, err.Error())
+	}
+	tcfg, mode, err := tlsFromParams(cfg.Params)
+	if err != nil {
+		return nil, "", err
+	}
+	useTLS := mode == "on" || mode == "skip-verify"
+	if mode == "" { // 没写 tls：DSN 是 rediss:// 或只配了 tls_ca 都意味着要 TLS
+		useTLS = opt.TLSConfig != nil || tcfg != nil
+	}
+	if useTLS {
+		if tcfg == nil {
+			tcfg = &tls.Config{}
+		}
+		opt.TLSConfig = tcfg
+	} else {
+		opt.TLSConfig = nil
+	}
+
+	if isTruthy(cfg.Params["cluster"]) {
+		if len(addrs) < 2 {
+			return nil, "", types.E(types.ErrBadArgument,
+				"cluster=true 需要 DSN 给出多个地址（如 rediss://u:p@h1:6379,h2:6379/0），收到 "+cfg.DSN)
+		}
+		// Cluster 只用一个逻辑库（Redis Cluster 不支持 SELECT），DB 由 DSN path 忽略。
+		return redis.NewClusterClient(&redis.ClusterOptions{
+			Addrs:     addrs,
+			Username:  opt.Username,
+			Password:  opt.Password,
+			TLSConfig: opt.TLSConfig,
+			PoolSize:  opt.PoolSize,
+		}), strings.Join(addrs, ","), nil
+	}
+	return redis.NewClient(opt), opt.Addr, nil
+}
+
+// parseRedisDSN 把 DSN 解析为 go-redis 选项 + 地址表（ADR-024：交给官方 ParseURL）。
+// 支持 `redis://` / `rediss://` URL 形态与裸 `host:port`；
+// 多地址 DSN（`rediss://u:p@h1:6379,h2:6379/0`）只在 cluster=true 时才有意义，
+// 由 splitAddrs 归一为"单地址 DSN + 全部地址"，凭证/库号仍由 ParseURL 解析。
+func parseRedisDSN(dsn string) (*redis.Options, []string, error) {
 	dsn = strings.TrimSpace(dsn)
 	if dsn == "" {
-		return nil, fmt.Errorf("dsn 必须提供（如 redis://127.0.0.1:6379/0）")
+		return nil, nil, fmt.Errorf("dsn 必须提供（如 redis://127.0.0.1:6379/0）")
 	}
-	if strings.HasPrefix(dsn, "redis://") || strings.HasPrefix(dsn, "rediss://") {
-		opt, err := redis.ParseURL(dsn)
-		if err != nil {
-			return nil, fmt.Errorf("invalid redis dsn %q: %w", dsn, err)
+	single, addrs, err := splitAddrs(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.HasPrefix(single, "redis://") || strings.HasPrefix(single, "rediss://") {
+		opt, perr := redis.ParseURL(single)
+		if perr != nil {
+			return nil, nil, fmt.Errorf("invalid redis dsn %q: %w", single, perr)
 		}
-		return opt, nil
+		return opt, addrs, nil
 	}
-	return &redis.Options{Addr: dsn}, nil
+	if len(addrs) > 0 {
+		return nil, nil, fmt.Errorf("cluster 需要 URL 形态 DSN（如 rediss://u:p@h1:6379,h2:6379/0）")
+	}
+	return &redis.Options{Addr: single}, nil, nil
+}
+
+// splitAddrs 把多地址 DSN 拆成「单地址 DSN」与「地址表」。
+// 单地址时原样返回（addrs 为 nil），不改变既有行为。
+func splitAddrs(dsn string) (string, []string, error) {
+	rest, scheme := dsn, ""
+	for _, p := range []string{"rediss://", "redis://"} {
+		if strings.HasPrefix(strings.ToLower(rest), p) {
+			scheme, rest = dsn[:len(p)], dsn[len(p):]
+			break
+		}
+	}
+	// host 段到第一个 '/' 或 '?' 结束；tail 是库号/查询串，原样保留。
+	hostpart, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?"); i >= 0 {
+		hostpart, tail = rest[:i], rest[i:]
+	}
+	if !strings.Contains(hostpart, ",") {
+		return dsn, nil, nil
+	}
+	// userinfo 里允许带 ':'，取最后一个 '@' 之前为用户信息段。
+	auth := ""
+	if i := strings.LastIndex(hostpart, "@"); i >= 0 {
+		auth, hostpart = hostpart[:i+1], hostpart[i+1:]
+	}
+	addrs := []string{}
+	for _, a := range strings.Split(hostpart, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			addrs = append(addrs, a)
+		}
+	}
+	if len(addrs) < 2 {
+		return dsn, nil, nil
+	}
+	return scheme + auth + addrs[0] + tail, addrs, nil
+}
+
+// tlsFromParams 按 params.tls / params.tls_ca 构造 TLS 配置。
+// mode 为 "" 表示调用方没写 tls（由 DSN 的 rediss:// 决定），
+// 其余为 "off" / "on" / "skip-verify"。机制由标准库 crypto/tls 提供，插件只做映射。
+func tlsFromParams(p map[string]string) (*tls.Config, string, error) {
+	mode := strings.ToLower(strings.TrimSpace(p["tls"]))
+	switch mode {
+	case "":
+	case "false", "0", "off":
+		mode = "off"
+	case "true", "on", "1", "require":
+		mode = "on"
+	case "skip-verify":
+	default:
+		return nil, "", types.E(types.ErrBadArgument,
+			"tls 必须是 true/false/skip-verify 之一，收到 "+mode)
+	}
+
+	var c *tls.Config
+	switch mode {
+	case "on":
+		c = &tls.Config{}
+	case "skip-verify":
+		c = &tls.Config{InsecureSkipVerify: true}
+	}
+	if caPath := strings.TrimSpace(p["tls_ca"]); caPath != "" {
+		if c == nil {
+			c = &tls.Config{} // 只配 tls_ca 也意味着要开 TLS
+		}
+		pem, rerr := os.ReadFile(caPath)
+		if rerr != nil {
+			return nil, "", types.E(types.ErrBadArgument, rerr.Error())
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, "", types.E(types.ErrBadArgument, "tls_ca 不含有效 PEM 证书: "+caPath)
+		}
+		c.RootCAs = pool
+	}
+	return c, mode, nil
+}
+
+func isTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "on", "yes":
+		return true
+	}
+	return false
 }
 
 // do 执行一条 Redis 命令行（如 `GET foo`、`SET foo bar`）。
