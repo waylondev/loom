@@ -116,6 +116,20 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	return nil
 }
 
+// intParam 取整数参数（缺省 0 = 不限）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
+}
+
 // norm 把 database/sql 扫描值归一化为 JSON 友好类型。
 func norm(v any) any {
 	switch t := v.(type) {
@@ -162,16 +176,22 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		return nil, queryErr(err)
 	}
 	defer rows.Close()
-	return rowsToResult(rows)
+	return rowsToResult(rows, intParam(params, "max_rows"))
 }
 
-func rowsToResult(rows *sql.Rows) (map[string]any, error) {
+// rowsToResult 把结果集转为信封形态；maxRows>0 时读满即停并标注 truncated（ADR-061）。
+func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]any{"columns": cols, "rows": []any{}}
+	truncated := false
 	for rows.Next() {
+		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
+			truncated = true
+			break
+		}
 		raw := make([]any, len(cols))
 		dest := make([]any, len(cols))
 		for j := range raw {
@@ -187,6 +207,7 @@ func rowsToResult(rows *sql.Rows) (map[string]any, error) {
 		out["rows"] = append(out["rows"].([]any), row)
 	}
 	out["row_count"] = len(out["rows"].([]any))
+	out["truncated"] = truncated
 	return out, rows.Err()
 }
 
@@ -383,7 +404,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）" }
+					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）" },
+						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" }
 				},
 				"additionalProperties": false
 			}`),
@@ -408,7 +430,8 @@ func manifestJSON() manifest {
 				"properties": {
 					"columns":   { "type": "array", "items": { "type": "string" } },
 					"rows":      { "type": "array", "items": { "type": "array" } },
-					"row_count": { "type": "integer" }
+					"row_count": { "type": "integer" },
+						"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),

@@ -175,8 +175,16 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	out["columns"] = cols
 	// 空结果集必须是 [] 而不是 null：信封契约里数组恒为数组（04 §4.2），
 	// nil 切片一旦序列化就是 null，Agent 侧 defensive parsing 的地狱。
+	// max_rows 是显式翻页参数：给定时读满即停，并如实标注 truncated，
+	// 不做静默截断（ADR-061）。0 = 不限，与 psql 一次取完一致。
+	maxRows := intParam(params, "max_rows")
 	data := []any{}
+	truncated := false
 	for rows.Next() {
+		if maxRows > 0 && len(data) >= maxRows {
+			truncated = true
+			break
+		}
 		vals, verr := rows.Values()
 		if verr != nil {
 			return nil, queryErr("scan", verr)
@@ -192,6 +200,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	}
 	out["rows"] = data
 	out["row_count"] = len(data)
+	out["truncated"] = truncated
 	// COPY ... TO STDOUT 的字节流不在 db.query 的信封契约内：pgx 会把它读空，
 	// 结果看起来是 columns=[] / rows=[] 的"成功"——这属于静默降级。
 	// 按服务不可用如实报出，由调用方改用 SELECT。
@@ -433,7 +442,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" }
+					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
+					"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true，不会静默截断" }
 				},
 				"additionalProperties": false
 			}`),
@@ -458,7 +468,8 @@ func manifestJSON() manifest {
 				"properties": {
 					"columns":   { "type": "array", "items": { "type": "string" } },
 					"rows":      { "type": "array", "items": { "type": "array" } },
-					"row_count": { "type": "integer" }
+					"row_count": { "type": "integer" },
+					"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),
@@ -495,4 +506,18 @@ func mustJSON(v any) []byte {
 		os.Exit(1)
 	}
 	return b
+}
+
+// intParam 取整数参数（缺省 0 = 不限）。
+func intParam(params map[string]any, key string) int {
+	switch t := params[key].(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	default:
+		return 0
+	}
 }

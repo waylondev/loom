@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,15 +16,25 @@ import (
 
 // runCLI 在测试内执行 Run（不 spawn 子进程；捕获 stdout 信封）。
 // 返回 stdout 全文（应只有一行信封）。
+//
+// 读必须在 Run 期间并发进行：管道容量是平台相关的（本机 Windows 实测约 4KB，
+// Linux 64KB），信封一旦超过容量，"先 Run 后 ReadFrom" 就会永久阻塞——
+// `TestSchemaEmptyInstance` 的信封约 4.1KB，正好跨过这条线（ADR-061 记录）。
 func runCLI(args ...string) (string, int) {
 	var buf bytes.Buffer
 	old := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
 	code := Run(args)
-	w.Close()
+	_ = w.Close()
 	os.Stdout = old
-	_, _ = buf.ReadFrom(r)
+	<-done
+	_ = r.Close()
 	return strings.TrimSpace(buf.String()), code
 }
 

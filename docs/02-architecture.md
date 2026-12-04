@@ -921,6 +921,22 @@ instances:
   - `schema mq.publish` → `plugin:"mq:kafka"`、`plugins` 两项且各自 properties 正确（kafka 无 `retain`、mqtt 有 `retain`），顺序按引用字典序。
   - 单测三条（`internal/cli/capability_variants_test.go`）：并集与 primary 确定性（正/逆序书写都得到 `mq:kafka`）、`forInstance` 取本插件出参（kafka 的 `required` 不含 `retain`）、自省变体互不污染。
 
+### ADR-061 db.query 的显式结果集上限（`max_rows` / `truncated`）
+
+- **背景**：能力面里其余"可能很大"的出参都有显式上限——`file.open` 的 `max_bytes`、`http` 的 `max_bytes`、`mq.consume` 的 `max_messages`——唯独 `db.query` 没有：一次 `SELECT * FROM 亿级表` 就在宿主进程里堆出全部行。这是它作为"可脚本化客户端"最后一个硬缺口，也和同族能力不对称。
+- **决策**：`db.query` 增可选入参 `max_rows`（0/缺省 = 不限）。语义是**读满即停**：循环里已取到第 N+1 行才判定 `truncated=true`，然后停止追加；出参恒定带 `truncated`（`false`/`true`）。SQL 仍**原样下发**，不拼 `LIMIT`。
+- **为什么不是别的**：
+  - **静默截断**（读满就丢剩下）：违反 §2.1「不静默截断」，agent 无法区分"结果就这么多"与"被砍了"。
+  - **改写 SQL 加 `LIMIT`**：破坏 psql 语义（客户端不改写用户语句），且对 DML/CTE/方言差异不可控；`LIMIT` 还会改变服务端的执行计划与语义（如 `SELECT ... FOR UPDATE`）。
+  - **默认给上限**：替 agent 做决定。默认必须是"要多少给多少"，上限只在被显式要求时生效。
+- **代价与边界**：仍需把最多 `max_rows` 行驻留内存；`truncated` 只回答"还有"，翻页由 agent 用自己的 `ORDER BY ... OFFSET` 或游标 SQL 完成——宿主不记忆任何分页状态（ADR-013 每请求独立）。
+- **实测**（本机 2026-12-04，sqlite / PostgreSQL 17.2 `55432` / MySQL 8.0.28 `53306`，表内 5 行）：
+  - `--max-rows 2` → `row_count:2`、`rows:[[1],[2]]`、`truncated:true`；不带该参数 → `row_count:5`、`truncated:false`。三个驱动结果一致。
+  - `loom db query --help` 出现 `--max-rows`（flag 来自 manifest，未在宿主硬编码）。
+  - 单测：`plugins/db-file` 的 `TestQueryMaxRows`（限 2 → true / 不限 → false）。
+- **顺带修掉测试基建的容量假设**：信封变大后，`internal/cli` 的 `TestSchemaEmptyInstance` 在本机**永久阻塞**（等 600s 超时）。根因不在产品代码：`runCLI` 先 `Run` 再 `ReadFrom`，而 Windows 管道容量实测约 4KB，4.1KB 的信封写满缓冲区后写端阻塞、读端还没开始读——**测试自身死锁**。改为 Run 期间并发读。这也解释了一个更危险的事实：Linux 管道 64KB，CI 一直绿，本机才暴露；"信封多大都行"从来不是测试基建的约定，只是碰巧没越线。
+- **未实测**：`db:oracle` 同一实现与同一 schema，但无可用真实后端（见 09 §未实测能力），仅单测覆盖声明形状。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

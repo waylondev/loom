@@ -50,6 +50,37 @@ func TestConnectAutoCreate(t *testing.T) {
 	}
 }
 
+// TestQueryMaxRows 显式 max_rows：读满即停并如实标注 truncated（ADR-061）。
+func TestQueryMaxRows(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "r", types.ConnConfig{DSN: filepath.Join(dir, "r.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if _, err := invoke(i, ctx, "r", "db.write", map[string]any{
+		"sql": "CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1),(2),(3)",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id", "max_rows": 2})
+	if err != nil {
+		t.Fatalf("query(limit): %v", err)
+	}
+	if res["row_count"] != 2 || res["truncated"] != true {
+		t.Fatalf("max_rows=2 期望 2 行 + truncated=true，实际 %+v", res)
+	}
+	res, err = invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id"})
+	if err != nil {
+		t.Fatalf("query(all): %v", err)
+	}
+	if res["row_count"] != 3 || res["truncated"] != false {
+		t.Fatalf("不限期望 3 行 + truncated=false，实际 %+v", res)
+	}
+	if err := i.Close(ctx, "r"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
 // TestWriteMultiStatement 多语句整串下发：由驱动执行，affected 取驱动报告值。
 func TestWriteMultiStatement(t *testing.T) {
 	ctx := context.Background()
