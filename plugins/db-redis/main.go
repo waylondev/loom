@@ -36,7 +36,7 @@ const (
 	kind       = "db"
 	driver     = "redis"
 	version    = "0.3.0"
-	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
+	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 // manifest 与 internal/registry.Manifest 的 json 标签一致（04 §3）。

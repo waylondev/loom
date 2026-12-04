@@ -82,7 +82,7 @@ func newPluginInitCmd() *cobra.Command {
 func scaffoldPlugin(dir, kind, driver string) ([]string, error) {
 	bin := registry.BinaryName(kind, driver)
 	p := pluginYAML{
-		APIVersion:   "v1",
+		APIVersion:   "loom/v1",
 		Kind:         kind,
 		Driver:       driver,
 		Binary:       bin,

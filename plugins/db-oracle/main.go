@@ -34,7 +34,7 @@ const (
 	kind       = "db"
 	driver     = "oracle"
 	version    = "0.1.0"
-	sdkVersion = "0.2.0" // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
+	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
 type manifest struct {

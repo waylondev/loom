@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0 收尾审计（2026-12-04，未发版）
+
+- **修掉 1 个真缺陷**：`file:sftp` 声明了"全局 `path` 边界"（capability 留空 = 全部能力），
+  但 `file.rename` 只有 `from`/`to` → `plugin check --strict` 的 `boundary-param` 直接 fail
+  （"边界永不生效"）。改为逐能力声明（7 条 `path` + rename 的 `from`/`to`），与 `plugin init`
+  的模板写法对齐，运行期行为不变。
+- **10 个一等公民插件补齐 `plugin.yaml`**（此前只有 `plugins/http` 有）：安装期对账才有对象。
+  `plugin install --dir` 11/11 通过；反证（改 `version` → 0.9.9）得 `MANIFEST_MISMATCH` exit 4。
+- **`sdkVersion` 单一事实源**：9 个 `main.go` 的硬编码 `"0.2.0"` 改为 `types.SDKVersion`。
+- **`apiVersion` 统一**：`plugin init` 与 example 模板由 `v1` 改为 `loom/v1`（与 `plugins/http` 一致）。
+- **验证口径**：`go vet` / 根包 9 个包测试 / 11 个插件 module 测试 / `plugin check --strict` 11/11 /
+  37 个能力 schema 自省 37/37 / 公网真实系统 19 项场景全通过（httpbingo、api.github.com、
+  test.rebex.net、broker.hivemq.com）。完整报告见 `AUDIT-v0.2.0.md`。
+- **未修（记为债务）**：宿主 `internal/cli` 错误码仍是字面量（69 处），共享类型面只覆盖插件侧；
+  属零行为变更重构，单独立 ADR 再做。
+
 ## v0.2.0 — 新增 `http` 协议族（`http:raw`，ADR-059）（2026-12-04）
 
 - **loom 缺的协议族是 HTTP/REST，不是某个产品**。新增 `kind=http` 的第一个驱动 `raw`：
