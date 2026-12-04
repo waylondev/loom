@@ -988,7 +988,7 @@ instances:
 - **背景**：ADR-059 把 HTTP 认证拆成"材料/派生/位置/前置/失败语义"五维，落地了静态材料那几维（basic / bearer / header / query / Jenkins crumb）。**派生类**一直缺：Confluence / Jira Cloud / 各类 SaaS 的服务账号走的是 `client_credentials`——客户端没有长期令牌，只有一对 client 凭据，access_token 要现换、会过期、会被吊销。没有这一维，"接入标准系统"在认证上就是断的。
 - **决策 1（能力边界）**：只做 `client_credentials`（`auth: oauth2`）。授权码/设备码/PKCE 都需要交互式浏览器，与"零交互、一次调用一个进程"（03 §2.1）冲突，不在本能力内。
 - **决策 2（参数面）**：`token_url`、`client_id`、`client_secret`、`scope`、`audience`、`client_auth`（`body`=client_secret_post / `basic`=client_secret_basic）、`token_params`（任意附加表单字段，Auth0 的 `audience`、SAP 的 `resource` 都能表达）。必填缺失 / `token_url` 非绝对 URL / 同时声明 `token`·`username`·`password` → **连接期 `BAD_ARGUMENT`**（fail-closed，I8）。
-- **决策 3（缓存与不落盘）**：令牌按 instance 缓存在**进程内**，`expires_in` 减 30s 余量；响应没给 `expires_in` 时按 300s。**不落盘、不共享**：loom 一次调用一个进程，进程即缓存域，"无隐藏状态"与凭据不进磁盘这两条优先级更高。代价必须说清：**跨 CLI 调用不复用令牌**，每次调用各取一次。
+- **决策 3（缓存与不落盘）**：令牌按 instance 缓存在**进程内**，`expires_in` 减 30s 余量；响应没给 `expires_in` 时按 300s。**不落盘、不共享**：loom 一次调用一个进程，进程即缓存域，"无隐藏状态"与凭据不进磁盘这两条优先级更高。代价必须说清：**跨 CLI 调用不复用令牌**，每次调用各取一次。**也不打算通过常驻会话/守护进程去摊薄**——CLI 就是一次命令，会话化会把生命周期管理、并发、清理一起拉进薄宿主，属越界；需要长期凭据时调用方自己持令牌走 `auth: bearer`。
 - **决策 4（401 只重取一次）**：响应 401 且 `auth=oauth2` 时，作废本次所用令牌 → 重取 → **重发一次**。只重试一次是因为另一头也要守住：对端恒 401 时，循环重试就是自己打自己（ADR-009 的一次性语义）。重发后仍是 401 → 作为 `status:401` 的**数据**返回，`ok:true`。
 - **为什么不是别的**：
   - **用 `golang.org/x/oauth2`**：它的 `clientcredentials` 只解决"取令牌"，401 重取、secret 脱敏、与现有 `http.Client`（不跟重定向、有界头、proxy/TLS 复用一份 Transport）的整合仍要自己写；而取令牌本身是"一个 form POST + 读 JSON"，属 §6.1.1 的"协议机械动作"级别。**若日后出现 refresh_token / PKCE 需求，再引库**（退出条件已写明）。
