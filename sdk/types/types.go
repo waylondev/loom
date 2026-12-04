@@ -87,6 +87,10 @@ const (
 	ErrSdkVersionMismatch  ErrorCode = "SDK_VERSION_MISMATCH"
 	ErrServiceNotAvailable ErrorCode = "SERVICE_NOT_AVAILABLE"
 	ErrConnectFailed       ErrorCode = "CONNECT_FAILED"
+	// ErrAuthorizationFailed：**目标系统拒绝了这个身份做这件事**（ADR-066）。
+	// 与 CONNECT_FAILED 的区别：连接与身份认证都成功了，是权限不够；
+	// 与 GENERIC 的区别：agent 据此可以走"换身份/降操作/请人授权"，而不是"重试"。
+	ErrAuthorizationFailed ErrorCode = "AUTHORIZATION_FAILED"
 	ErrTimeout             ErrorCode = "TIMEOUT"
 	ErrCredentialNotFound  ErrorCode = "CREDENTIAL_NOT_FOUND"
 	ErrCancelled           ErrorCode = "CANCELLED"
@@ -308,7 +312,7 @@ func IsKnownCode(code ErrorCode) bool {
 	switch code {
 	case ErrGeneric, ErrBadArgument, ErrUnknownInstance,
 		ErrPathViolation, ErrPluginUnavailable, ErrSdkVersionMismatch,
-		ErrServiceNotAvailable, ErrConnectFailed, ErrTimeout,
+		ErrServiceNotAvailable, ErrConnectFailed, ErrAuthorizationFailed, ErrTimeout,
 		ErrCredentialNotFound, ErrCancelled, ErrPluginCrashed, ErrManifestMismatch:
 		return true
 	}

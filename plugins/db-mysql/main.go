@@ -19,13 +19,14 @@ import (
 	"database/sql"
 	sqldriver "database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/waylondev/loom/sdk/plugin"
 	"github.com/waylondev/loom/sdk/types"
 )
@@ -33,7 +34,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -371,6 +372,15 @@ func queryErr(err error) error {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
+	// 授权类错误号（ADR-066）：身份认证成功，是 GRANT 不允许这个库/表/列/操作。
+	// 1045（access denied for user）属于**认证**失败，仍归 CONNECT_FAILED。
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) {
+		switch myErr.Number {
+		case 1044, 1142, 1143, 1227:
+			return types.E(types.ErrAuthorizationFailed, msg)
+		}
+	}
 	if strings.Contains(lower, "connection") ||
 		strings.Contains(lower, "dial tcp") ||
 		strings.Contains(lower, "refused") {

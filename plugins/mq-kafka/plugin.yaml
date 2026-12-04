@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: mq
 driver: kafka
 binary: loom-plugin-mq-kafka
-version: 0.3.0
+version: 0.3.1
 sdkVersion: 0.2.0
 description: Kafka（kafka-go；发布/消费/分区/位点/消费组）
 capabilities:

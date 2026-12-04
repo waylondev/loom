@@ -1574,7 +1574,38 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 **一个必须讲清的代价**（已写进 ADR-065 与 README）：令牌缓存的作用域是**一个插件进程**。loom 的"一次调用一个进程、无隐藏状态"决定了两次 `loom http get` 之间不共享令牌，因此每次调用都各取一次。要在多次调用间摊薄，需要长驻会话能力（尚未提供）。
 
+## 授权失败（`AUTHORIZATION_FAILED`，exit 7）真实验证（ADR-066）
+
+**目的**：证明"连上了、认证过了、只是这个身份不许"能被单独判出来（exit 7），并且**认证失败仍然是 5**——两类不能混。
+所有用例都是"允许"与"拒绝"两侧对照，不是只测拒绝。
+
+准备：PG 17.2（`127.0.0.1:55432`）建表 `authz_probe` 与仅 LOGIN 的 `limited` 角色；MySQL 8.0.28（`127.0.0.1:53306`）建库 `authzdb`、用户 `limited` 只 `GRANT SELECT ON authzdb.t`；Kafka 4.4.0 KRaft 开 `StandardAuthorizer`（`allow.everyone.if.no.acl.found=false`，`User:app` 仅对 topic `loom-acl-allowed` 与 group `loom-acl-group` 有 `All`）；SFTP 用公网 `test.rebex.net`（demo 账号，只读）。
+
+| 系统 | 操作 | 结果 | 退出码 |
+|---|---|---|---|
+| PostgreSQL | 超级用户 `pg` 读 `authz_probe` | `ok:true`，1 行 | 0 |
+| PostgreSQL | `limited` 读 / 写 `authz_probe` | `AUTHORIZATION_FAILED` + `错误: 对表 authz_probe 权限不够 (SQLSTATE 42501)` | **7** |
+| MySQL | `limited` 读被授权的 `t` | `ok:true`，1 行 | 0 |
+| MySQL | `limited` `INSERT INTO t` / 读未授权的 `secret` | `AUTHORIZATION_FAILED` + `Error 1142 (42000): INSERT command denied…` / `SELECT command denied…` | **7** |
+| MySQL | 口令错误（`limited:wrong`） | `CONNECT_FAILED` + `Error 1045 (28000): Access denied…` | 5 |
+| Kafka | `app` 向 `loom-acl-allowed` 生产 | `ok:true`，`offset:0`（再发 `offset:1`） | 0 |
+| Kafka | `app` 向无 ACL 的 `loom-acl-denied` 生产 | `AUTHORIZATION_FAILED` + `[29] Topic Authorization Failed…` | **7** |
+| Kafka | `mq groups --group loom-acl-group` | `ok:true`，`state:Dead`→消费后 `Empty`、`offsets:[{committed:2,last:2,lag:0}]` | 0 |
+| Kafka | `mq groups --group other-group`（无组 ACL） | `AUTHORIZATION_FAILED` + `[30] Group Authorization Failed…` | **7** |
+| SFTP | `demo` 向 `/loom-probe.txt` 写入（服务端只读） | `AUTHORIZATION_FAILED` + `permission denied` | **7** |
+| SFTP | 口令错误实例 `rebex-bad` | `CONNECT_FAILED` + `ssh: handshake failed: ssh: unable to authenticate…` | 5 |
+
+**两个由真机暴露、并已修掉的实现缺陷**（不是重构，是错）：
+
+1. **`mq groups` 没找协调者**：kafka-go 的 `Client.DescribeGroups`/`OffsetFetch` 只发到调用方给的地址。单 broker 侥幸通过，ACL 测试里第一次就撞上 `[16] Not Coordinator For Group`。改为先 `FindCoordinator` 再请求（`coordAddr`）。这条对**多 broker 集群**是必然故障，不是边角。
+2. **`fsErr` 只认 `*sftp.StatusError`**：`pkg/sftp` 的 `normaliseError` 会把 `SSH_FX_PERMISSION_DENIED` **转换成 `os.ErrPermission`**，于是真实服务器上的权限拒绝一直落在 `GENERIC`（实测 exit 1）。改为先 `errors.Is(err, os.ErrPermission)`，再兜 `StatusError`。单测同步加了 `os.ErrPermission` 用例——**原先的用例只构造 StatusError，正是因为只测自己以为的形状才没抓到**。
+3. 附带：`mq groups` 里 `ListGroups/DescribeGroups/OffsetFetch` 的响应级错误（`resp.Error`/`g.Error`/`p.Error`）原本直接写 `GENERIC`，绕过统一映射；已全部改走 `fail()`。
+
+**Redis `NOPERM`**：见下一节（需要 Redis ≥ 6 的 ACL，Windows 只有 5.0 移植版，故在云主机上跑）。
+
 ## 未实测能力清单（声明 vs 验证状态）
+
+
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
 

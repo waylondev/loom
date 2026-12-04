@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.2.6 — 跨 kind 落地 `AUTHORIZATION_FAILED`（exit 7）+ Kafka 组协调者修正（ADR-066）（2026-12-04）
+
+- **新增错误码 `AUTHORIZATION_FAILED`（退出码 7）**：语义定为"连接与认证都成功，目标系统说这个身份不许做这件事"。
+  与 `CONNECT_FAILED`(5) 的分界是**处置动作不同**：5 是"换个凭据/查网络再试"，7 是"重试永远不会好，换身份或降操作"。
+  词汇只在 `sdk/types` 定义一次，各插件映射，宿主只做 code→exit 映射。
+- **各驱动映射（都是目标系统自己的判据，不做字符串猜测）**：
+  - PostgreSQL `42501`（`insufficient_privilege`）；`28xxx` 仍归 5。
+  - MySQL `1044 / 1142 / 1143 / 1227`；`1045` 仍归 5。
+  - Redis `NOPERM` 前缀；`NOAUTH` / `WRONGPASS` 仍归 5。
+  - Oracle `ORA-01031`；`ORA-01017` / `ORA-28000` 归 5（由 GENERIC 提升为 CONNECT_FAILED，认证类不再模糊）。
+  - Kafka kafka-go 的 `*_AUTHORIZATION_FAILED` 哨兵（`errors.Is`）。
+  - SFTP `os.ErrPermission` **与** `*sftp.StatusError` 的 `SSH_FX_PERMISSION_DENIED` 两条都认。
+- **修掉两个真机暴露的缺陷**：
+  - **`mq groups` 不找协调者**：kafka-go 的 `DescribeGroups`/`OffsetFetch` 只发到调用方给的地址，单 broker 侥幸能过，
+    多 broker 必然 `NOT_COORDINATOR(16)`（ACL 测试首跑即命中）。改为先 `FindCoordinator` 再请求。
+  - **`fsErr` 只认 `StatusError`**：`pkg/sftp` 把 `SSH_FX_PERMISSION_DENIED` 归一化成 `os.ErrPermission`，
+    真实服务器上的权限拒绝因此一直报 `GENERIC`(1)。改为先判 `os.ErrPermission`。
+  - 附带：`mq groups` 的响应级错误（`resp.Error`/`g.Error`/`p.Error`）统一走 `fail()`，不再绕过授权映射。
+- **真实验证（全部"允许/拒绝"两侧对照）**：PG 17.2（受限角色读写 → 7，超级用户 → 0）、MySQL 8.0.28
+  （`1142` 两种 → 7，`1045` → 5）、Kafka 4.4.0 + `StandardAuthorizer`（无权限 topic/group → 7，有权限 → 0，
+  消费后 `lag:0` 对得上）、公网 `test.rebex.net` 只读 SFTP（写 → 7，错口令 → 5）。
+- 单测：每个驱动各一组"授权 vs 认证"边界用例；`internal/envelope` 钉死 `AUTHORIZATION_FAILED → 7` 且不与既有码冲突。
+- 版本：宿主 0.2.6；插件 `mq-kafka` 0.3.1、`db-redis` 0.4.1、`file-sftp` 0.2.2、`db-postgres`/`db-mysql`/`db-oracle` 0.1.1。
+
 ## v0.2.5 — HTTP 认证补 OAuth2 client_credentials（ADR-065）（2026-12-04）
 
 - **`http:raw` 新增 `auth: oauth2`**（client_credentials）：`token_url` / `client_id` / `client_secret` /

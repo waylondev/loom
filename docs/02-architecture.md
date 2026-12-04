@@ -997,6 +997,30 @@ instances:
 - **归属**（§6.1.1）：令牌派生与 401 语义属**插件**（目标系统语义）；`http.Client`/TLS/proxy 仍是标准库；宿主零改动（参数走 `ConnConfig.Params`）。
 - **实测**：`docs/09-acceptance.md`「HTTP OAuth2 真实验证」。
 
+### ADR-066 跨 kind 落地 `AUTHORIZATION_FAILED`（退出码 7）——补掉 ADR-064 的缺口
+
+- **背景**：ADR-064 记录了缺口——"连接正常、认证成功，但目标系统不许这个身份做这件事"这类失败散落在 `CONNECT_FAILED`(5) 与 `GENERIC`(1) 上，且**同一类失败在不同驱动、甚至同一驱动的读写两条路径上给出不同 code**（Kafka 写无权限 → 5、读无权限组 → 1）。agent 只能读 message 分支，违反 I3。
+- **决策 1（词汇一次定义）**：`sdk/types` 加 `ErrAuthorizationFailed = "AUTHORIZATION_FAILED"`，并纳入 `IsKnownCode`；**不在各插件里各造一个名字**（DRY：这份事实只出现一次）。
+- **决策 2（退出码单独一个）**：`internal/envelope` 加 `ExitAuthorizationDenied = 7`。理由是可判定的、不是偏好：这是唯一一类**重试永远不会好、换身份就会好**的失败。让它落进 1/5，agent 的"换身份/降操作/请人授权"分支就永远触发不了。
+- **决策 3（分类在插件，用库的判据，不做字符串匹配）**：
+  - Kafka：kafka-go 的 `kafka.Error` 哨兵（`Topic/Group/Cluster/TransactionalID/Broker/DelegationToken AuthorizationFailed`），`errors.Is` 精确命中——**不用 `strings.Contains("Authorization")`**。
+  - Redis：`NOPERM` 前缀（Redis 在 `AUTH` 成功后才给 `NOPERM`；`NOAUTH`/`WRONGPASS` 是认证失败，仍归 5）。
+  - PostgreSQL：`pgconn.PgError.Code == "42501"`（`insufficient_privilege`）；`28xxx` 是认证失败，仍归 5。
+  - MySQL：错误号 `1044/1142/1143/1227`；`1045` 是认证失败，仍归 5。
+  - Oracle：`ORA-01031`；`ORA-01017`/`ORA-28000`（凭据错/账号锁）归 5。
+  - SFTP：`errors.Is(err, os.ErrPermission)` **以及** `*sftp.StatusError` 的 `SSH_FX_PERMISSION_DENIED`。前者是主路径——`pkg/sftp` 的 `normaliseError` 会把该状态码**转换成** `os.ErrPermission`，只认 `StatusError` 会在真机上完全漏判（已由真实服务器证实）。
+- **决策 4（message 不动）**：仍然原样透传目标系统文本（I4）。分类只改 `code`，不改措辞。
+- **顺便修掉的两个真问题**（都是真机暴露的，不是重构）：
+  1. **`mq groups` 未找协调者**：kafka-go 的 `Client.DescribeGroups`/`OffsetFetch` 只把请求发到调用方给的地址（`roundTrip` 不做协调者发现）。单节点侥幸能过，**多 broker 必然 `NOT_COORDINATOR(16)`**。改为先 `FindCoordinator`（broker 自己的答案），再带着协调者地址请求。
+  2. **`mq groups` 的响应级错误直接写 `GENERIC`**：`ListGroups/DescribeGroups/OffsetFetch` 的 `resp.Error`、`g.Error`、`p.Error` 绕过 `fail()`，导致 `[30] Group Authorization Failed` 仍报 1。统一走 `fail()`。
+- **为什么不是别的**：
+  - **并进 `CONNECT_FAILED`**：把"凭据错"和"权限不够"混为一谈，agent 会去重连或换密码，而真正要做的是换身份。
+  - **并进 `GENERIC`**：等于承认这类失败不可判（ADR-064 的现状）。
+  - **每个插件自定义字符串码**（`KAFKA_AUTHZ_FAILED`…）：把同一份词汇分散到 N 个驱动，agent 要认 N 个名字，违反 I3 的"code 表达类别"。
+  - **宿主再做一次授权判定**：零号原则 §1.1 明确禁止——授权在目标系统。
+- **归属**（§6.1.1）：词汇在 `sdk/types`（唯一共享类型面）；映射在各插件（目标系统语义）；退出码映射在宿主 `internal/envelope`（agent 契约）。
+- **实测**：见 `docs/09-acceptance.md`「授权失败（AUTHORIZATION_FAILED）真实验证」——PG/MySQL/Kafka/SFTP 均为真实服务，含"允许"与"拒绝"两侧对照。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

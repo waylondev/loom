@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: db
 driver: oracle
 binary: loom-plugin-db-oracle
-version: 0.1.0
+version: 0.1.1
 sdkVersion: 0.2.0
 description: Oracle 数据库（go-ora；原样下发 SQL）
 capabilities:

@@ -24,6 +24,12 @@ const (
 
 	// ExitTimeout 命令超时（TIMEOUT）。
 	ExitTimeout = 6
+
+	// ExitAuthorizationDenied 目标系统拒绝该身份的权限（AUTHORIZATION_FAILED，ADR-066）。
+	//
+	// 单独一个码的理由：这是唯一一类"重试永远不会好、换身份就会好"的失败。
+	// 混在 CONNECT_FAILED(5) 里会让 agent 反复重连，混在 GENERIC(1) 里则无从区分。
+	ExitAuthorizationDenied = 7
 )
 
 // CodeForExit 给定 error.code 返回进程退出码。
@@ -49,6 +55,8 @@ func CodeForExit(code string) int {
 		return ExitConnectFailed
 	case "TIMEOUT":
 		return ExitTimeout
+	case "AUTHORIZATION_FAILED":
+		return ExitAuthorizationDenied
 	default:
 		return ExitGeneric
 	}

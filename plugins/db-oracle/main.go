@@ -33,7 +33,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -298,6 +298,16 @@ func queryErr(err error) error {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
+	// ORA-01031 insufficient privileges：身份认证成功，是权限不足（ADR-066）。
+	// 连接/认证类（ORA-01017 invalid username/password）不在此列，仍归 CONNECT_FAILED。
+	if strings.Contains(lower, "ora-01031") {
+		return types.E(types.ErrAuthorizationFailed, msg)
+	}
+	// 认证失败：用户名/口令错误（01017）、账号被锁（28000）——同样是"换身份才会好"，
+	// 但语义是凭据不对，归 CONNECT_FAILED 而非 AUTHORIZATION_FAILED。
+	if strings.Contains(lower, "ora-01017") || strings.Contains(lower, "ora-28000") {
+		return types.E(types.ErrConnectFailed, msg)
+	}
 	// Oracle 连接类错误的典型形态：TNS 监听器、网络层、连接失败。
 	if strings.Contains(lower, "connection") ||
 		strings.Contains(lower, "dial tcp") ||
