@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,19 +218,21 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	// 响应头有界（与 body 的 max_bytes 同构：都不给对端放大信封的机会）。
 	tr.MaxResponseHeaderBytes = maxResponseHeaderBytes
-	if insecure {
-		// 只关证书校验，不连基线一起丢：沿用 DefaultTransport 的 TLS 设置
-		// （MinVersion=1.2 等），否则"自签实例可用"会顺带把 TLS 1.0 也放进来。
-		tc := tr.TLSClientConfig
-		if tc == nil {
-			tc = &tls.Config{}
-		} else {
-			tc = tc.Clone()
-		}
-		tc.InsecureSkipVerify = true
-		if tc.MinVersion == 0 {
-			tc.MinVersion = tls.VersionTLS12
-		}
+	if err := applyProxy(tr, p); err != nil {
+		return nil, err
+	}
+
+	tc := tr.TLSClientConfig
+	if tc == nil {
+		tc = &tls.Config{}
+	} else {
+		tc = tc.Clone()
+	}
+	touched, err := applyTLS(tc, p, insecure)
+	if err != nil {
+		return nil, err
+	}
+	if touched {
 		tr.TLSClientConfig = tc
 	}
 	return &instance{
@@ -243,6 +247,86 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 		preflight: pre,
 		secrets:   secrets,
 	}, nil
+}
+
+// applyProxy 决定出站走不走代理（三态，全部显式，不靠猜）。
+//
+//	未声明            → 沿用环境变量（企业内网 http_proxy/https_proxy 的通行惯例）
+//	none|off|direct   → 直连（即使环境里有 proxy 变量也不理）
+//	http://host:port  → 固定代理（连企业的 PAC/固定网关）
+func applyProxy(tr *http.Transport, p map[string]string) error {
+	switch v := strings.ToLower(strings.TrimSpace(p["proxy"])); v {
+	case "":
+		// DefaultTransport 的 Proxy 就是 ProxyFromEnvironment，保持不动。
+		tr.Proxy = http.ProxyFromEnvironment
+	case "none", "off", "direct":
+		tr.Proxy = nil
+	default:
+		u, err := url.Parse(p["proxy"])
+		if err != nil {
+			return types.E(types.ErrBadArgument, "proxy 不是合法 URL: "+err.Error()) // 原文透传（I4）
+		}
+		if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" {
+			return types.E(types.ErrBadArgument, "proxy 只接受 http/https/socks5: "+u.Scheme)
+		}
+		tr.Proxy = http.ProxyURL(u)
+	}
+	return nil
+}
+
+// applyTLS 处理"证书信任"这一层：私有 CA、客户端证书（mTLS）、以及显式 insecure。
+//
+// 三者是正交的，但都落在同一个 *tls.Config 上；返回值表示是否动过它（没动就不覆盖默认）。
+// 文件读不到 / PEM 里没有证书 → CONNECT_FAILED + 原始报错（不是"猜一个更友好的错误"）。
+func applyTLS(tc *tls.Config, p map[string]string, insecure bool) (bool, error) {
+	touched := false
+
+	if ca := strings.TrimSpace(p["ca_file"]); ca != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool() // Windows/精简容器上可能取不到系统池，退化为只信这张 PEM
+		}
+		pemBytes, rerr := os.ReadFile(ca)
+		if rerr != nil {
+			return false, types.E(types.ErrConnectFailed, rerr.Error())
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return false, types.E(types.ErrConnectFailed,
+				"ca_file 里没有可用的 PEM 证书: "+ca)
+		}
+		tc.RootCAs = pool
+		touched = true
+	}
+
+	certFile, keyFile := strings.TrimSpace(p["client_cert"]), strings.TrimSpace(p["client_key"])
+	if certFile != "" || keyFile != "" {
+		if certFile == "" || keyFile == "" {
+			return false, types.E(types.ErrBadArgument, "mTLS 需要 client_cert 与 client_key 同时给出")
+		}
+		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return false, types.E(types.ErrConnectFailed, err.Error())
+		}
+		tc.Certificates = append(tc.Certificates, pair)
+		tc.MinVersion = maxVersion(tc.MinVersion, tls.VersionTLS12) // 带客户端证书的连接不允许降级
+		touched = true
+	}
+
+	if insecure {
+		// 只关证书校验，不连基线一起丢：否则"自签实例可用"会顺带把 TLS 1.0 放进来。
+		tc.InsecureSkipVerify = true
+		tc.MinVersion = maxVersion(tc.MinVersion, tls.VersionTLS12)
+		touched = true
+	}
+	return touched, nil
+}
+
+// maxVersion 取两者中更高的一档（0 表示"未设置"，视为最低）。
+func maxVersion(a, b uint16) uint16 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // buildAuth 把声明式认证参数翻译成"注入哪、注什么"。

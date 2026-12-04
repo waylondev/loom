@@ -45,3 +45,28 @@ func TestMinimalEnvKeepsWhitelistAndExtra(t *testing.T) {
 		t.Errorf("explicit extra env missing: %v", env)
 	}
 }
+
+// TestMinimalEnvKeepsProxyVars ADR-059：代理变量必须继承，否则企业内网的
+// "未声明 proxy = 沿用环境"无从生效（插件只能直连）。
+func TestMinimalEnvKeepsProxyVars(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.corp:8080")
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	t.Setenv("PROD_TOKEN", "should-not-leak")
+
+	env := MinimalEnv(nil)
+	var hasHTTPS, hasNO bool
+	for _, kv := range env {
+		if kv == "HTTPS_PROXY=http://proxy.corp:8080" {
+			hasHTTPS = true
+		}
+		if kv == "NO_PROXY=localhost,127.0.0.1" {
+			hasNO = true
+		}
+		if strings.HasPrefix(kv, "PROD_TOKEN=") {
+			t.Fatalf("业务变量不该进入插件环境: %v", kv)
+		}
+	}
+	if !hasHTTPS || !hasNO {
+		t.Fatalf("代理变量未继承: HTTPS_PROXY=%v NO_PROXY=%v env=%v", hasHTTPS, hasNO, env)
+	}
+}

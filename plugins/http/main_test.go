@@ -2,17 +2,26 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	loomtest "github.com/waylondev/loom/sdk/testing"
 	"github.com/waylondev/loom/sdk/types"
@@ -368,6 +377,185 @@ func assertCode(t *testing.T, err error, want types.ErrorCode) {
 	pe := types.FromError(err)
 	if pe.Code != want {
 		t.Fatalf("code=%s want %s (msg=%s)", pe.Code, want, pe.Message)
+	}
+}
+
+// ---- 企业网的三个真实阻塞点：私有 CA / mTLS / 代理 ----
+
+// selfSignedPair 生成一张自签证书（同时具备 serverAuth 与 clientAuth 用途），
+// 供"私有 CA 信任"与"mTLS 客户端证书"两类用例共用。
+func selfSignedPair(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("生成密钥: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "loom-http-e2e"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("签发证书: %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("编码私钥: %v", err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	cb := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	kb := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certFile, cb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, kb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile
+}
+
+func tlsServerWith(t *testing.T, certFile, keyFile string, clientAuth tls.ClientAuthType, h http.Handler) *httptest.Server {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatalf("加载证书: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{pair},
+		ClientAuth:   clientAuth,
+		MinVersion:   tls.VersionTLS12,
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// 私有 CA：不给 ca_file 就必须失败（证书校验不许被绕过），给了才通。
+func TestPrivateCABundle(t *testing.T) {
+	certFile, keyFile := selfSignedPair(t)
+	srv := tlsServerWith(t, certFile, keyFile, tls.NoClientCert, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tls":"ok"}`))
+	}))
+
+	// 1) 不声明 ca_file → x509 校验失败，错误原文透传
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{"base_url": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"}); err == nil {
+		t.Fatal("未知 CA 的 TLS 服务端必须连接失败")
+	} else if types.FromError(err).Code != types.ErrConnectFailed {
+		t.Fatalf("code=%s want CONNECT_FAILED", types.FromError(err).Code)
+	}
+
+	// 2) 声明 ca_file → 200，且 json 正常解析
+	in2, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "ca_file": certFile,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := in2.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"})
+	if err != nil {
+		t.Fatalf("ca_file 未被信任: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["status"] != 200 || m["json"].(map[string]any)["tls"] != "ok" {
+		t.Fatalf("status=%v body=%v", m["status"], m["body"])
+	}
+}
+
+// mTLS：服务端要求客户端证书；不带证必然握手失败，带了才通。
+func TestMutualTLS(t *testing.T) {
+	certFile, keyFile := selfSignedPair(t)
+	srv := tlsServerWith(t, certFile, keyFile, tls.RequireAnyClientCert, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"mtls":"ok"}`))
+	}))
+
+	if _, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "ca_file": certFile,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	withCert, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "ca_file": certFile, "client_cert": certFile, "client_key": keyFile,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := withCert.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"})
+	if err != nil {
+		t.Fatalf("带客户端证书仍失败: %v", err)
+	}
+	if res.(map[string]any)["status"] != 200 {
+		t.Fatalf("status=%v", res.(map[string]any)["status"])
+	}
+
+	// 只给一半 → BAD_ARGUMENT（配置错，不是网络错）
+	_, err = newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "client_cert": certFile,
+	}})
+	assertCode(t, err, types.ErrBadArgument)
+}
+
+// 代理：显式声明后，请求真的落到代理（目标域名不需要解析）。
+func TestExplicitProxyIsUsed(t *testing.T) {
+	var sawHost atomic.Value
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawHost.Store(r.URL.Host)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"via":"proxy"}`))
+	}))
+	defer proxy.Close()
+
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": "http://upstream.example", "proxy": proxy.URL,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := in.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"})
+	if err != nil {
+		t.Fatalf("显式代理未生效: %v", err)
+	}
+	if got, _ := sawHost.Load().(string); got != "upstream.example" {
+		t.Fatalf("代理收到的目标 host=%q", got)
+	}
+	if res.(map[string]any)["json"].(map[string]any)["via"] != "proxy" {
+		t.Fatalf("响应不是代理返回的: %v", res)
+	}
+}
+
+// 代理三态：proxy=none 必须无视环境变量（否则"直连"这个声明就是假的）。
+func TestProxyNoneIgnoresEnv(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1") // 一个必然连不上的代理
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+
+	certFile, keyFile := selfSignedPair(t)
+	srv := tlsServerWith(t, certFile, keyFile, tls.NoClientCert, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"direct":"ok"}`))
+	}))
+
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "ca_file": certFile, "proxy": "none",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"}); err != nil {
+		t.Fatalf("proxy=none 仍被环境代理劫持: %v", err)
 	}
 }
 
