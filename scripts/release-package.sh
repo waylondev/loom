@@ -50,12 +50,22 @@ GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
   -o "$stage/loom$exe" ./cmd/loom || exit 1
 
 mkdir -p "$stage/plugins"
+
+# plugin_const：从插件目录的非测试源码里取第一条 `name = "value"` 常量。
+# 常量不必写在 main.go（plugins/http 放在 transport.go），故扫全目录。
+plugin_const() {
+  local name="$1" dir="$2" f
+  for f in "$dir"*.go; do
+    case "$f" in *_test.go) continue ;; esac
+    sed -n 's/^[[:space:]]*'"${name}"'[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$f"
+  done | head -1
+}
 for dir in plugins/*/; do
   name="$(basename "$dir")"
-  kind="$(sed -n 's/^[[:space:]]*kind[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/main.go" | head -1)"
-  driver="$(sed -n 's/^[[:space:]]*driver[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/main.go" | head -1)"
+  kind="$(plugin_const kind "$dir")"
+  driver="$(plugin_const driver "$dir")"
   if [ -z "$kind" ] || [ -z "$driver" ]; then
-    echo "无法从 $dir/main.go 读出 kind/driver（期望形如 kind = \"db\"）" >&2
+    echo "无法从 $dir 的源码读出 kind/driver（期望形如 kind = \"db\"）" >&2
     exit 1
   fi
   bin="$stage/plugins/loom-plugin-$kind-$driver$exe"
@@ -78,7 +88,9 @@ EOF
 
 asset="loom-$VERSION-$GOOS-$GOARCH.tar.gz"
 mkdir -p "$OUT"
-tar -C "$stage" -czf "$OUT/$asset" . || exit 1
+# -f 写在 -C 之前：GNU tar 里 -C 会改变**其后续文件名**的解析基准，
+# 顺序反了产物就会落进 $stage 内部，而脚本的 `-f "$OUT/$asset"` 检查仍会通过（假成功）。
+tar -czf "$OUT/$asset" -C "$stage" . || exit 1
 [ -f "$OUT/$asset" ] || { echo "打包没有产出 $OUT/$asset" >&2; exit 1; }
 # 哈希工具按平台选：Linux/Windows(git-bash) 有 sha256sum，macOS 只有 shasum；两者输出都是
 # 「<hash>  <name>」，故 SHA256SUMS.txt 可以直接 cat 汇总（07 §3.2）。GNU coreutils 在 Windows
