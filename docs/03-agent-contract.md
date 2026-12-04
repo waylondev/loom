@@ -126,7 +126,7 @@ loom schema <service>        # 该 service 的 JSON Schema（draft-07）
 loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema）
 ```
 
-- `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、`output`（对应信封 `result`，插件自述）、`instances` 列表、`audit_class`（`read`/`write`，审计分类）、`boundaries`（声明式边界参数）、`plugin`（能力来源插件）。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜；`audit_class` 只回答"这次调用会不会进 write 审计"。
+- `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、`output`（对应信封 `result`，插件自述）、`instances` 列表、`audit_class`（`read`/`write`，审计分类）、`boundaries`（声明式边界参数）、`plugin`（能力来源插件）、`plugins`（同名能力被多个插件声明时的逐插件精确声明，见 ADR-060）。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜；`audit_class` 只回答"这次调用会不会进 write 审计"。
 
 ### 4.2 输出结构（均为信封）
 
@@ -163,6 +163,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - `properties`/`required` = **入参**契约，来自插件 manifest 的 `config_schemas`（ADR-016/ADR-043/045：支持 `array`/`object`/`enum`/`default`）。旧插件不声明 → 省略 `properties`。
 - `output` = **出参**契约，来自 manifest 的 `output_schemas`（ADR-041）：插件自述，宿主在运行期对账（ADR-044），不一致进 `warnings`。
 - `audit_class` / `boundaries` / `plugin`（ADR-046）：审计分类、边界参数、能力来源。`boundaries` 里 `param` 是必须落在 instance `root` 内的路径参数。
+- `plugins`（ADR-060）：**仅当同一能力被多个插件声明**时出现，为逐插件精确声明的数组（`plugin` / `audit_class` / `properties` / `required` / `output` / `boundaries`），按插件引用字典序排列。此时顶层 `plugin` / `required` / `output` 描述的是**确定性 primary**（字典序最小的插件引用）。调用方应按目标实例所属插件取对应项；把兄弟插件的 `required` 套到本插件上会得到假告警。单插件能力不产生该键（输出形状与 v0.2.0 一致）。兄弟插件独有的入参在**显式**传给不声明它的实例时 → `BAD_ARGUMENT`（不静默忽略），未显式给出则不下发。
 - `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）；内建兜底能力（如 `file.*`）在无对应实例时为 `[]`——命令存在、插件/实例缺失，调用会得到 `PLUGIN_UNAVAILABLE`。
 - **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
 

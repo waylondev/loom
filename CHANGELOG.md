@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.2.1 — 真实后端验证 + 同能力多插件声明修复（ADR-060）（2026-12-04）
+
+- **补齐 4 个"仅自省未实测"驱动的真实后端验证**（官方二进制临时起在本机，跑完即停）：
+  PostgreSQL 17.2 / MySQL 8.0.28 / Redis（Windows 移植版）/ Kafka 4.4.0 KRaft 单节点。
+  逐项过：读、写、多语句 `affected` 聚合（两条 INSERT → 2，PG 与 MySQL 都是**真实计数**）、
+  回读一致、自省（`db.schema`/`db.scan`/`mq.partitions`/`mq.offsets`）、错误原样保真
+  （PG `SQLSTATE 42P01`、MySQL `Error 1146 (42S02)`、Redis `ERR unknown command` 均原文）、
+  `--timeout` → `TIMEOUT` exit 6。报告见 `AUDIT-v0.2.1.md`。
+- **修掉 1 个真缺陷：同能力多插件时 schema/校验归属错位**。真实症状是向 Kafka 发布成功后
+  仍报 `warnings:["result 缺少 required 键 \"retain\""]`——宿主按"config 里第一个出现的插件"
+  取声明，把 mqtt 的出参 schema 套到了 Kafka 的真实结果上。同一根因还导致
+  `--retain` 会因 Kafka 排在前面而从 CLI 消失（能力天花板），以及 `schema` 的 `plugin` 字段
+  随书写顺序漂移。修法（ADR-060）：命令面 flag 取各插件声明**并集**；运行期边界/`enum`/
+  出参对账/写审计分类改用**实例所属插件**的声明；兄弟插件独有参数被显式给出时
+  `BAD_ARGUMENT`（不静默忽略）；`loom schema` 顶层给确定性 primary，`plugins` 数组给逐插件
+  精确声明。单插件能力的输出形状不变。
+- **新增单测** `internal/cli/capability_variants_test.go`（3 条）：并集与 primary 确定性（正/逆序
+  书写同结果）、`forInstance` 取本插件出参、自省变体互不污染。
+- **补 HTTP 认证流实测**（公网，无需真实 token）：basic 200 / basic 错 → 401 且 `ok:true`、
+  bearer 回显 200。
+- **门禁**：`gofmt` / `go vet` / 根包全部包 / 11 个插件 module / `plugin check --strict` 11/11 /
+  `loom schema` 37 能力 37/37 / 公网矩阵 19/19；宿主二进制 7,276,544 B。
+- **仍不做（记录在案）**：`db:oracle` 无真实后端可验（无免费二进制/无公网实例，拒绝用替身冒充）；
+  CI 用 docker 起后端（本机无 docker/WSL2）；Kafka SASL/TLS 与 Redis 集群需目标集群。
+
 ## v0.2.0 收尾审计（2026-12-04，未发版）
 
 - **修掉 1 个真缺陷**：`file:sftp` 声明了"全局 `path` 边界"（capability 留空 = 全部能力），
