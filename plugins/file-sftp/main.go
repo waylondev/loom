@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,7 +32,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.2.1"
+	version    = "0.2.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -558,7 +559,21 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 }
 
 // fsErr 保留 SFTP 客户端的原始报错文本（含状态码与消息），不做改写。
+//
+// SSH_FX_PERMISSION_DENIED 是服务端在**认证通过后**拒绝这次操作（目录不可写、
+// 文件属主不对），归 AUTHORIZATION_FAILED；认证失败发生在 Connect，不会走到这里。
+//
+// 注意 pkg/sftp 的 normaliseError 会把 SSH_FX_PERMISSION_DENIED **转换**成
+// os.ErrPermission（client.go normaliseError），所以真实链路上拿到的不是
+// *StatusError——两条都要认，只认 StatusError 会漏掉全部常见路径（真机已证）。
 func fsErr(op, p string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return types.E(types.ErrAuthorizationFailed, err.Error())
+	}
+	var se *sftp.StatusError
+	if errors.As(err, &se) && se.Code == uint32(sftp.ErrSSHFxPermissionDenied) {
+		return types.E(types.ErrAuthorizationFailed, err.Error())
+	}
 	return types.E(types.ErrGeneric, err.Error())
 }
 

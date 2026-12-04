@@ -103,13 +103,19 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | 4 | 插件不可用/版本不兼容/写能力未装配/凭据不可用/插件崩溃 | `PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE` / `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` / `MANIFEST_MISMATCH`（ADR-048，仅 `plugin install`） |
 | 5 | 连接失败 | `CONNECT_FAILED` |
 | 6 | 超时 | `TIMEOUT`（归属 `host`） |
+| 7 | 目标系统拒绝该身份的权限（认证已通过） | `AUTHORIZATION_FAILED`（ADR-066） |
 | （默认用 1） | 命令执行中被信号打断 | `CANCELLED`（N14） |
 
 > **中断语义（N14/M2）**：空闲时收到 SIGINT/SIGTERM → 优雅退出，退出码 0（无命令在途，不产生失败信封）；命令执行中被信号打断 → 宿主发 `CANCELLED` 失败信封并以退出码 1 退出（恒等规则保证信封 `exit_code` 与进程码一致）。管道提前关闭（SIGPIPE）→ 捕获后以 stderr 告警并非零退出（不静默死亡）。
 
 ### 3.2 error.code 稳定清单（非穷举，语义定死）
 
-`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
+`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`AUTHORIZATION_FAILED`（exit 7，ADR-066）、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
+
+**`AUTHORIZATION_FAILED` 与 `CONNECT_FAILED` 的分界**：两者的处置动作不同，因此不能合并。
+`CONNECT_FAILED` 覆盖"连不上"与"凭据不对"（PG `28P01`、MySQL `1045`、Redis `NOAUTH`/`WRONGPASS`、SFTP 认证失败、TLS/SASL 失败）——换凭据或查网络后**重试有意义**；
+`AUTHORIZATION_FAILED` 只覆盖"连接与认证都成功、目标系统说这个身份不许做这件事"（PG `42501`、MySQL `1044/1142/1143/1227`、Redis `NOPERM`、Oracle `ORA-01031`、Kafka `*_AUTHORIZATION_FAILED`、SFTP `SSH_FX_PERMISSION_DENIED`）——**重试永远不会好**，agent 应换身份、降操作或去请人授权。
+`message` 仍是目标系统原文（I4）；分类只在插件里做，词汇只在 `sdk/types` 定义一次。
 
 **`CONFIG_INVALID` 的归因规则**：命令树由 config 生成（ADR-041），配置读不出来时树是空的——此时任何能力命令都表现为 `unknown command`。宿主必须把它报成配置问题而不是"命令不存在"，因为 agent 的处置动作不同（前者去修/看 config，后者去改调用）。两条路径都覆盖：建树期（`execFailure`，09 §7 #13 / §8.37）与会话期（`newSession` 的 L1 config 加载、`schema` / `status` 的加载）。元命令（`version` / `init` / `doctor`）不依赖命令树，配置坏了照常可用——否则用户没有自诊断的入口。
 

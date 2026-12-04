@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.4.0"
+	version    = "0.4.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -677,7 +677,13 @@ func anyValue(v any) any {
 }
 
 // classify 把驱动错误映射成信封错误码（文本不改，N16）。
+//
+// NOPERM 是 Redis 的**授权**拒绝：连接与 AUTH 都成功了，是这条命令/这个键不在
+// 该用户的 ACL 内（认证失败是 NOAUTH / WRONGPASS，仍归 CONNECT_FAILED）。
 func classify(err error) error {
+	if strings.HasPrefix(err.Error(), "NOPERM") {
+		return types.E(types.ErrAuthorizationFailed, err.Error())
+	}
 	var ne net.Error
 	if errors.As(err, &ne) {
 		return types.E(types.ErrConnectFailed, err.Error())

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -37,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.3.0"
+	version    = "0.3.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -109,7 +110,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	c, err := d.DialContext(ctx, "tcp", brokers[0])
 	if err != nil {
-		return types.E(types.ErrConnectFailed, err.Error())
+		return fail(types.ErrConnectFailed, err)
 	}
 	_ = c.Close()
 
@@ -356,7 +357,7 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 	// 组消费不在这里设：位置归 broker 上的组位置，入参 offset 只是 fallback。
 	if cfg.GroupID == "" && offset != nil {
 		if serr := r.SetOffset(*offset); serr != nil {
-			return nil, types.E(types.ErrGeneric, serr.Error())
+			return nil, fail(types.ErrGeneric, serr)
 		}
 	}
 
@@ -373,7 +374,7 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 			if errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled) {
 				break // 窗口到期：返回已取到的（可能为空）
 			}
-			return nil, types.E(types.ErrGeneric, rerr.Error())
+			return nil, fail(types.ErrGeneric, rerr)
 		}
 		consumed = append(consumed, m)
 		messages = append(messages, messageOut(m))
@@ -407,7 +408,7 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	key := strParam(params, "key")
 	leader, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, c.partition)
 	if err != nil {
-		return nil, types.E(types.ErrConnectFailed, err.Error())
+		return nil, fail(types.ErrConnectFailed, err)
 	}
 	defer leader.Close()
 	if dl, ok := ctx.Deadline(); ok {
@@ -421,7 +422,7 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	// WriteCompressedMessagesAt 返回真实 (partition, offset)，信封据此可对账
 	_, partition, offset, _, werr := leader.WriteCompressedMessagesAt(kafka.Gzip.Codec(), msg)
 	if werr != nil {
-		return nil, types.E(types.ErrGeneric, werr.Error())
+		return nil, fail(types.ErrGeneric, werr)
 	}
 	return map[string]any{"partition": partition, "offset": offset}, nil
 }
@@ -468,16 +469,16 @@ func (i *impl) offsets(ctx context.Context, instanceID string, params map[string
 	for _, p := range parts {
 		lc, lerr := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, p.ID)
 		if lerr != nil {
-			return nil, types.E(types.ErrConnectFailed, lerr.Error())
+			return nil, fail(types.ErrConnectFailed, lerr)
 		}
 		first, ferr := lc.ReadFirstOffset()
 		last, xerr := lc.ReadLastOffset()
 		_ = lc.Close()
 		if ferr != nil {
-			return nil, types.E(types.ErrGeneric, ferr.Error())
+			return nil, fail(types.ErrGeneric, ferr)
 		}
 		if xerr != nil {
-			return nil, types.E(types.ErrGeneric, xerr.Error())
+			return nil, fail(types.ErrGeneric, xerr)
 		}
 		out = append(out, map[string]any{
 			"partition": p.ID,
@@ -521,10 +522,10 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	if group == "" {
 		resp, lerr := cl.ListGroups(ctx, &kafka.ListGroupsRequest{Addr: addr})
 		if lerr != nil {
-			return nil, types.E(types.ErrConnectFailed, lerr.Error())
+			return nil, fail(types.ErrConnectFailed, lerr)
 		}
 		if resp.Error != nil {
-			return nil, types.E(types.ErrGeneric, resp.Error.Error())
+			return nil, fail(types.ErrGeneric, resp.Error)
 		}
 		list := make([]any, 0, len(resp.Groups))
 		for _, g := range resp.Groups {
@@ -540,16 +541,21 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	}
 
 	// ---- 组详情：状态 + 成员分配 ----
-	dresp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: addr, GroupIDs: []string{group}})
+	// 组相关的两个请求必须落到协调者，不能落到"集群里随便一个 broker"（见 coordAddr）。
+	caddr, cerr := coordAddr(ctx, &cl, addr, group)
+	if cerr != nil {
+		return nil, cerr
+	}
+	dresp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: caddr, GroupIDs: []string{group}})
 	if derr != nil {
-		return nil, types.E(types.ErrConnectFailed, derr.Error())
+		return nil, fail(types.ErrConnectFailed, derr)
 	}
 	if len(dresp.Groups) == 0 {
 		return nil, types.E(types.ErrGeneric, "group 不存在: "+group)
 	}
 	g := dresp.Groups[0]
 	if g.Error != nil {
-		return nil, types.E(types.ErrGeneric, g.Error.Error())
+		return nil, fail(types.ErrGeneric, g.Error)
 	}
 	members := make([]any, 0, len(g.Members))
 	for _, m := range g.Members {
@@ -574,12 +580,12 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	out["member_count"] = len(members)
 
 	// ---- 已提交位置 + 分区末位置 → lag ----
-	oresp, oerr := cl.OffsetFetch(ctx, &kafka.OffsetFetchRequest{Addr: addr, GroupID: group})
+	oresp, oerr := cl.OffsetFetch(ctx, &kafka.OffsetFetchRequest{Addr: caddr, GroupID: group})
 	if oerr != nil {
-		return nil, types.E(types.ErrConnectFailed, oerr.Error())
+		return nil, fail(types.ErrConnectFailed, oerr)
 	}
 	if oresp.Error != nil {
-		return nil, types.E(types.ErrGeneric, oresp.Error.Error())
+		return nil, fail(types.ErrGeneric, oresp.Error)
 	}
 	topicFilter := c.topicWith(strParam(params, "topic"))
 	rows := []any{}
@@ -590,7 +596,7 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 		}
 		for _, p := range parts {
 			if p.Error != nil {
-				return nil, types.E(types.ErrGeneric, p.Error.Error())
+				return nil, fail(types.ErrGeneric, p.Error)
 			}
 			last, lerr := c.lastOffset(ctx, topic, p.Partition)
 			if lerr != nil {
@@ -629,16 +635,50 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	return out, nil
 }
 
+// hostPort 是一个"只知道 host:port"的 net.Addr：FindCoordinator 返回的是主机名 + 端口，
+// 直接拼 net.TCPAddr 需要先解析 IP，而解析不是我们的职责（交给拨号时的 net.Dial）。
+type hostPort struct {
+	host string
+	port int
+}
+
+func (h hostPort) Network() string { return "tcp" }
+func (h hostPort) String() string  { return net.JoinHostPort(h.host, strconv.Itoa(h.port)) }
+
+// coordAddr 解析消费组的协调者地址。
+//
+// 为什么必须问一次：kafka-go 的 Client.OffsetFetch / DescribeGroups 只把请求发到
+// 调用方给的地址（roundTrip 不做协调者发现），所以把"集群里第一个 broker"当协调者
+// 在单节点上侥幸能过，在多 broker 上会稳定收到 NOT_COORDINATOR(16)。
+// 由 broker 自己的 FindCoordinator 给出答案，插件不猜分区到节点的映射。
+func coordAddr(ctx context.Context, cl *kafka.Client, addr net.Addr, group string) (net.Addr, error) {
+	resp, err := cl.FindCoordinator(ctx, &kafka.FindCoordinatorRequest{
+		Addr:    addr,
+		Key:     group,
+		KeyType: kafka.CoordinatorKeyTypeConsumer,
+	})
+	if err != nil {
+		return nil, fail(types.ErrConnectFailed, err)
+	}
+	if resp.Error != nil {
+		return nil, fail(types.ErrGeneric, resp.Error)
+	}
+	if resp.Coordinator == nil {
+		return nil, types.E(types.ErrGeneric, "FindCoordinator 未返回协调者: "+group)
+	}
+	return hostPort{host: resp.Coordinator.Host, port: resp.Coordinator.Port}, nil
+}
+
 // lastOffset 取分区末 offset（下一次写入的位置）。
 func (c *conn) lastOffset(ctx context.Context, topic string, partition int) (int64, error) {
 	lc, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, partition)
 	if err != nil {
-		return 0, types.E(types.ErrConnectFailed, err.Error())
+		return 0, fail(types.ErrConnectFailed, err)
 	}
 	defer lc.Close()
 	last, xerr := lc.ReadLastOffset()
 	if xerr != nil {
-		return 0, types.E(types.ErrGeneric, xerr.Error())
+		return 0, fail(types.ErrGeneric, xerr)
 	}
 	return last, nil
 }
@@ -655,6 +695,32 @@ func (c *conn) transport() *kafka.Transport {
 	}
 }
 
+// authzErr 判断是否是 broker 的**授权**拒绝（不是认证失败，也不是连不上）。
+//
+// kafka-go 把 Kafka 错误码实现成 kafka.Error 哨兵值，errors.Is 能精确命中——
+// 不做字符串匹配，也不自己维护错误码表（ADR-066：分类在插件，词汇在 SDK）。
+func authzErr(err error) bool {
+	switch {
+	case errors.Is(err, kafka.TopicAuthorizationFailed),
+		errors.Is(err, kafka.GroupAuthorizationFailed),
+		errors.Is(err, kafka.ClusterAuthorizationFailed),
+		errors.Is(err, kafka.TransactionalIDAuthorizationFailed),
+		errors.Is(err, kafka.BrokerAuthorizationFailed),
+		errors.Is(err, kafka.DelegationTokenAuthorizationFailed):
+		return true
+	}
+	return false
+}
+
+// fail 把驱动错误映射成信封错误：授权拒绝 → AUTHORIZATION_FAILED，其余按调用点给的默认码。
+// message 始终是驱动原文（I4）。
+func fail(def types.ErrorCode, err error) error {
+	if authzErr(err) {
+		return types.E(types.ErrAuthorizationFailed, err.Error())
+	}
+	return types.E(def, err.Error())
+}
+
 // offsetSpan 是分区可读条数。ReadFirstOffset/ReadLastOffset 取的是 log start / log end
 // offset，**end 是下一次写入位置（不含）**，所以条数就是 last-first；把 end 当成
 // "最后一条的下标" 再加 1 会凭空多出一条（空分区 0/0 变 1，5 条变 6，已由真实 broker 证实）。
@@ -669,12 +735,12 @@ func offsetSpan(first, last int64) int64 {
 func (c *conn) readPartitions(ctx context.Context, topic string) ([]kafka.Partition, error) {
 	cl, err := c.dialer.DialContext(ctx, "tcp", c.brokers[0])
 	if err != nil {
-		return nil, types.E(types.ErrConnectFailed, err.Error())
+		return nil, fail(types.ErrConnectFailed, err)
 	}
 	defer cl.Close()
 	parts, perr := cl.ReadPartitions(topic)
 	if perr != nil {
-		return nil, types.E(types.ErrGeneric, perr.Error())
+		return nil, fail(types.ErrGeneric, perr)
 	}
 	if len(parts) == 0 {
 		return nil, types.E(types.ErrGeneric, "topic 无分区: "+topic)

@@ -26,7 +26,9 @@ import (
 	"sync"
 	"time"
 
+	"errors"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/waylondev/loom/sdk/plugin"
 	"github.com/waylondev/loom/sdk/types"
@@ -35,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -327,6 +329,12 @@ func queryErr(op string, err error) error {
 		return nil
 	}
 	msg := sanitize(err.Error())
+	// 42501 = insufficient_privilege：身份认证成功，是 GRANT/RLS 不允许（ADR-066）。
+	// 28xxx（invalid_password 等）是**认证**失败，仍归 CONNECT_FAILED，不混为一谈。
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		return types.E(types.ErrAuthorizationFailed, msg)
+	}
 	if strings.Contains(strings.ToLower(err.Error()), "connection") {
 		return types.E(types.ErrConnectFailed, msg)
 	}
