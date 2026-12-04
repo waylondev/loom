@@ -53,6 +53,105 @@ type capabilitySpec struct {
 	// boundary 列表之外，spec 还记录来源插件与实例归属——`loom schema` 直接复用
 	// 这份目录（ADR-046：自省与命令树同源，避免两份扫描各自漂移）。
 	plugin string
+
+	// siblings 是「同一能力被多个插件声明」时的逐插件声明（key = "kind:driver"）。
+	//
+	// 为什么需要：能力名是**命令面**的唯一键（`loom mq publish` 只有一个），
+	// 但能力签名是**插件自述**的（ADR-041）——两个插件可以同名能力、不同入参/
+	// 出参（实测：mq-kafka 的 publish 出参 {partition,offset}，mq-mqtt 多一个
+	// retain 且 required）。若用「首个声明者」的声明去校验另一个插件的真实结果，
+	// 健康调用会被判成缺键（假 warnings）。因此：
+	//   - 命令面的 flag = 各插件声明属性的**并集**（不让后声明的插件的能力从 CLI 消失，
+	//     也不让 flag 集随 config 书写顺序漂移）；
+	//   - 运行期校验（边界 / enum / 出参对账 / 写审计分类）= **本次实例所属插件**的声明；
+	//   - 自省视图（loom schema）= 顶层给确定性 primary + `plugins` 数组给逐插件精确声明。
+	siblings map[string]*capabilitySpec
+}
+
+// canonicalRef 把配置里的插件引用归一成 "kind:driver"（两种写法都允许，见
+// config.ParsePluginRef；catalog 的键必须唯一，不能同一插件有两种键）。
+func canonicalRef(ref string) string {
+	k, d, err := parseRef(ref)
+	if err != nil {
+		return ref
+	}
+	return k + ":" + d
+}
+
+// forInstance 取本次调用实例所属插件的声明（无逐插件声明时回退到聚合 spec——
+// 内建兜底与单插件场景走这条路径）。
+func (spec *capabilitySpec) forInstance(pluginRef string) *capabilitySpec {
+	if len(spec.siblings) == 0 {
+		return spec
+	}
+	if sub, ok := spec.siblings[canonicalRef(pluginRef)]; ok && sub != nil {
+		return sub
+	}
+	return spec
+}
+
+// newCapSpec 从单个 manifest 摘出某能力的声明（名字/入参/出参/写标记/边界）。
+// 一处构造，命令面与自省/校验三条路径共用。
+func newCapSpec(kind, capName, pluginRef string, m *registry.Manifest) *capabilitySpec {
+	name := capName
+	if len(name) > len(kind)+1 && name[:len(kind)+1] == kind+"." {
+		name = name[len(kind)+1:]
+	}
+	spec := &capabilitySpec{capability: capName, name: name, kind: kind, plugin: pluginRef}
+	if raw, ok := m.ConfigSchemas[capName]; ok {
+		spec.props, spec.required = parseParamSchema(raw)
+	}
+	if raw, ok := m.OutputSchemas[capName]; ok {
+		spec.output = raw
+	}
+	// ADR-043：写标记与边界由插件声明（数据），宿主只做机制。
+	if len(m.WriteCapabilities) > 0 {
+		spec.writeKnown = true
+		spec.write = hasCapStr(m.WriteCapabilities, capName)
+	}
+	for i := range m.Boundaries {
+		b := &m.Boundaries[i]
+		// 一条能力可声明多个边界参数（ADR-045：如 path + target）。
+		if b.Capability == "" || b.Capability == capName {
+			spec.boundaries = append(spec.boundaries, b)
+		}
+	}
+	return spec
+}
+
+// mergeProps 把 other 声明的属性并入 base（**只补缺，不覆盖**）。
+// 目的只有一个：命令面 flag 取各插件声明的并集，不随 config 顺序漂移。
+func mergeProps(base map[string]any, other map[string]any) map[string]any {
+	if base == nil {
+		base = map[string]any{}
+	}
+	for k, v := range other {
+		if _, ok := base[k]; !ok {
+			base[k] = v
+		}
+	}
+	return base
+}
+
+// finalizeVariants 为多插件声明的能力挑出**确定性 primary**（按插件引用字典序最小），
+// 并让顶层字段（plugin/properties/required/output/boundaries）描述 primary——
+// 03 §5.2 要求宿主自合成的结构稳定：否则同一份 config 改一下书写顺序，
+// 自省视图的 plugin 字段就变了。
+func (spec *capabilitySpec) finalizeVariants() {
+	if len(spec.siblings) <= 1 {
+		return
+	}
+	refs := make([]string, 0, len(spec.siblings))
+	for ref := range spec.siblings {
+		refs = append(refs, ref)
+	}
+	sort.Strings(refs)
+	primary := spec.siblings[refs[0]]
+	spec.plugin = primary.plugin
+	spec.required = primary.required
+	spec.output = primary.output
+	spec.boundaries = primary.boundaries
+	spec.write, spec.writeKnown = primary.write, primary.writeKnown
 }
 
 // catalog 是「配置实例 + manifest」扫描出的能力目录。
@@ -106,33 +205,7 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 				"id":     inst.ID,
 				"plugin": inst.Plugin,
 			})
-			if _, exists := c.specs[kind][capName]; exists {
-				continue // 同能力多插件：取首个声明者
-			}
-			name := capName
-			if len(name) > len(kind)+1 && name[:len(kind)+1] == kind+"." {
-				name = name[len(kind)+1:]
-			}
-			spec := &capabilitySpec{capability: capName, name: name, kind: kind, plugin: inst.Plugin}
-			if raw, ok := m.ConfigSchemas[capName]; ok {
-				spec.props, spec.required = parseParamSchema(raw)
-			}
-			if raw, ok := m.OutputSchemas[capName]; ok {
-				spec.output = raw
-			}
-			// ADR-043：写标记与边界由插件声明（数据），宿主只做机制。
-			if len(m.WriteCapabilities) > 0 {
-				spec.writeKnown = true
-				spec.write = hasCapStr(m.WriteCapabilities, capName)
-			}
-			for i := range m.Boundaries {
-				b := &m.Boundaries[i]
-				// 一条能力可声明多个边界参数（ADR-045：如 path + target）。
-				if b.Capability == "" || b.Capability == capName {
-					spec.boundaries = append(spec.boundaries, b)
-				}
-			}
-			c.specs[kind][capName] = spec
+			c.addCap(kind, capName, canonicalRef(inst.Plugin), m)
 		}
 		if !seenKind[kind] {
 			seenKind[kind] = true
@@ -237,6 +310,36 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 			write:      true, writeKnown: true,
 		},
 	},
+}
+
+// addCap 登记一个插件对某能力的声明（聚合与去重规则集中在这一处，见 siblings 注释）。
+//
+// 聚合 spec 与逐插件 spec 是**两个对象**：finalizeVariants 会把 primary 的
+// plugin/required/output 写到聚合 spec 上，若聚合对象本身就是某个 sibling
+// （首个声明者），那次覆盖会污染该插件的精确声明——自省会变成"两个变体都写着
+// primary"。故聚合对象单独构造、props 单独拷贝。
+func (c *catalog) addCap(kind, capName, pluginRef string, m *registry.Manifest) {
+	if c.specs[kind] == nil {
+		c.specs[kind] = map[string]*capabilitySpec{}
+	}
+	sub := newCapSpec(kind, capName, pluginRef, m)
+	cur, exists := c.specs[kind][capName]
+	if !exists {
+		cur = newCapSpec(kind, capName, pluginRef, m)
+		cur.props = mergeProps(nil, sub.props)
+		cur.siblings = map[string]*capabilitySpec{pluginRef: sub}
+		c.specs[kind][capName] = cur
+		cur.finalizeVariants()
+		return
+	}
+	if cur.siblings == nil {
+		cur.siblings = map[string]*capabilitySpec{canonicalRef(cur.plugin): cur}
+	}
+	if _, dup := cur.siblings[pluginRef]; !dup {
+		cur.siblings[pluginRef] = sub
+	}
+	cur.props = mergeProps(cur.props, sub.props)
+	cur.finalizeVariants()
 }
 
 // mergeFallbackSpecs 按内建表补齐兜底能力（仅补齐未声明者，插件声明优先）。
@@ -507,11 +610,26 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 	}
 	defer s.cancel()
 
+	// 本次实例所属插件的**精确声明**：同能力多插件时，命令面 flag 是并集，
+	// 但边界 / enum / 出参对账必须用该插件自己的声明（见 capabilitySpec.siblings）。
+	eff := spec.forInstance(s.inst.Plugin)
+
 	params := map[string]any{}
 	for name, propAny := range spec.props {
 		prop, _ := propAny.(map[string]any)
 		flagType, _ := prop["type"].(string)
 		fl := flagName(name) // flag 名是 kebab-case；params 键是 schema 键名（snake_case）
+		// 兄弟插件声明的入参，本插件没声明：未显式给出就不下发（不往目标系统塞
+		// 无意义键）；显式给出则 fail-closed 报错——用户表达了意图，宿主不能
+		// 静默丢掉（§2.1「不静默忽略」，也是「不做能力天花板」的另一面）。
+		if _, declared := eff.props[name]; !declared {
+			if cmd.Flags().Changed(fl) {
+				envelope.Emit(s.fail("BAD_ARGUMENT",
+					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）"))
+				return nil
+			}
+			continue
+		}
 		switch flagType {
 		case "integer":
 			if cmd.Flags().Changed(fl) {
@@ -560,7 +678,7 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 
 	// 入参枚举校验（ADR-045）：集合由插件在 config_schemas 里自述，宿主只做
 	// 成员判断（不解释语义、不设默认值）。违规即调用方契约错误，fail-closed。
-	if msg := enumViolation(spec.props, params); msg != "" {
+	if msg := enumViolation(eff.props, params); msg != "" {
 		envelope.Emit(s.fail("BAD_ARGUMENT", msg))
 		return nil
 	}
@@ -568,8 +686,8 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 	// 声明式边界（ADR-043/045）：插件在 manifest.boundaries 声明"哪个能力、哪个参数、
 	// 来源哪个 root"。宿主只做机制——pathroot 归一化 + 越界判定，不再有
 	// `if spec.kind == "file"`。file 只是当前唯一这么声明的插件。
-	for _, b := range spec.boundaries {
-		if fail := spec.enforceBoundary(s, b, params); fail != nil {
+	for _, b := range eff.boundaries {
+		if fail := eff.enforceBoundary(s, b, params); fail != nil {
 			envelope.Emit(fail)
 			return nil
 		}
@@ -580,13 +698,13 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		return nil
 	}
 
-	write := spec.isWrite()
+	write := eff.isWrite()
 	env := s.runInvoke(params, write, capabilityDetail(spec.capability, params))
 	// 出参对账（docs/10 §3.3）：成功时把真实 result 与 manifest 的 output_schemas
 	// 比一遍。不一致只进 warnings（不改 exit_code、不拦截结果）——真实结果才是权威，
 	// 声明漂移要修声明。这让「声明与实现不一致」在每次真实调用时自己暴露。
 	if env.OK {
-		if ws := schemacheck.Check(spec.output, env.Result); len(ws) > 0 {
+		if ws := schemacheck.Check(eff.output, env.Result); len(ws) > 0 {
 			env.Warnings = append(env.Warnings, ws...)
 		}
 	}

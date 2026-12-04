@@ -898,6 +898,29 @@ instances:
 - 为什么必须报错而不是忽略：实测中发现——把 `headers` 写进 instance config 后请求里**根本没有**该头（`/headers` 回显里找不到 `X-Inst`）。这种静默比"不支持"更有害，调用方会以为声明过了。现在：坏 JSON → 连接期 `BAD_ARGUMENT`，合法声明 → 一定生效。
 - 证据：实例配 `X-Inst: "1"` + `Accept` → `/headers` 回显 `X-Inst=1`、`Accept=application/vnd.github+json`；`--headers '{"X-Inst":"2"}'` → 回显 `2`（请求覆盖默认）；`format` 默认值与请求覆盖同理。
 
+### ADR-060 同能力多插件：命令面并集，校验按实例，自省给逐插件变体
+
+- **背景**：ADR-041 定的规则是「能力签名由插件自述」，但**命令名是 kind 级唯一键**（`loom mq publish` 只有一条）。当两个驱动声明同名能力而声明不同时，宿主原先的实现是「首个声明者胜出」：catalog 里 `specs[kind][capName]` 只留一份，flag、`boundaries`、`required`、`output` 全部来自**配置书写顺序里第一个出现的插件**。三个后果都不是理论问题：
+  1. **假 warnings**（实测）：`mq:publish` 的出参 `required`，mq-kafka 是 `[partition, offset]`、mq-mqtt 是 `[partition, offset, retain]`；config 里 mqtt 排在 kafka 前面时，catalog 取 mqtt 的 schema 去对 Kafka 的真实结果 —— 一次**完全正确**的发布（`partition/offset` 齐全）被记成 `result 缺少 required 键 "retain"`。声明与实现对账（ADR-044）本是为了暴露漂移，此时却在**制造**噪声。
+  2. **能力天花板**：`--retain` 是 mqtt 独有的入参。若 config 顺序把 kafka 排在前面，mqtt 的 `--retain` 直接**从 CLI 消失**——一个真实能力的入参因为另一个插件的书写位置而不可达（§1.1）。
+  3. **不确定的自省**：`loom schema mq.publish` 的 `plugin` 字段随 config 顺序变化，违反 03 §5.2「宿主自合成的结构必须稳定」。
+  这不是"两个插件写得不一样"的问题——**它们本来就可以不一样**（Kafka 没有 retained 概念），宿主不该把差异压成一份。
+- **决策**（三件事，互相独立但同源）：
+  1. **命令面 flag = 各插件声明的并集**：同能力下所有插件 `config_schemas` 的 properties 合并（只补缺不覆盖），保证任一插件的入参都能出现在 CLI，且不随 config 顺序漂移。
+  2. **运行期校验按实例所属插件**：`capabilitySpec.siblings`（`kind:driver` → 该插件自己的 spec）记录逐插件声明；边界校验、`enum` 校验、出参对账、写审计分类**全部用 `forInstance(s.inst.Plugin)` 的结果**。兄弟插件独有的参数若被**显式**给出 → `BAD_ARGUMENT`（`--retain 未由插件 mq-kafka 声明`）：用户表达了意图，宿主不能静默丢掉；未显式给出 → 不下发（不往目标系统塞无意义键）。
+  3. **自省给全**：`loom schema <capability>` 顶层字段描述**确定性 primary**（`kind:driver` 字典序最小，与书写顺序无关），并在 `plugins` 数组里给出**逐插件精确声明**（`plugin`/`audit_class`/`properties`/`required`/`output`/`boundaries`）。单插件时行为与输出形状完全不变（不产生 `plugins` 键）。
+- **为什么不是别的**：
+  - **保持「首个声明者胜出」**：三条后果都在上面，且都是"健康调用被误报"或"真实能力不可达"，属于 §1.1 明令禁止的天花板。
+  - **把告警改成静默**（对账时忽略多余 required）：等于让 ADR-044 失去意义——真漂移也就一起被吞了。
+  - **给每个驱动一个 kind**（`kafkamq` / `mqttmq`）：ADR-037/041 已否，kind 是协议族不是产品目录。
+  - **合并成"最严"schema（required 取并集）**：会让 Kafka 永远缺 mqtt 的键，把假告警变成永久 fail。
+- **代价与边界**：CLI flag 集会比单个插件宽（help 里可能出现该实例不接受的参数），代价是**显式使用时报错**而不是静默忽略；自省信封在能力被多插件声明时多一个 `plugins` 数组（向后兼容新增，03 §6.2）。**不**实现"按 `--instance` 返回实例专属 schema"：agent 先看 `plugins` 选实例即可，另开一个 `schema <cap> --instance` 的分支只会让自省有两个真相。
+- **实测**（本机 2026-12-04，Kafka 4.4 KRaft `127.0.0.1:59092` + mqtt 实例同 home）：
+  - 修复前：`mq publish --instance kafka` → `ok:true` 但 `warnings:["result 缺少 required 键 \"retain\""]`；修复后同一调用 `warnings:[]`。
+  - `--retain` 打到 kafka → `BAD_ARGUMENT` exit 2「未由插件 mq-kafka 声明」；打到 mqtt → `ok:true retain:true`（能力未因 kafka 的存在而消失）。
+  - `schema mq.publish` → `plugin:"mq:kafka"`、`plugins` 两项且各自 properties 正确（kafka 无 `retain`、mqtt 有 `retain`），顺序按引用字典序。
+  - 单测三条（`internal/cli/capability_variants_test.go`）：并集与 primary 确定性（正/逆序书写都得到 `mq:kafka`）、`forInstance` 取本插件出参（kafka 的 `required` 不含 `retain`）、自省变体互不污染。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

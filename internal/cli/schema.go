@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -146,7 +147,7 @@ func serviceCatalog(cfg *config.File, env env) map[string]any {
 	svc := map[string]any{}
 	for _, kind := range cat.kinds {
 		for name, spec := range cat.specs[kind] {
-			svc[name] = serviceSchema(name, cat.capInstances[name], spec.capSchema())
+			svc[name] = serviceSchema(name, cat.capInstances[name], spec)
 		}
 	}
 	return svc
@@ -170,7 +171,14 @@ func (spec *capabilitySpec) capSchema() capSchema {
 
 // serviceSchema 构造单个服务的 draft-07 schema（03 §4.2 权威）。
 // properties 来自 config_schemas；output 来自 output_schemas（插件自述，ADR-041）。
-func serviceSchema(name string, insts []map[string]any, ci capSchema) map[string]any {
+//
+// 同能力被多个插件声明时（03 §4.1 的"能力来源插件"只够描述单插件）：
+//   - 顶层字段描述**确定性 primary**（插件引用字典序最小，03 §5.2）；
+//   - `plugins` 数组给出**逐插件精确声明**——两个插件的入参/出参可以不同
+//     （实测 mq publish：kafka 无 retain，mqtt 有），只给一份就会误导调用方，
+//     也让运行期对账用错 schema（假 warnings）。
+func serviceSchema(name string, insts []map[string]any, spec *capabilitySpec) map[string]any {
+	ci := spec.capSchema()
 	sch := map[string]any{
 		"$schema":    "http://json-schema.org/draft-07/schema#",
 		"title":      name,
@@ -203,19 +211,59 @@ func serviceSchema(name string, insts []map[string]any, ci capSchema) map[string
 	if ci.plugin != "" {
 		sch["plugin"] = ci.plugin
 	}
-	if len(ci.boundaries) > 0 {
-		list := make([]map[string]any, 0, len(ci.boundaries))
-		for _, b := range ci.boundaries {
-			item := map[string]any{"param": b.Param, "source": b.Source}
-			if b.Capability != "" {
-				item["capability"] = b.Capability
-			}
-			list = append(list, item)
-		}
+	if list := boundaryList(ci.boundaries); len(list) > 0 {
 		sch["boundaries"] = list
+	}
+	if len(spec.siblings) > 1 {
+		sch["plugins"] = variantSchemas(spec)
 	}
 	sch["instances"] = insts
 	return sch
+}
+
+// variantSchemas 输出逐插件声明（按插件引用字典序，确定有序）。
+func variantSchemas(spec *capabilitySpec) []map[string]any {
+	refs := make([]string, 0, len(spec.siblings))
+	for ref := range spec.siblings {
+		refs = append(refs, ref)
+	}
+	sort.Strings(refs)
+	out := make([]map[string]any, 0, len(refs))
+	for _, ref := range refs {
+		sub := spec.siblings[ref]
+		ci := sub.capSchema()
+		v := map[string]any{"plugin": ci.plugin, "audit_class": ci.auditClass}
+		if len(ci.props) > 0 {
+			v["properties"] = ci.props
+		}
+		if len(ci.req) > 0 {
+			v["required"] = ci.req
+		}
+		if len(ci.output) > 0 {
+			var o map[string]any
+			if err := json.Unmarshal(ci.output, &o); err == nil {
+				v["output"] = o
+			}
+		}
+		if list := boundaryList(ci.boundaries); len(list) > 0 {
+			v["boundaries"] = list
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// boundaryList 把边界声明渲染成自省字段（不属于授权，见 ADR-046）。
+func boundaryList(bs []*registry.Boundary) []map[string]any {
+	list := make([]map[string]any, 0, len(bs))
+	for _, b := range bs {
+		item := map[string]any{"param": b.Param, "source": b.Source}
+		if b.Capability != "" {
+			item["capability"] = b.Capability
+		}
+		list = append(list, item)
+	}
+	return list
 }
 
 // pluginSchema 读单插件 manifest（schema plugin <plugin>）。
