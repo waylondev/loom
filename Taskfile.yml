@@ -43,6 +43,8 @@ tasks:
         vars: { DIR: plugins/mq-kafka, NAME: loom-plugin-mq-kafka }
       - task: build:plugin
         vars: { DIR: plugins/file-sftp, NAME: loom-plugin-file-sftp }
+      - task: build:plugin
+        vars: { DIR: plugins/http, NAME: loom-plugin-http-raw }
 
   build:plugin:
     desc: 构建单个插件（DIR + NAME 变量）
@@ -80,6 +82,8 @@ tasks:
         dir: plugins/mq-kafka
       - cmd: go test ./...
         dir: plugins/file-sftp
+      - cmd: go test ./...
+        dir: plugins/http
     env:
       GOWORK: "off"
       CGO_ENABLED: "{{.CGO_ENABLED}}"

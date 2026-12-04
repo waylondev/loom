@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 新增 `http` 协议族（`http:raw`，ADR-059）
+
+- **loom 缺的协议族是 HTTP/REST，不是某个产品**。新增 `kind=http` 的第一个驱动 `raw`：
+  `http.get`（read）/ `http.send`（任意方法，write）。宿主与 SDK **零改动**，命令树、schema、
+  写审计分类全部由 manifest 自述生成。
+- **传输与 spec 解耦**：`net/http` 标准库；OpenAPI 只作为作者侧 codegen 的输入（本期未实现），
+  运行期不读 spec。理由与代价见 ADR-059。
+- **认证按五维拆解**：v1 支持 `none|basic|bearer|header|query` 与 `jenkins-crumb` 前置；
+  凭据仍由宿主从 `env:`/`file:`/`keyring:` 解析，插件只决定"往哪放、怎么派生"，
+  `result.request.url` 与错误文本一律脱敏。
+- **`status` 是数据不是错误**：3xx/4xx/5xx 照实返回、`ok:true`；不跟随重定向、不重试、无 cookie jar。
+- **出参统一 8 键**（`status/headers/body/encoding/json/size/truncated/request`），非 UTF-8 走 base64。
+- **门禁**：`plugins/http` `gofmt`/`go vet`/`go test` 全绿；`plugin check --strict` 8 项 pass；
+  端到端实测见 ADR-059。
+
 ## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 
 - **门控是假判定，不是平台差异（09 §8.51）**。v0.1.7 的 `internal/cli` 有 22 处

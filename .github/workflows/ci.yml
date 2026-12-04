@@ -138,6 +138,12 @@ jobs:
           cd plugins/file-sftp
           CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-file-sftp .
 
+      - name: Build http plugin
+        shell: bash
+        run: |
+          cd plugins/http
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o loom-plugin-http-raw .
+
       - name: Build db-mysql plugin
         shell: bash
         run: |
@@ -171,6 +177,7 @@ jobs:
           (cd plugins/mq-kafka && go vet ./...)
           (cd plugins/mq-mqtt && go vet ./...)
           (cd plugins/file-sftp && go vet ./...)
+          (cd plugins/http && go vet ./...)
 
       - name: unit tests (ubuntu race)
         if: runner.os == 'Linux'
@@ -196,6 +203,7 @@ jobs:
           (cd plugins/mq-kafka && go test ./...)
           (cd plugins/mq-mqtt && go test ./...)
           (cd plugins/file-sftp && go test ./...)
+          (cd plugins/http && go test ./...)
 
       - name: golden envelope shape
         shell: bash

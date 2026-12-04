@@ -10,6 +10,7 @@ use (
 	./plugins/db-redis
 	./plugins/echo
 	./plugins/file-sftp
+	./plugins/http
 	./plugins/mq-kafka
 	./plugins/mq-mqtt
 	./sdk

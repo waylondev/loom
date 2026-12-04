@@ -806,6 +806,38 @@ instances:
 - **代价**：宿主机上的磁盘管理成为**使用者责任**（文档必须显式写这一句，避免"用着用着盘满"被当成 bug）；`audit export` 是全量拷贝，超大文件时耗时随体积线性增长（10 万记录 ≈ 数十 MB，可接受；再大就该由外部轮转先切段）。
 - **实测**：`TestAuditExportByteIdentical`（副本逐字节相等、副本可在原路径之外 `verify`、POSIX 下 0600）、`TestAuditExportMissingSource`（空链导出 0 记录 0 字节）、`TestAuditExportRejectsSelf`（导出到自身 → 非 0 且原件完好）、`TestAuditExportRequiresOut`（缺 `--out` → `USAGE`）；见 09 §8.34。
 
+### ADR-059 HTTP/REST 是协议族，不是产品接入：先落传输，spec 留给数据
+
+- **背景**：loom 已有 `db` / `mq` / `file` / `cache` 四个协议族，唯独缺 **HTTP/REST**——而企业里绝大多数可接入对象（Confluence / Jira / Jenkins / Nexus…）都只是"HTTP + JSON + 一套认证"。把它们做成 `jira` / `confluence` 这样的 kind 会把 kind 的语义从**协议族**（有限、可枚举）漂成**产品目录**（无限），并把厂商 API 的版本节奏搬进 loom 的发布节奏（`dynamic.go` 的 kind 聚合、能力名 `<kind>.<name>` 前缀、manifest 每二进制一份，都会让"一个产品一个 kind"变成"一个产品一个二进制 + 一条发布线"）。
+  同时，原型讨论里曾把 `openapi` 当成 driver，这是错的：spec 是**能力声明的来源**，与传输正交。绑在一起会让"没有 spec 的 API"变成二等公民，也会把 `kin-openapi` 的依赖（`openapi3` 34 个包、`openapi3filter` 26 个）塞进每一个发布二进制。
+- **决策**：先落**传输**，产品差异留给数据与配置。
+  1. **新增 kind `http`，driver `raw`，两个能力**：`http.get`（audit_class=read）/ `http.send`（任意方法，audit_class=write）。不做一个 `http.request`：`write_capabilities` 是**静态声明**，一个能力同时承载 GET 与 POST 就无法诚实分类——拆开是把方法语义放回声明面，而不是让宿主 `if method == "POST"`。
+  2. **传输用标准库 `net/http`**（Library-First：标准库就是事实标准；不引第三方 HTTP 客户端，更不自研）。`CheckRedirect` 返回 `ErrUseLastResponse`（不跟随 3xx）、无 cookie jar、不重试。
+  3. **认证按五个正交维度拆解**：材料（credentials 里的 token/username/password/私钥）、派生（base64/HMAC/JWT…）、位置（Authorization / 自定义头 / query / body）、前置往返（OAuth2 交换 / CSRF crumb / cookie 会话）、失败语义。v1 实现 `none|basic|bearer|header|query` 五种位置×派生组合，前置只做 `jenkins-crumb`。**signer 只认协议名，不认产品名**；凭据解析仍归宿主（`env:`/`file:`/`keyring:`，session.connConfig），插件只决定"往哪放、怎么派生"。
+  4. **出参统一一层 8 键**：`status` / `headers` / `body` / `encoding` / `json` / `size` / `truncated` / `request`。`status` 是**数据不是错误**——3xx/4xx/5xx 照实返回、`ok:true`，由 agent 决定下一步（Nexus 那类"用 404 遮掩未授权"的系统，宿主没有能力判定它意味着什么，§1.1）。`body` 与 `json` 同时给（解析失败不丢原文）；非 UTF-8 走 `encoding=base64`，不猜、不丢字节。
+  5. **边界是声明式的**：`base_url` 是可达范围，`path` 只能拼在它后面（含 scheme → `BAD_ARGUMENT`）；认证头覆盖 agent 传入的同名头；`result.request.url` 与所有错误文本都过脱敏（凭据→`***`，I4 的唯一例外）。
+  6. **OpenAPI 不进运行期**，只作为作者侧 codegen 的输入（`plugin spec` 生成 capabilities / `config_schemas` / `output_schemas` / 一张紧凑 ops 表，`go:embed` 进二进制，运行期只读数据不解析 spec）。本期**不实现**；触发条件：出现"需要每个 operation 一个命令"的真实需求。
+  7. **不抽 `plugins/kit/httpc`**：抽象只服务一个调用点时不抽（AGENTS §6.2）。提取条件写死——出现**第二个**需要同一套 transport（连接参数、认证、脱敏、有界 body）的插件时，抽成 `plugins/kit/httpc` 并另补一条 ADR。
+- **为什么不是别的**：
+  - **把 `openapi` 当 driver、运行期读 spec**：`manifest` 由 `validate` **无参数、最小环境**产出（`registry.ReadManifest`），磁盘缓存按"二进制路径 + size + mtime"失效——运行期 spec 改了而二进制没变，命令树会**静默过期**，且没有任何一处会报错。
+  - **单一 `http.request`**：写审计分类失真（要么全记写、要么漏记写）。
+  - **4xx/5xx 转 error**：等于替 agent 判断"这个状态码意味着什么"，而 401/403/404 在不同系统里语义不同（Nexus 常见用 404 遮掩未授权）；信封会丢掉 status/body/Location 这些 agent 真正需要的证据。
+  - **自动重试 / 跟随重定向 / 连接复用**：与 ADR-009（一次有界调用）、ADR-010（每请求独立进程）冲突；跳不跳、重不重由 agent 决定。
+  - **域名或方法白名单**：§1.1 零号原则——授权在目标系统，不在 loom；方法名只做 HTTP token 格式校验（防 CRLF 注入，那是运输安全不是能力边界）。
+  - **OAuth2 refresh token**：轮换需要**跨调用状态**，与"每请求一个进程、无隐藏状态"直接冲突。v1 只支持 `client_credentials`（无状态交换）与长期 PAT / service account；真要做 refresh 必须另写 ADR，承认落盘 cache + 文件锁 + 写入审计。
+  - **Range 续读**：服务端是否支持 `Range` 不可判定，伪 `offset` 比"不支持"更危险；v1 用 `max_bytes` + `truncated` 显式标记，读不下就是读不下。
+- **代价与明确的边界**：无 spec 时 agent 必须自己知道 API 形状（与 `db.query` 整串透传 SQL 同一哲学）；单次信封上限 `max_bytes`（默认 1MiB），大文件/二进制体下载明确不做；3xx 不跟随，agent 要自己再发一次；插件二进制 13.7MB（go-plugin SDK 占大头，与本 ADR 无关）。
+- **实测**（本机 2026-12-04，`dist\loom.exe` + 隔离 home，本地 `127.0.0.1:18080`）：
+  - `plugin install --dir plugins/http` → `sdk_version:"0.2.0"`、sha256 登记；`plugin check --strict` → 8 项全 `pass`（`failed=0 warned=0`）。
+  - `http get --path /auth`（`credentials: {token: env:LOOM_E2E_TOKEN}`）→ 服务端收到 `Authorization: Bearer tok-abc-123`。
+  - `--query '{"a":"1","b":["2","3"]}'` → `a=1&b=2&b=3`（数组是一等入参）。
+  - `http send --method POST --body '{"a":1}'` → `Content-Type: application/json`、method=POST。
+  - `/missing` → `{"ok":true,...,"status":404,"exit_code":0}`（4xx 是数据）。
+  - `--path https://evil.example/x` → `BAD_ARGUMENT` exit 2，**未发出请求**。
+  - `loom schema http.get` → `audit_class:"read"`、`plugin:"http:raw"`；`http.send` → `"write"`；`http get --help` 的 flag 全部来自 `config_schemas`（`--max-bytes (default: 1048576)`）。
+  - 凭据缺失（环境变量未设）→ `CREDENTIAL_NOT_FOUND` exit 4（I8 fail-closed）。
+  - 单测（`plugins/http`，`go vet` + `gofmt` 干净）：出参 `required`/未声明键对账、五种认证、4xx 是数据、不跟随 302、截断显式、query 数组展开、path 逃逸、方法 CRLF 注入、Jenkins crumb 前置、脱敏、未实现能力 → `SERVICE_NOT_AVAILABLE`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
@@ -835,6 +867,7 @@ instances:
 | 新增 mq 驱动（kafka/mqtt 之外，如 RabbitMQ/Redis Stream） | `mq.consume/publish` 契约已定，offset 是不透明游标（ADR-035） | 仅新插件 |
 | 新增 file 驱动（sftp 之外，如 S3/GCS/本地） | `file.list/open/write/delete` 契约完整，root 边界宿主声明式判定 | 仅新插件 |
 | **db:redis 的第二个 kind** | 同一份 db-redis 实现，`kind` 字段换 `cache` 即可挂成 `cache:redis`（能力名前缀校验不拦） | 仅新插件 |
+| **http 协议族（`http:raw`）** | ADR-059：传输用标准库、认证按五维拆解、`status` 是数据；OpenAPI 只做**构建期** codegen，不进运行期 | 仅新插件 |
 
 ### 7.2 新增 kind/能力：零宿主改动（ADR-041 元驱动）
 
