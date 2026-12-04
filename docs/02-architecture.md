@@ -838,6 +838,20 @@ instances:
   - 凭据缺失（环境变量未设）→ `CREDENTIAL_NOT_FOUND` exit 4（I8 fail-closed）。
   - 单测（`plugins/http`，`go vet` + `gofmt` 干净）：出参 `required`/未声明键对账、五种认证、4xx 是数据、不跟随 302、截断显式、query 数组展开、path 逃逸、方法 CRLF 注入、Jenkins crumb 前置、脱敏、未实现能力 → `SERVICE_NOT_AVAILABLE`。
 
+#### 实现细化：连接与资源边界
+
+上述决策之外，落地时补了五条"不做就会长期疼"的边界，均由单测钉住：
+
+| 细化 | 为什么 | 证据 |
+|---|---|---|
+| 截断后**有界排污**（drain ≤256 KiB）再 `Close` | body 没读干净，Transport 只能丢弃连接；每次截断都重新握手（TLS 下最贵） | 服务端 `ConnState` 计数：3 次 `max_bytes=100` 截断只开 **1** 条连接 |
+| `MaxResponseHeaderBytes = 256 KiB` | body 有界而头无界，等于给对端留了一条撑爆信封的路 | `TestInsecureKeepsTLSBaseline` 同时断言该上限 |
+| `insecure` 只关证书校验，**保留 TLS 基线**（MinVersion 1.2） | "自签实例可用"不该顺带把 TLS 1.0 放进来 | 同上，断言 `MinVersion >= TLS1.2` |
+| crumb 缓存加锁，**并发只取一次** | RPC 可并发：两个写请求同时首取会重复打 `crumbIssuer`，且对缓存字段构成数据竞争 | 8 并发写 → `crumbIssuer` 命中 **1** 次、8/8 带 crumb |
+| body 归属由**能力**决定：`http.get` 拒绝 body（`BAD_ARGUMENT`），`http.send` 照发 | 按方法名静默丢弃 body 是最坏选择——agent 会以为发出去了 | `TestGetRejectsBodyButSendCarriesIt` |
+
+> `insts` 与 crumb 是本插件仅有的两处共享可变状态；本机无 cgo 工具链（`-race` 跑不了），故 CI 对 `plugins/http` 单独跑 `go test -race`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

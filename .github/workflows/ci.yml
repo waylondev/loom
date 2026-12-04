@@ -205,6 +205,12 @@ jobs:
           (cd plugins/file-sftp && go test ./...)
           (cd plugins/http && go test ./...)
 
+      # plugins/http 是唯一持有共享可变状态（instance 表 + crumb 缓存）的插件，
+      # 值得单独跑一次 race；其余插件无共享状态，保持不加 race 的常态。
+      - name: http plugin race
+        shell: bash
+        run: (cd plugins/http && go test -race ./...)
+
       - name: golden envelope shape
         shell: bash
         run: go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin' -count=1
