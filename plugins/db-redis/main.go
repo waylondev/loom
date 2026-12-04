@@ -293,12 +293,8 @@ func (e *engine) do(ctx context.Context, cmdline string) (any, error) {
 		if errors.Is(derr, redis.Nil) {
 			return nil, nil
 		}
-		var ne net.Error
-		if errors.As(derr, &ne) {
-			return nil, types.E(types.ErrConnectFailed,
-				derr.Error())
-		}
-		return nil, types.E(types.ErrGeneric, derr.Error())
+		// 走统一映射：NOPERM 是授权拒绝（ADR-066），不能在这里被写成 GENERIC。
+		return nil, classify(derr)
 	}
 	return v, nil
 }
