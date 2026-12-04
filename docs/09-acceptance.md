@@ -1469,6 +1469,49 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 **教训**：跳过原因写"构建太重"时，先问它是平台事实还是成本问题。成本该用缓存解决，平台事实才配门控；
 把成本写成门控，等于让 CI 的绿失去覆盖含义。
 
+## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
+
+能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
+
+| 项 | 配置 | 结果 |
+|---|---|---|
+| TLS 校验（自签 CA） | `tls: "true"` + `tls_ca: server.crt` | `mq.publish` → `{partition:0, offset:0}`；`mq.consume` 取回 base64 `hello-sasl-ssl`；`mq.partitions` → 3 分区 |
+| TLS 跳过校验（联调） | `tls: "skip-verify"` | `mq.publish` → `offset:1`（同一 topic） |
+| SASL/PLAIN + TLS | `sasl_mechanism: plain` + `sasl_user/app` | 发布/消费/自省三条全通 |
+| SCRAM-SHA-256 + TLS | `sasl_mechanism: scram-sha-256` + 服务端 `SCRAM-SHA-256=[password=…]` 凭据 | `mq.publish` → `offset:2`；`mq.consume` 取回 2 条；`mq.partitions` 全通 |
+| 凭据错误 | 同一 broker，错误 `sasl_password` | `CONNECT_FAILED` exit 5，message 为驱动原文 `could not successfully authenticate … with SASL: [58] SASL Authentication Failed` |
+
+**broker 侧要点**（本机 Git-bash + JDK 21，踩过的坑按序记下，换机器重现时能省一轮）：
+- `sasl.mechanism.inter.broker.protocol=PLAIN` 必须显式给，否则 `storage format` 直接 `requirement failed`。
+- 单节点 `SASL_SSL` 且 `ssl.client.auth=none` 时，broker **自己**也要连自己，必须配 `ssl.truststore.*`，否则自签证书导致 `PKIX path building failed`，启动即退。
+- 启用 SCRAM 需要 `listener.name.sasl_ssl.scram-sha-256.sasl.jaas.config=…ScramLoginModule`，缺了报 `Could not find a 'KafkaServer' or 'sasl_ssl.KafkaServer' entry in the JAAS configuration`。
+- 凭据用 `kafka-configs.sh --alter --add-config 'SCRAM-SHA-256=[password=…]'` 写进元数据（要走 SASL_SSL 的 admin client 配置）。
+- Windows 上 `kafka-storage.sh -c` 传绝对 `D:/…` 路径会让 log4j 认为 URL 缺 scheme；改用 `KAFKA_LOG4J_OPTS=file:///D:/…` 或传相对路径。
+
+## Redis 安全层（TLS + ACL）真实验证（2026-12-04）
+
+Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改在 Linux 云主机上做：`redis-server 6.0.16`，只开 `tls-port 6390`（`port 0`），自签 CA + 服务端证书（SAN `IP:127.0.0.1`），CA 装入系统信任库（即 `rediss://` 默认根证书链生效的方式），`aclfile` 定义 `default >adminpass`（全权）、`app >apppass ~loom:* +@read +@write +ping`、`noread >noreadpass +ping`。loom 侧在同机 `make build` 后跑 `db.query/write`：
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| TLS 建连（系统 CA 校验通过） | `db query -i redis-tls-admin --sql "PING"` | `rows [["PONG"]]`，`row_count 1` |
+| ACL 用户 + 命名空间内写 | `db write -i redis-tls-acl --sql "SET loom:greet hi-from-loom"` | `affected 1` |
+| 同实例读回 | `db query … "GET loom:greet"` | `rows [["hi-from-loom"]]` |
+| ACL 键越界 | 同实例 `"SET other:k 1"` | `GENERIC` / exit 1，`NOPERM this user has no permissions to access one of the keys` |
+| ACL 命令越权 | `-i redis-tls-noread "FLUSHALL"` | `GENERIC` / exit 1，`NOPERM … to run the 'flushall' command` |
+| 密码错误 | `rediss://app:wrong@…/0` | `CONNECT_FAILED` / exit 5，`WRONGPASS invalid username-password pair` |
+| 明文 DSN 打到 TLS-only 端口 | `redis://127.0.0.1:6390/0` | `CONNECT_FAILED` / exit 5，`EOF` |
+| 客户端不信任该 CA | 临时移出系统信任库后重跑 | `CONNECT_FAILED` / exit 5，`x509: certificate signed by unknown authority` |
+
+结论：`rediss://` 的 TLS 校验、URL 内 `user:pass` 的 ACL 认证、以及三类失败（越权/密码/证书）在真实 Redis 6 上行为符合预期，**不需要改代码**。仍然存在的两个真缺口（如实记录，未实现）：
+
+- **自定义 CA / `skip-verify` 入口**：目前只能依赖系统信任库，自签证书要联调必须先装 CA（本轮就是这么做的）。企业自建 CA 场景缺一个 `tls_ca` 参数。
+- **Cluster**：`parseRedisDSN` 只构造单机 `redis.Options`，没有 `redis.NewClusterClient`，多分片集群不能接。
+
+Windows 宿主复现方式：把上面同一份 `redis.conf` / `users.acl` / 证书放到 Windows 上不可行（无 TLS 版 Redis），故这两条留待补参数时一并回到 Linux 云主机验证。
+
+## 未实测能力清单（声明 vs 验证状态）
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
