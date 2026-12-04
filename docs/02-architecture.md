@@ -890,6 +890,14 @@ instances:
 | OAuth2 refresh | 与"每请求独立进程、无隐藏状态"冲突（见上） | 长期 PAT / service account；短时 token 用 `bearer` 每次现取 | 需要落盘 cache + 文件锁 + 写入审计时另写 ADR |
 | cookie 会话登录 | 有状态 + 表单登录，本质是"自研登录客户端"，违反 Library-First | PAT / basic / mTLS 覆盖同类需求 | 目标系统只提供表单登录且无 API token |
 
+#### instance 级默认头与查询参数（"写进配置却不生效"是最坏的静默）
+
+`config.headers` / `config.query` 在 Connect 期解成实例默认值，**逐请求声明覆盖之**（同名键请求优先；认证参数最后覆盖）。
+
+- 为什么需要：GitHub 要 `Accept: application/vnd.github+json` + `X-GitHub-Api-Version`，内网网关常要 `X-*`；这类"整站一致"的头让 agent 每次手抄既啰嗦又容易漏。
+- 为什么必须报错而不是忽略：实测中发现——把 `headers` 写进 instance config 后请求里**根本没有**该头（`/headers` 回显里找不到 `X-Inst`）。这种静默比"不支持"更有害，调用方会以为声明过了。现在：坏 JSON → 连接期 `BAD_ARGUMENT`，合法声明 → 一定生效。
+- 证据：实例配 `X-Inst: "1"` + `Accept` → `/headers` 回显 `X-Inst=1`、`Accept=application/vnd.github+json`；`--headers '{"X-Inst":"2"}'` → 回显 `2`（请求覆盖默认）；`format` 默认值与请求覆盖同理。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
