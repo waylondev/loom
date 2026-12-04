@@ -300,6 +300,51 @@ $env:KAFKA_PASSWORD='...'
 
 ---
 
+## HTTP 实例配置（`http:raw`，ADR-059 / ADR-065）
+
+```yaml
+instances:
+  jira:
+    plugin: "http:raw"
+    config:
+      base_url: "https://your-domain.atlassian.net"
+      auth: "basic"                     # none / basic / bearer / header / query / oauth2
+      username: "bot@example.com"
+      headers: '{"Accept":"application/json"}'   # instance 级默认头（JSON 字符串）
+    credentials:
+      password: "env:JIRA_TOKEN"        # API token 放凭据，不写明文
+
+  saas:
+    plugin: "http:raw"
+    config:
+      base_url: "https://api.vendor.com"
+      auth: "oauth2"                    # client_credentials
+      token_url: "https://auth.vendor.com/oauth/token"
+      client_id: "svc-account"
+      scope: "read:things write:things"
+      client_auth: "basic"              # basic（client_secret_basic，默认 body）
+      token_params: '{"audience":"https://api.vendor.com"}'  # 附加表单字段（Auth0/SAP 等）
+    credentials:
+      client_secret: "env:VENDOR_SECRET"
+```
+
+| 键 | 作用 |
+|---|---|
+| `auth` | `none` / `basic` / `bearer` / `header`（自定义头，`header_name`，默认 `X-Api-Key`）/ `query`（`query_name`，默认 `api_key`）/ `oauth2` |
+| `oauth2` 族 | `token_url`（必填）、`client_id` + `client_secret`（必填）、`scope`、`audience`、`client_auth`=`body`\|`basic`、`token_params`（任意附加表单字段） |
+| `headers` / `query` | instance 级默认请求头与查询参数（JSON 字符串），逐请求入参优先 |
+| `preflight` | `jenkins-crumb`：写请求前先取 CSRF crumb（进程内缓存） |
+| 网络 | `proxy`=`none`\|`off`\|`direct`\|URL（`http`/`https`/`socks5`）、`ca_file`、`client_cert`+`client_key`（mTLS）、`insecure` |
+
+> **令牌缓存在进程内**：loom 一次调用一个进程（无隐藏状态），所以 `oauth2` 的 access_token 不会跨两次
+> CLI 调用复用——每次调用都会各取一次令牌（实测一次多 ~2.3s）。401 时作废并**只重取+重发各一次**，
+> 不会无限重试。要在多次调用间摊掉取令牌的成本，需要长驻会话（尚未提供，属下一阶段）。
+>
+> **4xx/5xx 是数据**：`status` 照实返回、`ok:true`，4xx 不转成错误——Nexus/Confluence 常用 401/404
+> 遮掩未授权，把状态码当异常会让这类系统永远调不通。
+
+---
+
 ## 错误语义
 
 `error.code` 表达类别，`error.message` 是**目标系统的原始报错**（不包装、不改写）：

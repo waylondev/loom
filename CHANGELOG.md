@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.5 — HTTP 认证补 OAuth2 client_credentials（ADR-065）（2026-12-04）
+
+- **`http:raw` 新增 `auth: oauth2`**（client_credentials）：`token_url` / `client_id` / `client_secret` /
+  `scope` / `audience` / `client_auth`（`body`|`basic`）/ `token_params`（任意附加表单字段）。
+  令牌按 instance 缓存在**进程内**（`expires_in` −30s 余量），注入 `Authorization: Bearer`。
+  - 401 → 作废并**只重取 + 只重发各一次**，仍是 401 就作为 `status:401` 的数据返回。
+  - 必填缺失 / `token_url` 非绝对 URL / 与 `token`·`username`·`password` 同声明 → 连接期 `BAD_ARGUMENT`（fail-closed）。
+  - token 端点非 2xx → `CONNECT_FAILED` + 端点原始响应体（`invalid_client` 等原文不加工）。
+- **真实验证**（公网两段式）：Duende IdentityServer 演示实例换令牌 → httpbingo 回显 `Authorization: Bearer eyJ…`；
+  错误凭据 → `token_url 返回 400: {"error":"invalid_client"}`；`/status/401` 恒 401 → 恰好两次请求后返回 `status:401`
+  （`duration_ms` 为 200 例的两倍，证明重试有界）。单测 6 组覆盖缓存命中、401 重取、恒 401 收敛、端点错误、缺参、叠加认证。
+- **如实记录的代价**：令牌缓存只在一个插件进程内有效——loom 一次调用一个进程，故两次 CLI 调用之间不复用令牌，
+  每次各取一次（实测 +2.3s）。跨调用摊薄需要长驻会话能力，尚未提供。
+
 ## v0.2.4 — Kafka 消费组可观测 `mq.groups` + 分区条数语义修正（ADR-063/064）（2026-12-04）
 
 - **`mq:kafka` 新增能力 `mq.groups`**（只读）：不给 `group` 列全部组（组名 / 协议类型 / 协调者），
