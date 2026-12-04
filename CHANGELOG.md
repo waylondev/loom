@@ -18,6 +18,12 @@
   响应头上限 256 KiB、`insecure` 只关证书校验而保留 TLS 1.2 基线、crumb 缓存加锁
   （8 并发只取一次）、body 归属由能力决定（`http.get` 拒绝 body）。
   本机无 cgo（`-race` 不可用），CI 对 `plugins/http` 单独跑一次 `go test -race`。
+- **企业网三件套（认证之外真正卡住接入的部分）**：`ca_file`（私有 CA）、
+  `client_cert` + `client_key`（mTLS，必须成对）、`proxy` 三态
+  （未声明=沿用环境 / `none`=直连 / URL=固定代理）。宿主侧同步把
+  `HTTP(S)_PROXY`、`NO_PROXY` 纳入 `MinimalEnv` 白名单——否则插件进程看不到企业代理，
+  "沿用环境"无从生效（表现为全部超时）。
+- **明确不做并记录触发条件**：NTLM/Negotiate、Digest、OAuth2 refresh、cookie 会话登录。
 
 ## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 

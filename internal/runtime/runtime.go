@@ -76,14 +76,21 @@ type Options struct {
 //
 // 原则：只保留**运行时必需**的定位类变量（可执行文件查找、临时目录、家目录），
 // 与"业务/安全"相关的变量一律不透传——`LOOM_*`、
-// `env:VAR` 凭据的 VAR 名、代理/证书变量都不在表内。业务参数一律经
+// `env:VAR` 凭据的 VAR 名、证书变量都不在表内。业务参数一律经
 // ConnConfig（RPC）传递，不借道环境变量。
+//
+// 例外是**代理变量**（ADR-059）：企业内网的出站几乎都要经代理，剥掉它们
+// 会让 http 插件的"未声明 proxy = 沿用环境"变成一句空话（只能直连，必然超时）。
+// 这几个变量不含凭据——凭据在 URL 里的写法（user:pass@proxy）不会被 `env:` 引用，
+// 因此不构成 T9 意义上的泄漏面。
 var inheritEnvKeys = []string{
 	"PATH", "PATHEXT", // 子进程查找工具链
 	"SYSTEMROOT", "WINDIR", "SystemDrive", // Windows 系统目录（DLL 解析）
 	"TEMP", "TMP", "TMPDIR", // 临时目录
 	"HOME", "USERPROFILE", // 家目录（TLS 证书/known_hosts 等）
 	"LANG", "LC_ALL", // 日志本地化（不影响语义）
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", // 出站代理（Go 的 ProxyFromEnvironment 约定）
+	"http_proxy", "https_proxy", "no_proxy",
 }
 
 // MinimalEnv 构造插件进程的最小环境：白名单继承 + 调用方显式注入的 extra。

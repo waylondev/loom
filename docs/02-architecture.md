@@ -822,7 +822,7 @@ instances:
   - **把 `openapi` 当 driver、运行期读 spec**：`manifest` 由 `validate` **无参数、最小环境**产出（`registry.ReadManifest`），磁盘缓存按"二进制路径 + size + mtime"失效——运行期 spec 改了而二进制没变，命令树会**静默过期**，且没有任何一处会报错。
   - **单一 `http.request`**：写审计分类失真（要么全记写、要么漏记写）。
   - **4xx/5xx 转 error**：等于替 agent 判断"这个状态码意味着什么"，而 401/403/404 在不同系统里语义不同（Nexus 常见用 404 遮掩未授权）；信封会丢掉 status/body/Location 这些 agent 真正需要的证据。
-  - **自动重试 / 跟随重定向 / 连接复用**：与 ADR-009（一次有界调用）、ADR-010（每请求独立进程）冲突；跳不跳、重不重由 agent 决定。
+  - **自动重试 / 跟随重定向**：与 ADR-009（一次有界调用）、ADR-010（每请求独立进程）冲突；跳不跳、重不重由 agent 决定。**连接复用是例外且不是例外**：keep-alive 只发生在同一 instance 进程内部（`http.Client` 复用同一条连接），不构成跨调用的**语义**状态——截断后仍要把 body 读干净（见下"实现细化"）才复用得上。
   - **域名或方法白名单**：§1.1 零号原则——授权在目标系统，不在 loom；方法名只做 HTTP token 格式校验（防 CRLF 注入，那是运输安全不是能力边界）。
   - **OAuth2 refresh token**：轮换需要**跨调用状态**，与"每请求一个进程、无隐藏状态"直接冲突。v1 只支持 `client_credentials`（无状态交换）与长期 PAT / service account；真要做 refresh 必须另写 ADR，承认落盘 cache + 文件锁 + 写入审计。
   - **Range 续读**：服务端是否支持 `Range` 不可判定，伪 `offset` 比"不支持"更危险；v1 用 `max_bytes` + `truncated` 显式标记，读不下就是读不下。
@@ -867,6 +867,28 @@ instances:
 | 失败分类 | 不可解析域名→`CONNECT_FAILED` exit 5、`/delay/3` + `--timeout 1s`→`TIMEOUT` exit 6 |
 
 > 唯一"非预期"结果是 PATCH 表单体：默认 `Content-Type: application/json`（有 body 无声明时的约定）导致服务端按 JSON 解析而 400。这不是 bug，而是默认值的代价——显式 `--content-type` 即 200，已在能力描述里写明。
+
+#### 传输与信任差异：私有 CA、mTLS、代理（企业网三件套）
+
+认证"怎么把凭据送到"之外，企业里真正卡住接入的还有**信任**与**出站路径**。三者都是 instance config 的声明，插件里没有任何产品名：
+
+| 声明 | 语义 | 证据（本机 CLI 实测，自签 TLS 夹具） |
+|---|---|---|
+| `ca_file` | 私有 CA：PEM 追加进系统池（取不到系统池就退化为只信这张 PEM） | 未声明 → `CONNECT_FAILED`「x509: certificate signed by unknown authority」；声明 → 200 |
+| `client_cert` + `client_key` | mTLS：必须成对，缺一 → `BAD_ARGUMENT`（配置错不是网络错） | 服务端 `RequireAnyClientCert`：带证 200（服务端看到 `peerCert=loom-http-e2e`）、不带 → `CONNECT_FAILED`「remote error: tls: certificate required」 |
+| `proxy` | 三态：未声明=沿用环境；`none/off/direct`=直连（无视环境）；URL=固定代理 | env 指向死代理 → `proxyconnect tcp: dial tcp 127.0.0.1:1`（证明 env 真进了插件）；同一 env 下 `proxy: none` 照样打通 GitHub → 200 |
+| 宿主配合 | `runtime.MinimalEnv` 白名单纳入 `HTTP(S)_PROXY` / `NO_PROXY`（大小写各一） | `TestMinimalEnvKeepsProxyVars`：代理变量继承、`PROD_TOKEN` 仍不透传 |
+
+> 加代理变量进白名单是**改宿主**、改的是 T9 的边界表述：T9 禁的是**凭据类**变量（`LOOM_*`、`env:VAR` 的 VAR 名、证书变量），代理地址不是凭据。不加这一条，插件进程看不到企业代理，"未声明 proxy = 沿用环境"就是一句空话，表现为"所有请求超时"。
+
+#### 明确不做（以及重新评估的触发条件）
+
+| 方向 | 不做的理由 | 替代 | 触发 |
+|---|---|---|---|
+| NTLM / Negotiate（IIS 集成认证） | 需引第三方库（`go-ntlmssp`），且本机无法搭建可自动化验证的服务端——"没有测试盯住的功能"在 AGENTS §7 下等于没完成 | 服务账号 basic、或前置反代把 NTLM 留在代理层 | 出现真实的 IIS/Nexus 集成认证实例，且能提供测试环境 |
+| Digest | Go 无内置实现，理由同上 | 同上 | 同上 |
+| OAuth2 refresh | 与"每请求独立进程、无隐藏状态"冲突（见上） | 长期 PAT / service account；短时 token 用 `bearer` 每次现取 | 需要落盘 cache + 文件锁 + 写入审计时另写 ADR |
+| cookie 会话登录 | 有状态 + 表单登录，本质是"自研登录客户端"，违反 Library-First | PAT / basic / mTLS 覆盖同类需求 | 目标系统只提供表单登录且无 API token |
 
 ## 6. 架构对需求的覆盖自查
 
