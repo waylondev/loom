@@ -1461,8 +1461,10 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 | 项 | 结果 |
 |---|---|
 | 本机 Windows（go1.26.11 amd64） | `go test ./internal/cli` 全绿 80.2s（改前 214.3s：省掉重复编译） |
+| 本机 Ubuntu 22.04（go1.26.11，clone `0789a38`） | `go test ./internal/cli` 全绿 134.6s（冷模块缓存，含 5 个插件模块构建） |
 | 摘除后仍被跳过 | 只剩 3 处真语义门控：`GOOS=="windows"`（无 `+x`）、`GOOS!="windows"`（0600）、`pluginBin`（扩展名） |
-| 三平台 | CI 的 `build/vet/test (ubuntu) (windows) (macos)` 同一套用例同跑（日志见 run 记录） |
+| CI `47233382772`（`0789a38`） | 12/12 success，含三平台 `build/vet/test/size/golden` |
+| 门控效果（对照 CI `47128404024` → `47233382772`） | `internal/cli` 用时 ubuntu `7.8s → 27.1s`、macOS `2.5s → 17.6s`（从"跳过一片"变成真跑）；Windows `29.0s → 8.2s`（共享构建省掉重复编译） |
 
 **教训**：跳过原因写"构建太重"时，先问它是平台事实还是成本问题。成本该用缓存解决，平台事实才配门控；
 把成本写成门控，等于让 CI 的绿失去覆盖含义。
