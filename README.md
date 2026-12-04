@@ -79,7 +79,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | 命令 | 说明 |
 |---|---|
 | `db` | `query`（返回结果集）/ `write`（返回受影响行数）/ `schema`（表/视图 + 列定义）；插件可在 kind 内追加（如 `db-redis` 的 `scan` / `pipeline`） |
-| `mq` | `consume` / `publish`（Kafka 另有 `offsets` / `partitions`） |
+| `mq` | `consume` / `publish`（Kafka 另有 `partitions` / `offsets` / `groups`：组清单、组状态与成员分配、逐分区 committed/last/lag） |
 | `file` | `list` / `open` / `write` / `delete` / `stat` / `rename` / `mkdir` / `chmod` |
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall`（生态工具，04 §7） |
 | `schema` | 能力自省（JSON Schema 合成） |
@@ -288,6 +288,13 @@ $env:KAFKA_PASSWORD='...'
 > **消息流续读**：`mq consume` 单次 `--max-messages`（≤1000）不是能力上界——位置由你入参决定、loom 透传。
 > 给 `--group g` 走 broker 组位置（消费后提交），给 `--offset n` 走显式绝对起点；信封回 `"next_offset"`，
 > 把上一批的 `next_offset` 作为下一次的 `--offset` 即可把长流翻页取完。
+>
+> **组消费的启动延迟**：新组首次分配要等 broker 的 `group.initial.rebalance.delay.ms`（默认 3000），
+> 实测首次读到消息在 ~4s。`--wait` 小于该窗口会出现"有消息但这次没读到"——把 `--wait` 放到 10s 以上。
+> **看组、看积压**：`mq groups`（列组）/ `mq groups --group g`（状态、成员分配、逐分区 `committed`/`last`/`lag`）。
+> `lag` 在"该分区从未提交"时为 `null`：组会按 `auto.offset.reset` 从最早或最晚开始，报 0 或报全额都是假数。
+> 出参 `offsets` 只含**有已提交位点**的分区（Kafka `OffsetFetch` 语义），`total_lag` 是已提交部分的积压。
+> `mq offsets` 的 `available` = `last - first`（末 offset 是下一次写入位置，不含）。
 > **大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页即可读完任意大小文件。
 > 未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。
 

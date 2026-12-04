@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.2.1"
+	version    = "0.3.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -278,6 +279,8 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		return i.partitions(ctx, instanceID, params)
 	case "mq.offsets":
 		return i.offsets(ctx, instanceID, params)
+	case "mq.groups":
+		return i.groups(ctx, instanceID, params)
 	default:
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
@@ -486,12 +489,180 @@ func (i *impl) offsets(ctx context.Context, instanceID string, params map[string
 	return map[string]any{"offsets": out, "count": len(out)}, nil
 }
 
-// offsetSpan 是分区可读条数（末 offset < 首 offset 视作空分区）。
+// groups 只读查询消费组（组协议属 Kafka 知识 → 插件；请求构造与解析由 kafka-go 的
+// Client/DescribeGroups/OffsetFetch 完成，插件不碰 wire 格式）。
+//
+// 两种用法收敛成**同一份出参**（I1：同能力字段集恒定）：
+//   - 不给 group：`groups` 填组清单，`group`/`state`/`members`/`offsets` 为空。
+//   - 给了 group：`groups` 为空，其余按该组填（状态、成员分配、逐分区 committed/last/lag）。
+//
+// lag = 分区末 offset − 已提交 offset；从未提交（committed = -1）时 lag 为 null，
+// 因为此时组会按 auto.offset.reset 从最早或最晚开始——报 0 或报全额都是假数。
+func (i *impl) groups(ctx context.Context, instanceID string, params map[string]any) (any, error) {
+	c, err := i.get(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	addr := kafka.TCP(c.brokers...)
+	cl := kafka.Client{Addr: addr, Transport: c.transport()}
+
+	out := map[string]any{
+		"groups":       []any{},
+		"count":        0,
+		"group":        "",
+		"state":        "",
+		"members":      []any{},
+		"member_count": 0,
+		"offsets":      []any{},
+		"total_lag":    int64(0),
+	}
+
+	group := strParam(params, "group")
+	if group == "" {
+		resp, lerr := cl.ListGroups(ctx, &kafka.ListGroupsRequest{Addr: addr})
+		if lerr != nil {
+			return nil, types.E(types.ErrConnectFailed, lerr.Error())
+		}
+		if resp.Error != nil {
+			return nil, types.E(types.ErrGeneric, resp.Error.Error())
+		}
+		list := make([]any, 0, len(resp.Groups))
+		for _, g := range resp.Groups {
+			list = append(list, map[string]any{
+				"group":         g.GroupID,
+				"protocol_type": g.ProtocolType,
+				"coordinator":   int(g.Coordinator),
+			})
+		}
+		out["groups"] = list
+		out["count"] = len(list)
+		return out, nil
+	}
+
+	// ---- 组详情：状态 + 成员分配 ----
+	dresp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: addr, GroupIDs: []string{group}})
+	if derr != nil {
+		return nil, types.E(types.ErrConnectFailed, derr.Error())
+	}
+	if len(dresp.Groups) == 0 {
+		return nil, types.E(types.ErrGeneric, "group 不存在: "+group)
+	}
+	g := dresp.Groups[0]
+	if g.Error != nil {
+		return nil, types.E(types.ErrGeneric, g.Error.Error())
+	}
+	members := make([]any, 0, len(g.Members))
+	for _, m := range g.Members {
+		assigns := make([]any, 0, len(m.MemberAssignments.Topics))
+		for _, t := range m.MemberAssignments.Topics {
+			parts := make([]any, 0, len(t.Partitions))
+			for _, p := range t.Partitions {
+				parts = append(parts, int(p))
+			}
+			assigns = append(assigns, map[string]any{"topic": t.Topic, "partitions": parts})
+		}
+		members = append(members, map[string]any{
+			"member_id":   m.MemberID,
+			"client_id":   m.ClientID,
+			"client_host": m.ClientHost,
+			"assignments": assigns,
+		})
+	}
+	out["group"] = g.GroupID
+	out["state"] = g.GroupState
+	out["members"] = members
+	out["member_count"] = len(members)
+
+	// ---- 已提交位置 + 分区末位置 → lag ----
+	oresp, oerr := cl.OffsetFetch(ctx, &kafka.OffsetFetchRequest{Addr: addr, GroupID: group})
+	if oerr != nil {
+		return nil, types.E(types.ErrConnectFailed, oerr.Error())
+	}
+	if oresp.Error != nil {
+		return nil, types.E(types.ErrGeneric, oresp.Error.Error())
+	}
+	topicFilter := c.topicWith(strParam(params, "topic"))
+	rows := []any{}
+	var total int64
+	for topic, parts := range oresp.Topics {
+		if topicFilter != "" && topic != topicFilter {
+			continue
+		}
+		for _, p := range parts {
+			if p.Error != nil {
+				return nil, types.E(types.ErrGeneric, p.Error.Error())
+			}
+			last, lerr := c.lastOffset(ctx, topic, p.Partition)
+			if lerr != nil {
+				return nil, lerr
+			}
+			row := map[string]any{
+				"topic":     topic,
+				"partition": p.Partition,
+				"committed": p.CommittedOffset,
+				"last":      last,
+				"lag":       nil,
+			}
+			if p.CommittedOffset >= 0 {
+				lag := last - p.CommittedOffset
+				if lag < 0 {
+					lag = 0 // 提交位点被保留策略挤到末位置之后
+				}
+				row["lag"] = lag
+				total += lag
+			}
+			rows = append(rows, row)
+		}
+	}
+	// 稳定排序：OffsetFetch 的 Topics 是 map，Go 遍历序随机，出参必须确定（03 §顺序与确定性）
+	sort.SliceStable(rows, func(a, b int) bool {
+		ra, rb := rows[a].(map[string]any), rows[b].(map[string]any)
+		ta, tb := ra["topic"].(string), rb["topic"].(string)
+		if ta != tb {
+			return ta < tb
+		}
+		return ra["partition"].(int) < rb["partition"].(int)
+	})
+	out["offsets"] = rows
+	out["count"] = len(rows)
+	out["total_lag"] = total
+	return out, nil
+}
+
+// lastOffset 取分区末 offset（下一次写入的位置）。
+func (c *conn) lastOffset(ctx context.Context, topic string, partition int) (int64, error) {
+	lc, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, partition)
+	if err != nil {
+		return 0, types.E(types.ErrConnectFailed, err.Error())
+	}
+	defer lc.Close()
+	last, xerr := lc.ReadLastOffset()
+	if xerr != nil {
+		return 0, types.E(types.ErrGeneric, xerr.Error())
+	}
+	return last, nil
+}
+
+// transport 把实例的安全层（TLS/SASL）搬给 kafka.Client（管理类 API 用；Reader/Writer
+// 走 Dialer）。Dialer.DialFunc 只负责 TCP，TLS 与 SASL 由 Transport 在同一层完成，
+// 与 Reader 路径共用同一份证书/凭据事实（ADR-034）。
+func (c *conn) transport() *kafka.Transport {
+	return &kafka.Transport{
+		Dial:     c.dialer.DialFunc,
+		TLS:      c.dialer.TLS,
+		SASL:     c.dialer.SASLMechanism,
+		ClientID: "loom",
+	}
+}
+
+// offsetSpan 是分区可读条数。ReadFirstOffset/ReadLastOffset 取的是 log start / log end
+// offset，**end 是下一次写入位置（不含）**，所以条数就是 last-first；把 end 当成
+// "最后一条的下标" 再加 1 会凭空多出一条（空分区 0/0 变 1，5 条变 6，已由真实 broker 证实）。
 func offsetSpan(first, last int64) int64 {
-	if last < first {
+	if last <= first {
 		return 0
 	}
-	return last - first + 1
+	return last - first
 }
 
 // readPartitions 读 topic 的分区元数据（一次连接）。
@@ -571,7 +742,7 @@ func manifestJSON() manifest {
 		Version:    version,
 		SDKVersion: sdkVersion,
 		Capabilities: []string{
-			"mq.consume", "mq.publish", "mq.partitions", "mq.offsets",
+			"mq.consume", "mq.publish", "mq.partitions", "mq.offsets", "mq.groups",
 		},
 		// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
 		WriteCapabilities: []string{"mq.publish"},
@@ -611,6 +782,14 @@ func manifestJSON() manifest {
 				"required": ["topic"],
 				"properties": {
 					"topic": { "type": "string", "description": "topic（应用 instance 的 topic_prefix）" }
+				},
+				"additionalProperties": false
+			}`),
+			"mq.groups": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"group": { "type": "string", "description": "消费组名；省略则列出全部组" },
+					"topic": { "type": "string", "description": "只看该 topic 的位点与 lag（省略=组内全部 topic）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -666,12 +845,56 @@ func manifestJSON() manifest {
 							"partition": { "type": "integer" },
 							"first":     { "type": "integer" },
 							"last":      { "type": "integer" },
-							"available": { "type": "integer", "description": "可读条数（last-first+1；空分区为 0）" }
+							"available": { "type": "integer", "description": "可读条数（last-first；末 offset 是下一次写入位置，不含）" }
 						}
 					} },
 					"count": { "type": "integer" }
 				},
 				"required": ["offsets", "count"]
+			}`),
+			"mq.groups": json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"groups": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"group":         { "type": "string" },
+							"protocol_type": { "type": "string", "description": "组协议（consumer 等）" },
+							"coordinator":   { "type": "integer", "description": "协调者 broker id" }
+						}
+					} },
+					"count":        { "type": "integer", "description": "列表条数；给了 group 时为 offsets 条数" },
+					"group":        { "type": "string" },
+					"state":        { "type": "string", "description": "组状态（Stable/Empty/PreparingRebalance 等）" },
+					"member_count": { "type": "integer" },
+					"members": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"member_id":   { "type": "string" },
+							"client_id":   { "type": "string" },
+							"client_host": { "type": "string" },
+							"assignments": { "type": "array", "items": {
+								"type": "object",
+								"properties": {
+									"topic":      { "type": "string" },
+									"partitions": { "type": "array", "items": { "type": "integer" } }
+								}
+							} }
+						}
+					} },
+					"offsets": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"topic":     { "type": "string" },
+							"partition": { "type": "integer" },
+							"committed": { "type": "integer", "description": "已提交 offset（-1=从未提交）" },
+							"last":      { "type": "integer", "description": "分区末 offset（下一次写入位置）" },
+							"lag":       { "type": ["integer", "null"], "description": "last-committed；未提交为 null（不知道组会从哪开始）" }
+						}
+					} },
+					"total_lag": { "type": "integer" }
+				},
+				"required": ["groups", "count", "group", "state", "member_count", "members", "offsets", "total_lag"]
 			}`),
 		},
 	}

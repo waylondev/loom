@@ -1523,6 +1523,43 @@ Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改�
 1. **集群客户端需要 `CLUSTER` 权限**。`app` 用户没有 `+cluster` 时，`Connect` 阶段直接 `NOPERM … to run the 'cluster' command`（go-redis 建拓扑要读 `CLUSTER SLOTS`），表象是"连不上集群"。ACL 里必须给 `+cluster`（Redis 7 可细到 `+cluster|slots`）。
 2. **`db.scan` 在集群上原本只扫一个分片**。`go-redis` 的 `ClusterClient` 没有集群级 SCAN，`Cmdable.Scan` 落到随机节点：实测 6 个键只回 3 个且 `done:true`——静默少给结果，比报错更糟。改为 `ForEachMaster` 逐分片扫描、分片按地址排序、`done` 仅最后一个分片归零时为真；单机 `node` 恒 0、传非 0 报错。
 
+## Kafka 消费组与 broker 级 ACL 真实验证（ADR-063/064，2026-12-04）
+
+环境：Kafka 4.4.0（KRaft，单节点 `node.id=2`），`SASL_SSL://127.0.0.1:59192`，PLAIN 用户 `app` / SCRAM 用户 `app`，插件 `mq:kafka` 0.3.0（新增 `mq.groups`、修 `available`）。
+
+### A. 消费组语义（无 ACL，`kafka-tls` 实例）
+
+| 项 | 操作 | 结果 |
+|---|---|---|
+| 新组首次消费 | `mq consume --group loom-audit-group --max-messages 3 --wait 5s` | **空批**（`messages:[]`，`next_offset:-1`）：broker `group.initial.rebalance.delay.ms=3000` 吃掉等待窗 |
+| 同时限加长 | 同一命令 `--wait 20s` | 读到 `k2,k3,k4`，`next_offset:3`，`duration_ms:4026`——**首次入组约 4s**，与上一条互为对照 |
+| 位点续读 | 换 `loom-live-group` 再消费 | 新组无 committed → 按 `StartOffset` fallback 从 0 起，重读全部 5 条；`loom-audit-group` 则从 3 起 |
+| 组清单 | `mq groups` | `count:1`、`group:loom-audit-group`、`protocol_type:consumer`、`coordinator:2` |
+| 组详情（已退出） | `mq groups --group loom-audit-group` | `state:Empty`、`member_count:0`、`offsets:[{topic,partition:0,committed:3,last:5,lag:2}]`、`total_lag:2` |
+| 组详情（消费中） | 后台 `consume --wait 18s`，第 9 秒查组 | `state:Stable`、`member_count:1`、`assignments:[{topic:loom-grp-test,partitions:[0,1,2]}]`、`client_host:/127.0.0.1`、`client_id` 含 `github.com/segmentio/kafka-go` |
+| `topic` 过滤 | `--group … --topic loom-grp-test`（该组只消费过另一 topic） | `offsets:[]`、`total_lag:0`、`count:0` |
+| `available` 语义修正 | `mq offsets` | 5 条消息的分区：`first:0,last:5,available:5`（修正前 **6**）；两个空分区 `0/0/0`（修正前 **1**） |
+
+### B. broker 级 ACL（`StandardAuthorizer`，`allow.everyone.if.no.acl.found=false`）
+
+broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer`、`super.users=User:admin;User:ANONYMOUS`（后者是 KRaft **controller listener 自身注册**所需——不加会 `CLUSTER_AUTHORIZATION_FAILED` 卡在启动，实测日志见 `kafka-authorizer.log`）。ACL：`User:app` 对 topic `loom-acl-allowed` 与 group `loom-acl-group` 全操作；`loom-acl-denied` 与 `loom-acl-nogroup` 不给。
+
+| 项 | 操作 | 结果 |
+|---|---|---|
+| 有权限写 | `mq publish --topic loom-acl-allowed` | `ok:true`，`partition:0,offset:0` |
+| 无权限写 | `mq publish --topic loom-acl-denied` | **`CONNECT_FAILED` exit 5**，`[29] Topic Authorization Failed: the client is not authorized to access the requested topic` |
+| 有权限读 | `mq consume --topic loom-acl-allowed --group loom-acl-group` | 读到消息，`next_offset:1`（`duration_ms:4118`，同上入组延迟） |
+| 组无权限 | 同 topic，`--group loom-acl-nogroup` | **`GENERIC` exit 1**，`fetching message: [30] Group Authorization Failed: the client is not authorized to access a particular group id`（kafka-go 重试到等待窗结束才抛出，实测 10.3s） |
+| 建连与元数据 | `mq partitions --topic loom-acl-allowed` | `count:3` 正常；同命令打 `loom-acl-denied` → `GENERIC` + 同一句 `[29]` 原文 |
+| 组清单 | `mq groups`（`app` 无 cluster 级 ACL） | `count:1` 正常返回——4.4 的 `group.version` 路径下 ListGroups 未要求 cluster DESCRIBE |
+| 组详情越权 | `mq groups --group loom-acl-nogroup` | `GENERIC` + `[30] Group Authorization Failed…` 原文 |
+| 位点查询越权 | `mq offsets --topic loom-acl-denied` | `GENERIC` + `[29]` 原文 |
+| lag 在 ACL 下仍正确 | 追加 3 条后 `mq groups --group loom-acl-group` | `committed:1,last:4,lag:3,total_lag:3` |
+
+**结论**：`mq.groups` 的组状态/成员分配/lag 三项在真实 broker 上语义正确（含"消费中"这一动态态）；broker 级 ACL 的允许与拒绝两条路径都通，拒绝时 `error.message` 是 Kafka 原文、不发散。ACL 打开后**同一类授权失败在不同能力路径上落到了不同错误码**（写 `CONNECT_FAILED` / 读 `GENERIC`），已在 ADR-064 记为已知缺口（不加专用码的理由与后续方案都在那里）。
+
+复现资产（`dist/` 已 gitignore）：`kafka-acl.properties`、`kafka-acl-start.sh`、`kafka-acl-setup.sh`、`admin-client.properties`。验证完成后 broker 已恢复原 `kafka-sasl.properties`（无 ACL），并复查 `mq publish` 正常。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
@@ -1530,6 +1567,7 @@ Windows 宿主上只有 Redis 5.0 移植版（无 ACL、无 TLS），验证改�
 | 能力 | 状态 | 原因 | 现有覆盖 |
 |---|---|---|---|
 | `db:oracle`（`db.query`/`db.write`/`db.schema`） | **未实测**（2026-12-04 记录） | 无免费可分发的 Oracle 二进制，也没有可用的公网写实例；用内存替身冒充真实客户端违反 04 §4.4 | 插件单测（声明/参数校验/错误映射）+ `loom schema` 自省；`max_rows` 实现与 PG/MySQL 同构 |
+| `mq:kafka` `mq.groups` 的 `lag:null` 分支 | **未触发**（2026-12-04 记录） | `OffsetFetch` 只返回**有已提交位点**的分区，故行内 `committed:-1` 需要"位点被重置/逐分区未提交却仍出现在组元数据"的场景才出现；本轮未构造出来 | 分支代码 + 注释说明语义（未提交 = 不知道起点，不报 0 也不报全额）；真实 broker 上其余 lag 值已逐条对上 |
 
 其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
 新增驱动时请在此表补一行，并写清"为什么测不了"，而不是把该驱动悄悄留在"已实现"里。

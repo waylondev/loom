@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.2.4 — Kafka 消费组可观测 `mq.groups` + 分区条数语义修正（ADR-063/064）（2026-12-04）
+
+- **`mq:kafka` 新增能力 `mq.groups`**（只读）：不给 `group` 列全部组（组名 / 协议类型 / 协调者），
+  给了 `group` 出该组的 `state`、成员分配（`member_id` / `client_id` / `client_host` / 逐 topic 分区）
+  与逐分区 `committed` / `last` / `lag` + `total_lag`。两种用法**同一份出参**（I1 字段集恒定）。
+  - `lag = last − committed`，`committed = -1`（从未提交）时 `lag` 为 `null`——组会按 `auto.offset.reset`
+    从最早或最晚开始，报 0 或报全额都是假数。
+  - 行按 `topic` + `partition` 稳定排序（`OffsetFetch` 返回 map，否则同状态两次调用顺序不同）。
+  - 安全层复用与 `Reader`/`Writer` **同一份** TLS/SASL（`kafka.Transport{Dial: dialer.DialFunc, …}`）。
+- **修掉一个静默错数**：`mq.offsets` 的 `available` 一直按 `last-first+1` 算，把"下一次写入位置"当成
+  "最后一条的下标"。真实 broker 上 5 条消息报 **6**，空分区（0/0）报 **1**。改为 `last-first`。
+  单测同步改成真值（原用例把 `{0,0}→1` 当"恰好一条"，等于用错误期望锁死错误实现）。
+- **实测**（Kafka 4.4.0 KRaft，`SASL_SSL`，PLAINTEXT/SCRAM 用户）：
+  组清单 / 组详情 / **消费中的 `Stable` + 成员分配 `[0,1,2]`** / 位点续读 / `topic` 过滤 / `available` 三个分区
+  全部对上；`StandardAuthorizer` 下**允许与拒绝两条路径都通**——无权限写 `[29] Topic Authorization Failed`、
+  无权限组 `[30] Group Authorization Failed`，`error.message` 均为 Kafka 原文。
+- **两个真实约束（已写入 ADR-063/064 与验收文档）**：
+  1. 新组首次读要在等 `group.initial.rebalance.delay.ms`（默认 3s），实测首次出消息 ~4s；`--wait` 小于该窗口会出现"有消息这次没读到"。
+  2. 开启 ACL 后**同一类授权失败在不同能力路径上落到不同错误码**（写 `CONNECT_FAILED` / 读 `GENERIC`）。
+     本轮不加 `AUTHORIZATION_FAILED`：Redis `NOPERM`、PG/MySQL 权限拒绝同样落在现有码上，只给 Kafka 加一个
+     会把同一事实写成四份形状。跨 kind 的补齐方案记在 ADR-064，属下一阶段。
+
 ## v0.2.3 — Redis 连接面：自定义 CA、skip-verify 与 Cluster（ADR-062）（2026-12-04）
 
 - **`db:redis` 新增连接参数**（宿主零改动，参数走 `ConnConfig.Params`）：

@@ -958,6 +958,31 @@ instances:
 - **归属**（§6.1.1 三问）：TLS 机制与集群路由属三方库；参数映射与错误码属**插件**；`Params` 的装载与凭据解析属宿主——宿主源码不出现 `tls`/`cluster` 字样。
 - **实测**：见 `docs/09-acceptance.md`「Redis 集群与自定义 CA 真实验证」。
 
+### ADR-063 mq:kafka 补齐消费组可观测（`mq.groups`）与分区条数语义修正
+
+- **背景**：`mq.consume` 早就支持消费组（`ReaderConfig.GroupID` + 读后 `CommitMessages`，at-least-once），但**组内状态在 loom 侧完全不可见**——运维/agent 无法回答三个最基本的问题：组是否活着（状态、成员数）、分区分给了谁（成员分配）、还差多少（lag）。同时真机实测暴露出 `mq.offsets` 的 `available` 多算一条（见下），是**静默错数**。
+- **决策 1（新增能力）**：加 `mq.groups`，只读、`audit_class: read`，两种用法收敛成**同一份出参**（I1 字段集恒定）：不给 `group` → 填 `groups`（组名/协议类型/协调者）；给了 `group` → 填 `state`/`members`（成员 id、client_id、client_host、逐 topic 分区分配）/`offsets`/`total_lag`，`groups` 为空。
+- **决策 2（lag 的算法与诚实边界）**：`lag = last − committed`，`last` 由 `Conn.ReadLastOffset()` 现取（不缓存、不推算）。`committed = -1`（从未提交）时 `lag` 为 **null**：此时组会按 `auto.offset.reset` 从最早或最晚开始，报 0 或报全额都是假数。`lag < 0`（保留策略把位点挤到末位置之后）归 0。
+- **决策 3（出参确定性）**：`OffsetFetch` 返回 `map[string][]Partition`，Go 遍历序随机 → 行必须 `sort.SliceStable` 按 `topic` + `partition` 排序后再出，否则同一状态两次调用顺序不同（03 §顺序与确定性）。
+- **修掉的静默缺陷（`available` 多 1）**：`ReadFirstOffset`/`ReadLastOffset` 取的是 log start / log **end** offset，end 是"下一次写入位置（不含）"。原实现按 `last-first+1` 算条数，真实 broker 上 5 条消息报 6、空分区（0/0）报 1。改为 `last-first`，`last<=first` 为 0。**单测同步改成真值**（原用例把 `{0,0}→1` 写成了"恰好一条"，等于用错误期望锁死了错误实现）。
+- **为什么不是别的**：
+  - **自研组查询协议**：`kafka.Client.ListGroups/DescribeGroups/OffsetFetch` 已提供，自研即违反 §4。
+  - **复用 `Reader` 猜测 lag**：Reader 只给单消费者视角，给不出"全组分配 + 全分区位点"，而且会真的加入组、触发 rebalance（读操作不该改变被观察对象）。
+  - **把 `groups` 与 `detail` 拆成两个能力**：同一份数据两种投影，拆开等于把"组清单"和"组详情"两份 schema 各写一遍。
+- **归属**（§6.1.1）：组协议语义（ListGroups/DescribeGroups/OffsetFetch/LogOffsets）属 kafka-go；参数映射、出参映射、排序、lag 计算属插件；宿主零改动。
+- **代价与边界**：
+  1. `offsets` 只含**有已提交位点**的分区（Kafka `OffsetFetch` 语义），从未提交的分区不出现——`total_lag` 是"已提交部分"的 lag，不是"全部消息量"。
+  2. `mq.groups` 走 `kafka.Client`，安全层由 `Transport{Dial: dialer.DialFunc, TLS, SASL}` 复用与 `Reader/Writer` **同一份** TLS/SASL 事实（不是另配一套）。
+  3. **组消费有启动延迟**：broker 的 `group.initial.rebalance.delay.ms`（默认 3000ms）决定新组首次分配的等待，实测首次读到消息在 ~4s；`--wait` 小于该窗口会出现"有消息但这次没读到"。这是 broker 语义，loom 不改写、不隐藏。
+- **实测**：见 `docs/09-acceptance.md`「Kafka 消费组与 broker 级 ACL 真实验证」。
+
+### ADR-064 授权失败（ACL）暂不新增专用错误码（记录在案的已知缺口）
+
+- **背景**：Kafka 开 `StandardAuthorizer` 后实测：写无权限 topic → `CONNECT_FAILED`（`[29] Topic Authorization Failed`）、读无权限组 → `GENERIC`（`[30] Group Authorization Failed`）。**同一类失败因路径不同给出不同 code**，agent 无法只凭 code 分支（I3）。
+- **决策（本轮）**：**不加** `AUTHORIZATION_FAILED`。理由：这不是 Kafka 一家的问题——Redis `NOPERM`、PG/MySQL 权限拒绝同样落在 `GENERIC`/`CONNECT_FAILED` 上；只给 Kafka 加一个码，等于把"授权类别"这份事实在四种驱动间写成四份不同形状，比现在更差。
+- **正确做法（下一阶段，需单独 ADR）**：在 `sdk/types` 定义一次 `AUTHORIZATION_FAILED`，由各插件在自己的错误映射里把目标系统的授权类错误（Kafka `*_AUTHORIZATION_FAILED`、Redis `NOPERM`、PG `42501`、MySQL `1142/1044`）映到它，退出码与错误码表同步进 03。届时是一次**跨 kind 的契约变更**，须连测试与文档一起落地。
+- **已知缺口（明确记录，不隐藏）**：在补齐之前，调用方判定授权失败只能读 `error.message` 里的目标系统原文（原文保真，I4 保证可判）。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
