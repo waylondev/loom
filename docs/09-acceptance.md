@@ -1615,6 +1615,67 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 **第三个真机缺陷（同一类）**：`db.query` 的 `engine.do()` 有自己的一段错误分支（`net.Error`→5、其余→`GENERIC`），**没有走 `classify()`**。于是 `NOPERM` 在 `db.query` 上仍是 `GENERIC`，只有 `db.pipeline`/`db.scan` 才对——**同一个插件里三条命令给两种答案**。已改为 `do()` 一律走 `classify()`。这条与 Kafka 的响应级错误、SFTP 的 `os.ErrPermission` 是同一个病根：**映射函数存在，但某条路径绕过了它**。
 
+## HTTP 真实系统验证：Jenkins / Nexus / Jira / Confluence（2026-12-05）
+
+**为什么这一轮才有**：ADR-059 的 `http:raw` 之前只用 httpbingo 回显、GitHub API、Duende 的 OAuth2 验证过"能不能发请求"。这几家够验传输与认证，但验不出**只属于具体产品的协议怪癖**——比如 Jenkins 的 crumb、Nexus 的 EULA 前置、Jira 的 401 语义。它们的服务端软件本身免费可分發，所以不需要任何账号就能搭出"真系统"：搭起来的是真协议实现，不是 mock。
+
+### A. Jenkins（自建真实实例）
+
+环境：Jenkins LTS（`get.jenkins.io/war-stable/latest`）+ JDK 21，`--httpPort=18080`；`init.groovy.d` 建真实安全域（`HudsonPrivateSecurityRealm`，用户 `admin`，`FullControlOnceLoggedIn`，匿名无读权限）；**CSRF 保护保持默认开启**（不为了迁就客户端去削弱目标系统）。
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| `http get --path /api/json`（basic） | `200`，`jobs:[]` | 0 |
+| `http send POST /createItem?name=loom-probe&mode=…`（**无** preflight） | `403` + `No valid crumb was included in the request` | 0（status 是数据） |
+| 同上，**带** `preflight: jenkins-crumb` | `200`，任务创建成功 | 0 |
+| `http get --path /job/loom-probe/api/json` | `200`，`description` 与发送的 XML 一致 | 0 |
+| `http send POST /job/loom-probe/build` | `201` + `Location: /queue/item/1/` | 0 |
+| 15s 后 `GET /job/loom-probe/lastBuild/api/json` | `200`，`number:1`、`result:SUCCESS` | 0 |
+| `GET /job/loom-probe/doDelete` 后再 GET | `404` | 0 |
+| 错口令实例 `jenkins-badauth` | `401`（`ok:true`） | 0 |
+
+**真机暴露并修掉的两个缺陷**：
+
+1. **crumb 与会话必须同行（ADR-067）**。`DefaultCrumbIssuer` 的令牌绑 `JSESSIONID`；插件"无 cookie jar"的设计把取令牌时的 `Set-Cookie` 丢了，于是真机稳定 403。原来的单测只比对请求头里有没有 `c1`，假服务器不绑会话，**测试全绿而功能全废**。修法：只在 `preflight: jenkins-crumb` 时挂一个纯内存 `cookiejar`（进程内、不落盘、不跨实例）；默认面仍无 jar。新增 `TestJenkinsCrumbSessionBound`（把"绑定"建进假服务器）与 `TestNoJarWithoutPreflight`（守住默认面）。
+2. **`path` 里的 `?` 被编码进路径（ADR-068）**。按 curl 习惯写 `--path "/createItem?name=x"` 时 `?` 变成 `%3F`，请求打到 `/createItem%3Fname=...`，Jenkins 回 404 而信封 `ok:true`——**客户端静默改写了 URL**，agent 会误判成"资源不存在"。修法：在第一个 `?` 处切开、解析进 query；`#` 显式拒绝；同一个键同时出现在 `path` 与 `--query` 时点名报 `BAD_ARGUMENT`（不静默择一）。
+
+### B. Nexus Repository Community Edition 3.99.0-15（自建真实实例）
+
+环境：官方 `nexus-3.99.0-15-win-x86_64.zip`，JDK 25（3.99 的 class file 是 69，JDK 21 起不来），`127.0.0.1:8081`，`admin` + 首启生成的 `admin.password`。
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| `GET /service/rest/v1/status` | `200` | 0 |
+| 错口令实例 `nexus-badauth` | `401` | 0 |
+| `GET /service/rest/v1/repositories` | `200`，7 个仓库（maven2/nuget，hosted/proxy/group） | 0 |
+| `GET /service/rest/v1/system/eula` → `POST` 同端点（回填 `disclaimer` + `accepted:true`） | `200` → **`204`**（空 body）→ 复查 `accepted:true` | 0 |
+| `PUT /repository/maven-releases/com/example/loom-probe/1.0/…txt` | `201` | 0 |
+| `GET` 同一路径 | `200`，body 与写入内容**逐字节一致** | 0 |
+| `DELETE` 同一路径 → 再 `GET` | `204` → `404` | 0 |
+| `POST /service/rest/v1/repositories/raw/hosted` 建仓库 | `201` | 0 |
+| `DELETE /service/rest/v1/repositories/loom-probe-raw` | `204` | 0 |
+
+这一组同时验了三件容易出错的事：**204 空 body 不崩**、**201/404/401 都是数据不是错误**、**写 → 读 → 删的闭环**（不是"发出一发就以为成功"）。
+
+### C. Jira（Atlassian 公开实例 `jira.atlassian.com`，Server/DC 10.3.29）
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| `GET /rest/api/2/serverInfo`（匿名） | `200`，`baseUrl`/`version` 正确 | 0 |
+| `GET /rest/api/2/myself`（匿名） | `401`（`ok:true`，status 是数据） | 0 |
+
+### D. Confluence（Atlassian 公开实例 `confluence.atlassian.com`）
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| `GET /rest/api/content?limit=1` | `200`，`size:1`、取回真实标题 | 0 |
+| `GET /rest/api/content/search?cql=type=page&limit=2` | `200`，`size:2` | 0 |
+
+### E. 仍然没测的（如实留着）
+
+- **Jira / Confluence 的写路径与凭据形态**：`POST /rest/api/2/issue`、附件上传（Jira 要 `X-Atlassian-Token: no-check`）、Confluence 建页，都需要一个可写站点 + API token；Atlassian Cloud 免费站点要账号，Server 版要 license。属于"需要真实系统接入但无法接入"，按用户口径保持现状。**认证头拼装本身已被覆盖**：`basic`（email:token 只是 basic 的一种取值）、`bearer`（PAT）、`header`（`X-Atlassian-Token`）三条路径在 httpbingo 回显与 Jenkins/Nexus 真机上均已验证生效。
+- Nexus 的 Docker/NPM/NuGet 专用客户端语义（本插件是通用 REST 传输，不做格式专有协议）。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 

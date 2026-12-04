@@ -13,6 +13,8 @@
 //     而宿主没有能力判断"这个 404 意味着什么"（AGENTS §1.1）。
 //   - **不重试、不跟随重定向、无 cookie jar**：一次调用一次请求（ADR-009/010）。
 //     3xx 带 Location 原样返回，跳不跳由 agent 决定。
+//     唯一例外是 preflight 的前置往返（ADR-067）：令牌与它所属的会话必须同行，
+//     jar 只存在于本进程、只服务该 instance，不落盘、不跨调用。
 //   - **凭据不许出现在任何 result/error 里**（I4 的唯一例外是密文→`***`）。
 package main
 
@@ -26,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"strconv"
@@ -40,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.2.0"
+	version = "0.3.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -290,6 +293,9 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 			Timeout:   cfg.Timeout, // 0 = 无客户端超时，由宿主 ctx deadline 兜底
 			// 不跟随重定向：3xx 是数据，跳不跳归 agent（ADR-059）。
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			// 只有需要前置往返时才带 jar：Jenkins 的 crumb 绑在 JSESSIONID 上，
+			// 两次往返必须同会话，否则真机一律 "No valid crumb"（ADR-067）。
+			Jar: preflightJar(pre),
 		},
 		auth:       auth,
 		oauth:      oauth,
@@ -676,10 +682,38 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
+	// path 里的查询串：curl 语义（`/createItem?name=x` 是日常写法），在这里切开。
+	// 不切的话 "?" 会被当成路径字符编码成 %3F，请求打到另一个资源上——
+	// 失败得还很安静（真实 Jenkins 上表现为 404）。fragment 同理必须拒绝：
+	// 它永远不会发给服务端，留着只会让"我明明写了"变成一句空话（ADR-068）。
+	if i := strings.IndexByte(path, '#'); i >= 0 {
+		return nil, "", types.E(types.ErrBadArgument, "path 不能包含 fragment（# 后的内容不会发给服务端）: "+path)
+	}
+	pathQuery := url.Values{}
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		parsed, perr := url.ParseQuery(path[i+1:])
+		if perr != nil {
+			return nil, "", types.E(types.ErrBadArgument, "path 里的查询串无法解析: "+perr.Error())
+		}
+		pathQuery = parsed
+		path = path[:i]
+	}
 
 	q, err := encodeQuery(params["query"])
 	if err != nil {
 		return nil, "", err
+	}
+	// 两处都写了同一个键：不猜哪个优先，直接报错（静默覆盖等于替 agent 做决定）。
+	for k := range q {
+		if _, dup := pathQuery[k]; dup {
+			return nil, "", types.E(types.ErrBadArgument,
+				"查询参数 "+k+" 同时出现在 path 与 --query 里（请只写一处）")
+		}
+	}
+	for k, vs := range pathQuery {
+		for _, v := range vs {
+			q.Add(k, v)
+		}
 	}
 	for k, vs := range in.defQuery { // instance 默认参数：逐请求声明优先
 		if _, exists := q[k]; exists {
@@ -746,6 +780,22 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 		}
 	}
 	return req, in.redact(u.String()), nil
+}
+
+// preflightJar 决定本次 instance 的客户端是否带 cookie 容器（ADR-067）。
+//
+// 只有 preflight 才需要：令牌与它所属的会话是同一条链上的两半，
+// 分开就只剩"令牌看起来对、但服务端说无效"。其余路径保持无 jar——
+// 无状态的默认面不为一个前置往返让步。
+func preflightJar(pre string) http.CookieJar {
+	if pre != "jenkins-crumb" {
+		return nil
+	}
+	jar, err := cookiejar.New(nil) // nil = 不落盘的纯内存实现
+	if err != nil {
+		return nil // cookiejar.New(nil) 不会失败；真失败时退回无 jar 的行为
+	}
+	return jar
 }
 
 // ensureCrumb 取得 Jenkins CSRF token 并附加到本次请求（ADR-059 的"前置往返"维度）。

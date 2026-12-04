@@ -1024,6 +1024,27 @@ instances:
 - **归属**（§6.1.1）：词汇在 `sdk/types`（唯一共享类型面）；映射在各插件（目标系统语义）；退出码映射在宿主 `internal/envelope`（agent 契约）。
 - **实测**：见 `docs/09-acceptance.md`「授权失败（AUTHORIZATION_FAILED）真实验证」——PG/MySQL/Kafka/SFTP 均为真实服务，含"允许"与"拒绝"两侧对照。
 
+### ADR-067 `http:raw` 的前置往返必须与它的会话同行（Jenkins crumb 的真实语义）
+
+- **背景**：ADR-059 把「前置往返」抽象成 `preflight: jenkins-crumb`：先 GET `/crumbIssuer/api/json` 取令牌，再带着它发真正的请求。当时的实现刻意**没有 cookie jar**（ADR-009/010：一次调用一次请求）。真机（Jenkins LTS + 默认 `DefaultCrumbIssuer`）一跑就暴露：`POST /createItem` 稳定 `403 No valid crumb was included in the request`。
+- **根因**：`DefaultCrumbIssuer` 的令牌**绑定 HTTP 会话**（`JSESSIONID`）。取令牌时服务端下发 `Set-Cookie`，我们把它丢了；下一次请求就成了「令牌看着对、会话不是那个会话」。单测里的假服务器只比对头里的字符串，于是这个缺陷在**所有**测试里都是绿的——测的是自己想象的行为，不是协议行为。
+- **决策**：为 preflight 单独启用一个**纯内存** `cookiejar`，只在该 instance 需要前置往返时挂上；生命周期 = 插件进程，不落盘、不跨调用、不共享给别的 instance。默认面（无 preflight）仍然无 jar。
+- **为什么不是别的**：
+  - **关掉目标系统的 CSRF**：为了迁就客户端去削弱目标系统的安全机制，正是 §1.1 第 2 条禁止的「重复且更弱的安全控制」的反向版本。
+  - **把 jar 变成全局/持久**：那就成了 loom 持有会话状态，与「CLI 一次命令、无隐藏状态」冲突（用户明确否决过常驻会话）。
+  - **让 agent 自己传 Cookie 头**：等于把协议细节外包给调用方，且令牌与会话仍可能错配。
+- **归属**（§6.1.1）：会话是目标系统语义 → 插件；`net/http/cookiejar` 是标准库；宿主零改动。
+- **代价**：一个真机缺陷变成了两条回归测试（`TestJenkinsCrumbSessionBound` 建模「会话绑定」，`TestNoJarWithoutPreflight` 守住默认面不被污染）。
+
+### ADR-068 `path` 里的查询串按 curl 语义解析，冲突与 fragment 显式报错
+
+- **背景**：`http.get/send` 的 `path` 是相对 `base_url` 的路径，查询参数走 `--query`。真机上按 curl 习惯写 `--path "/createItem?name=loom-probe"` 时，`?` 被当成路径字符编码成 `%3F`，请求打到了 `/createItem%3Fname=...` 上——真实 Jenkins 回 404，而信封里 `ok:true`、`status:404`，看起来像「服务端就是这么答的」。
+- **为什么必须修**：这不是「用户写错了」，而是**客户端静默改写了请求**。它违反了「不替 agent 决策、不静默降级」：agent 看到 404 会去怀疑资源不存在，而真正被改的是 URL。`?` 在 URL 里是分隔符，把它编码进路径没有任何一方期待。
+- **决策**：在 `buildRequest` 里于第一个 `?` 处切开——前半段是路径，后半段用 `net/url` 解析进 query；`#` 之后是 fragment，**显式拒绝**（它永远不会发给服务端，留着只会让「我明明写了」变成空话）。
+- **冲突处理**：同一个键同时出现在 `path` 与 `--query` 里 → `BAD_ARGUMENT` 点名该键。不静默择一：谁优先都是我们替 agent 做的决定，而 agent 无从得知。
+- **归属**（§6.1.1）：URL 语法属 `net/url`（三方库），切分点属插件（`http` 的入参语义），宿主零改动。
+- **回归**：`TestPathQueryIsParsedNotEncoded`（真发一次，断言服务端看到的 `Path` 与 `RawQuery`）、`TestPathQueryConflictRejected`、`TestPathFragmentRejected`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
