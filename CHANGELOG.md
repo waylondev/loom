@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
+## v0.1.8 — `internal/cli` 用例跨平台化：摘掉 22 处"本测试默认 Windows 跑"门控（2026-12-04）
 
 - **门控是假判定，不是平台差异（09 §8.51）**。v0.1.7 的 `internal/cli` 有 22 处
   `if runtime.GOOS != "windows" { t.Skip("…本测试默认 Windows 跑") }`：schema 声明、审计链、
