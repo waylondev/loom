@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -343,6 +343,10 @@ func queryErr(op string, err error) error {
 		if strings.HasPrefix(pgErr.Code, "28") {
 			return types.E(types.ErrConnectFailed, msg)
 		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// 宿主时钟到了，不是"连不上"：DeadlineExceeded 也满足 net.Error，必须先判。
+		return types.E(types.ErrTimeout, msg)
 	}
 	if pgconn.SafeToRetry(err) {
 		return types.E(types.ErrConnectFailed, msg)

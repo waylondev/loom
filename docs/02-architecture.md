@@ -1167,6 +1167,23 @@ instances:
 - **代价**：MySQL/PG/Oracle 的"长得像连接错误但其实是语义错"的调用，从 `CONNECT_FAILED` 变回 `GENERIC`（这是修正，不是退化）；本机当时无 PG/MySQL 实例，二者的真机回归留待下一次有实例时补，单测已覆盖类型判定的正反例。
 - **归属**：插件（各自 `queryErr` / `classify` / `fail`）。宿主零改动——它只读 `error.code` 与 `exit_code`。
 
+### ADR-077 我方 deadline 到了 → `TIMEOUT`(6)，不是 `CONNECT_FAILED`(5)
+
+- **背景**：CI 首次把"慢语句 + `--timeout 1s`"变成断言后，MySQL 分支红了：
+  `SELECT SLEEP(5)` 在 1s 处返回 `exit 5 CONNECT_FAILED`，message `context deadline exceeded`。
+  原因是 `context.DeadlineExceeded` **实现了 `net.Error`**（`Timeout() == true`），
+  而 `queryErr` 里"`net.Error` → 连接失败"这条分支在类型断言上先命中了。
+  PG 分支当时没暴露，只是因为宿主先做了软取消（`rpc call Invoke cancelled`）没走到驱动错误。
+- **决策**：凡是"我方时钟到了"，一律 `TIMEOUT`(6)，并**先于** `net.Error` 判定：
+  `errors.Is(err, context.DeadlineExceeded)`。理由与 ADR-076 同源——分类只表达**谁的问题**：
+  - 目标系统说"你连不上" → `CONNECT_FAILED`；
+  - 我们自己等不及了 → `TIMEOUT`。
+  把后者说成前者，会让 agent 以为"换地址/换凭据可能有用"，而实际该做的是**给更多时间或换策略**。
+- **落点**：`db-mysql` / `db-postgres` / `db-oracle` / `db-redis` 的分类函数各加一条前置判定
+  （`db-redis` 的 pipeline 分支同样处理）。`mq-kafka` 与 `http` 早已按此实现（`DeadlineExceeded`/`Canceled` → 6），本轮只是把四处遗漏补齐。`mq-mqtt` / `file-sftp` 不走 ctx deadline（paho / pkg-sftp 无 ctx 语义），不加。
+- **实测**：MySQL 8.0.28 + `--timeout 1s` 后由 `5 CONNECT_FAILED` 变为应当的 `6 TIMEOUT`（CI `e2e-backends` 断言）；PG 17.2 本机 `pg_sleep(8) --timeout 2s` → 2.2s 返回 `6`。
+- **代价**：无行为退化——真正的连接失败仍是 `net.Error` 且不含 deadline，仍归 5。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

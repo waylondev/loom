@@ -1994,10 +1994,10 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
 | 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | 真机（httpbingo `/status/200`） |
-| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | 单测 | CI（越界是 3） | 单测 |
+| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（越界是 3） | 单测 |
 | 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | 真机（闭端口 → `dial tcp 127.0.0.1:9: connectex: … actively refused it`） |
-| 6 TIMEOUT | 真机（本机 pg_sleep） | 单测（同一条宿主取消路径） | 未验（无可控慢语句） | 未验 | 单测 | 未验 | 未验 | 真机（`/delay/6` + `--timeout 2s` → 2.2s 返回） |
-| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | 单测（`*sftp.StatusError`） | —（403 归 5） |
+| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | 未验（无可控慢语句） | 单测 | 单测 | 未验 | 未验 | 真机（`/delay/6` + `--timeout 2s` → 2.2s 返回） |
+| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403 归 5） |
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
 
@@ -2018,7 +2018,9 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | `file list -i rebex-bad`（`test.rebex.net` 错口令） | 5 `CONNECT_FAILED` | `ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain` |
 | `file list -i rebex`（正确口令） | 0，2 个条目 | — |
 
-仍未真机的两格：`mq:mqtt` 的 `GENERIC`（普通协议错误）、`file:sftp` 的 `AUTHORIZATION_FAILED`（要一台"能登录但目录无权"的 sshd，ATMoz 镜像默认给足权限）；两者各有类型判定的单测，标在这里而不是算成"验过"。
+仍未真机的格：`db-oracle` 的 `TIMEOUT`（容器里没有可控慢语句）、`db-redis` / `mq-kafka` / `mq-mqtt` / `file-sftp` 的 6、`http` 的 1/7。它们各有单测或宿主同一条取消路径的实证，标在这里而不是算成"验过"。
+
+**这一格是"测试逼出来的真缺陷"（ADR-077）**：把"慢语句 + `--timeout 1s`"变成断言后，CI 的 MySQL 分支报 `exit 5 CONNECT_FAILED` / `context deadline exceeded`——因为 `context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"先命中。修法是在 `db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline）的分类里先判 `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。PG 分支当时没暴露，只是因为宿主先软取消、没走到驱动错误——**同一个 bug 在两个后端表现不同，是 fixture 的偶然，不是产品的差异**。
 
 ## 未实测能力清单（声明 vs 验证状态）
 

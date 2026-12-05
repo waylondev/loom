@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -36,6 +38,8 @@ func TestQueryErrClassify(t *testing.T) {
 		{"table-not-exist", &fakeErr{"ORA-00942: table or view does not exist"}, types.ErrGeneric},
 		// 关键回归：长得像连接错误的**文本**不再决定分类（以前按 "connection"/"tns:" 子串猜）。
 		{"text-lookalike", &fakeErr{"dial tcp 127.0.0.1:1521: connect: connection refused"}, types.ErrGeneric},
+		// deadline 也满足 net.Error（Timeout()==true），但那是宿主时钟到了 → TIMEOUT。
+		{"deadline", fmt.Errorf("query: %w", context.DeadlineExceeded), types.ErrTimeout},
 	}
 	for _, c := range cases {
 		pe, ok := queryErr(c.err).(*types.PluginError)

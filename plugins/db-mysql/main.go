@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -371,6 +371,8 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 //   - 授权拒绝：`*mysql.MySQLError` 的错误号（GRANT 不允许这个库/表/列/操作）；
 //   - 凭据不对：1045/1698（认证失败——"换身份才会好"，语义仍是连不上）；
 //   - 连接已坏：`driver.ErrBadConn` 或 `net.Error`（拨号失败、超时、连接被断）；
+//   - 我方 deadline 到了：`context.DeadlineExceeded` 恰好实现了 net.Error（`Timeout()==true`），
+//     但它不是"连不上"——这是宿主时钟到了，必须是 `TIMEOUT`(6)。所以先于 net.Error 判。
 //   - 其余（语法、约束、表不存在…）一律 `GENERIC`：那是目标系统的语义，原文交给 agent。
 func queryErr(err error) error {
 	if err == nil {
@@ -385,6 +387,9 @@ func queryErr(err error) error {
 		case 1045, 1698:
 			return types.E(types.ErrConnectFailed, msg)
 		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return types.E(types.ErrTimeout, msg)
 	}
 	var ne net.Error
 	if errors.Is(err, sqldriver.ErrBadConn) || errors.As(err, &ne) {

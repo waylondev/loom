@@ -11,6 +11,7 @@ import (
 	"encoding/gob"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -570,6 +571,11 @@ func TestClassifyConnect(t *testing.T) {
 	}
 	if pe.Message != dial.Error() {
 		t.Errorf("message 被改写为 %q", pe.Message)
+	}
+	// deadline 也满足 net.Error（Timeout()==true），但那是宿主时钟到了 → TIMEOUT，不是连不上。
+	deadline := fmt.Errorf("GET: %w", context.DeadlineExceeded)
+	if got := classify(deadline).(*types.PluginError).Code; got != types.ErrTimeout {
+		t.Errorf("DeadlineExceeded → %s，期望 TIMEOUT", got)
 	}
 }
 
