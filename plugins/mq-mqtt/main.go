@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -39,7 +40,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.2.0"
+	version    = "0.2.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -196,6 +197,18 @@ func parseWait(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// parentCtxErr 区分"`--wait` 窗口用完"（空批是事实，返回 nil）与"宿主 `--timeout`/信号到了"
+// （没跑完，不能报成功——ADR-078）。
+func parentCtxErr(ctx context.Context) error {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return types.E(types.ErrTimeout, "consume window cut short by --timeout: batch incomplete")
+	case errors.Is(ctx.Err(), context.Canceled):
+		return types.E(types.ErrCancelled, "consume cancelled by signal: batch incomplete")
+	}
+	return nil
+}
+
 // consume 订阅主题，在 wait 窗口内最多收 max_messages 条后返回（一次性有界）。
 func (i *impl) consume(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	c, err := i.get(instanceID)
@@ -250,6 +263,11 @@ loop:
 		case <-deadline:
 			break loop
 		case <-ctx.Done():
+			// 宿主 `--timeout`/信号到了 ≠ `--wait` 用完：前者是"没跑完"，报成功等于宣称
+			// "窗口里没有消息"，而窗口根本没走完（ADR-078）。
+			if perr := parentCtxErr(ctx); perr != nil {
+				return nil, perr
+			}
 			break loop
 		}
 	}

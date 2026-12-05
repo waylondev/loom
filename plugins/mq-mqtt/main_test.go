@@ -1,9 +1,35 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/waylondev/loom/sdk/types"
 )
+
+// TestParentCtxErrIsNotEmptyBatch `--wait` 用完（父 ctx 活着）→ 空批是事实；
+// 宿主 `--timeout`/信号到了 → 必须 6/1，不能把"没跑完"报成"窗口里没有消息"（ADR-078）。
+func TestParentCtxErrIsNotEmptyBatch(t *testing.T) {
+	live, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	if err := parentCtxErr(live); err != nil {
+		t.Fatalf("父 ctx 未到期却报错：%v", err)
+	}
+
+	dl, cancelDl := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDl()
+	if err := parentCtxErr(dl); err == nil || types.FromError(err).Code != types.ErrTimeout {
+		t.Fatalf("宿主 deadline → TIMEOUT，got %v", err)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := parentCtxErr(cancelled); err == nil || types.FromError(err).Code != types.ErrCancelled {
+		t.Fatalf("信号取消 → CANCELLED，got %v", err)
+	}
+}
 
 // TestManifestContract manifest 自述必须满足宿主 registry.Validate 的 fail-closed 要求。
 func TestManifestContract(t *testing.T) {

@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.4.1"
+	version    = "0.4.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -417,7 +417,13 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 		m, rerr := r.ReadMessage(readCtx)
 		if rerr != nil {
 			if errors.Is(rerr, context.DeadlineExceeded) || errors.Is(rerr, context.Canceled) {
-				break // 窗口到期：返回已取到的（可能为空）
+				// 两种"到点"必须分开：`--wait` 窗口用完 → 空批是**事实**；
+				// 宿主 `--timeout`/信号到了 → 这一批**没取完**，报成功等于告诉 agent
+				// "窗口里没有更多消息"，而它其实连窗口都没等满（ADR-078）。
+				if perr := parentCtxErr(ctx); perr != nil {
+					return nil, perr
+				}
+				break
 			}
 			return nil, fail(types.ErrGeneric, rerr)
 		}
@@ -434,6 +440,19 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 	}
 	next := nextCursor(offset, lastOffset, len(messages))
 	return map[string]any{"messages": messages, "next_offset": next}, nil
+}
+
+// parentCtxErr 区分两种"到点"：`--wait` 窗口用完（空批是事实，返回 nil 让调用方正常收尾）
+// 与宿主 `--timeout`/信号到了（这一批没取完，不能报成功——ADR-078）。判定看**父 ctx**，
+// 不看 readCtx：readCtx = WithTimeout(parent, wait)，它自己的到期才是"窗口用完"。
+func parentCtxErr(ctx context.Context) error {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return types.E(types.ErrTimeout, "consume window cut short by --timeout: batch incomplete")
+	case errors.Is(ctx.Err(), context.Canceled):
+		return types.E(types.ErrCancelled, "consume cancelled by signal: batch incomplete")
+	}
+	return nil
 }
 
 // publish 发布单条消息。
