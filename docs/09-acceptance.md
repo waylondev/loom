@@ -2054,6 +2054,19 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 本次未做的自检 | 本机到 `objects.githubusercontent.com` 的连接被重置，**没有**重新下载资产做 sha256 与解包核对（以往几轮做过）。这一点如实记下，不用"release 绿了"冒充"资产下载验过" |
 | 内容口径 | 宿主变化只有版本常量；`db-mysql` / `db-postgres` / `db-oracle` 0.1.3、`db-redis` 0.5.2 携带 ADR-077 的分类修复 |
 
+## v0.4.4 发布（2026-12-05）
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.4.4` → commit `9b68d64` |
+| 发布前 CI | run `47521466448`：十三 job 全绿 |
+| ADR-078 的 CI 证据 | run `47520933649`：`e2e-mq` 的 5.3（`consume --wait 5s --timeout 1s` → 6）+ 两个插件的 `TestParentCtxErrIsNotEmptyBatch` 全绿 |
+| release 流水线 | run `47521938317`：五个 package job + publish 全 success |
+| 资产 | linux/amd64 66,241,504 B、linux/arm64 59,882,424 B、darwin/amd64 67,397,996 B、darwin/arm64 62,417,858 B、windows/amd64 67,876,725 B、`SHA256SUMS.txt` 483 B |
+| 版本注入 | 每个 package job 里 `loom version` grep `"version":"0.4.4"`；注入失败即 fail |
+| 本次未做的自检 | 同 v0.4.3：`objects.githubusercontent.com` 仍被重置，**没有**下载资产做 sha256 与解包核对 |
+| 内容口径 | 宿主变化只有版本常量；`mq-kafka` 0.4.2、`mq-mqtt` 0.2.1 携带 ADR-078（"没跑完"不再报成功） |
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
