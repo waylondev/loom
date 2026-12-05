@@ -184,6 +184,31 @@ func TestNextOffsetCursor(t *testing.T) {
 	}
 }
 
+// TestParentCtxErrIsNotEmptyBatch 两种"到点"必须分开（ADR-078）：
+// `--wait` 窗口用完的插件侧表现是 readCtx 到期、父 ctx 仍然活着 → 空批是事实（nil）；
+// 宿主 `--timeout`/信号到了 → 批没取完，必须给 6/1，绝不能返回成功。
+func TestParentCtxErrIsNotEmptyBatch(t *testing.T) {
+	live, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	if err := parentCtxErr(live); err != nil {
+		t.Fatalf("父 ctx 未到期却报错：%v", err)
+	}
+
+	dl, cancelDl := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDl()
+	err := parentCtxErr(dl)
+	if err == nil || types.FromError(err).Code != types.ErrTimeout {
+		t.Fatalf("宿主 deadline → TIMEOUT，got %v", err)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = parentCtxErr(cancelled)
+	if err == nil || types.FromError(err).Code != types.ErrCancelled {
+		t.Fatalf("信号取消 → CANCELLED，got %v", err)
+	}
+}
+
 // TestManifestContract manifest 自述契约（能力名归属 + 入参 schema 自述）。
 func TestManifestContract(t *testing.T) {
 	m := manifestJSON()

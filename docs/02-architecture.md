@@ -1184,6 +1184,22 @@ instances:
 - **实测**：MySQL 8.0.28 + `--timeout 1s` 后由 `5 CONNECT_FAILED` 变为应当的 `6 TIMEOUT`（CI `e2e-backends` 断言）；PG 17.2 本机 `pg_sleep(8) --timeout 2s` → 2.2s 返回 `6`。
 - **代价**：无行为退化——真正的连接失败仍是 `net.Error` 且不含 deadline，仍归 5。
 
+### ADR-078 「没跑完」不许报成功：`--wait` 与 `--timeout` 是两件事
+
+- **背景**：`mq consume` 有两个时限来源——**能力语义**的 `--wait`（在窗口内最多收 N 条，窗口到点返回已取到的批次，空批是**事实**），与**宿主契约**的 `--timeout`（这次调用必须在这个时刻前给出结论）。二者的错误表现都是 `ctx` 到期，而两个插件都写成"到期就 break，把已取到的（可能是 0 条）当结果返回"：
+  - `mq-kafka`：`readCtx` 上 `errors.Is(DeadlineExceeded|Canceled)` → `break`；
+  - `mq-mqtt`：`select` 里 `case <-ctx.Done(): break loop`。
+  结果是插件对外声称"窗口里没有更多消息"，而它连窗口都没走完——**这是一条假事实**，比报错更糟：agent 会据此认为已消费干净。
+- **决策**：到点后看**父 ctx**（`ctx.Err()`），不看派生的 `readCtx`：
+  - 父 ctx 仍活着 → `--wait` 用完 → 空批是事实，正常收尾；
+  - 父 ctx 已到期/取消 → 返回 `TIMEOUT`(6) / `CANCELLED`(1)，message 明说"批次不完整"。
+  一句话：**分类之外还有一层诚实——"我方时钟到了"不仅不能报成 5/1，也不能报成 OK。**
+- **与 ADR-077 的关系**：同一条原则的两种形态。077 是 DP/DB 侧"该归 6 的被归了 5"；078 是 MQ 侧"该报错的被报成了成功"。判定都是 `parent ctx`，落点都在插件（宿主零改动）。
+- **实测与验证状态（如实分开写）**：
+  - 插件层：`TestParentCtxErrIsNotEmptyBatch`（两个插件各一份）断言"父 ctx 活着 → nil / deadline → 6 / cancel → 1"。这条**在修复前必红**（旧代码根本没有这个分支）。
+  - CLI 层：`mq consume --wait 5s --timeout 1s` 在 `e2e-mq` 断言 `exit 6 TIMEOUT`。**注意**：CLI 层的 6 在修复前也成立——`sdk/client` 的软取消路径（`client.go:63-73`）在 `ctx.Done()` 后无论如何都会返回 `TIMEOUT`，插件的返回值被丢弃。所以这条断言钉的是"用户看到 6"，不是"插件说了真话"；插件那半由单测盯住。两者都要有，缺一条就会出现"测试绿但插件在撒谎"。
+- **代价**：MQ 消费在超时/中断时不再返回部分批次（`messages` 字段消失，变成错误信封）。这是有意的：部分批次的语义是"窗口内只收到这些"，而"没跑完就退出"时这个说法不成立。组消费在错误路径上**不提交**位点，重试会重读，语义仍是 at-least-once。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

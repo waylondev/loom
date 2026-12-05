@@ -1,5 +1,16 @@
 # Changelog
 
+## 未发布 — MQ 消费不再把"没跑完"报成成功（ADR-078）
+
+- **修复**：`mq-kafka` / `mq-mqtt` 的 `mq.consume` 在宿主 `--timeout` 或信号到达时，
+  原来只看到 `ctx` 到期就 `break`，返回**已取到的（可能是 0 条）批次**——等于告诉 agent
+  "窗口里没有更多消息"，而窗口根本没走完。现在区分两个时限来源：父 ctx 活着 = `--wait`
+  用完（空批是事实）；父 ctx 到期/取消 = `TIMEOUT`(6) / `CANCELLED`(1)，message 明说批次不完整。
+  插件版本：`mq-kafka 0.4.1→0.4.2`、`mq-mqtt 0.2.0→0.2.1`；宿主代码未变。
+- **测试**：两个插件各加 `TestParentCtxErrIsNotEmptyBatch`（父 ctx 活 → nil / deadline → 6 /
+  cancel → 1，修复前必红）；`acceptance-mq.sh` 5.3 断言 `mq consume --wait 5s --timeout 1s`
+  → `exit 6 TIMEOUT`（kafka 带一次性组名，因为多分区无组消费是 `BAD_ARGUMENT`）。
+
 ## v0.4.3 — 我方 deadline → `TIMEOUT`(6)（ADR-077）+ 错误码证据进 CI（2026-12-05）
 
 > 版本：宿主 `0.4.2` → `0.4.3`；插件 `db-mysql 0.1.2→0.1.3`、`db-postgres 0.1.2→0.1.3`、

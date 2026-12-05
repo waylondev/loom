@@ -1996,7 +1996,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
 | 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（越界是 3） | —（http 无命令语义；`status` 是数据，只有 canceled 才给 1） |
 | 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
-| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | 未验（无可控慢操作） | 未验（paho 无 ctx 语义） | 未验（pkg-sftp 无 ctx 语义） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
+| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
 | 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项由 `e2e-backends` / `e2e-oracle` / `e2e-http` 每次 push 重跑；当前证据是 run `47516657635`（13 job 全绿，含新增的 `e2e-http`）。
@@ -2034,7 +2034,9 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **`db-oracle` 与 `db-redis` 的 `6` 从"未验"变成 CI**：慢的动作必须由服务端自己产生，不能拿网络延迟凑。Oracle 用 `BEGIN DBMS_SESSION.SLEEP(5); END;`（`DBMS_SESSION` 执行权默认给 PUBLIC，不需要 `DBMS_LOCK` 那种额外授权，走 `db write` 因为它是匿名块）；Redis 用 `BLPOP loom:never-exists 5`（键不存在就一直阻塞）。两者都在 `acceptance-backend.sh` 4.5.2，有 DSN 就走断言，没有就 SKIP。
 
-仍未真机的格：`mq-kafka` / `mq-mqtt` / `file-sftp` 的 `6`（三个库都没有"服务端可控慢操作"，也没有 ctx deadline 语义——不是没测，是这三个插件不产生这个码），`http` 的 `1`（只有 `context.Canceled` 才给，要按 Ctrl-C 打断才复现，未做成自动化）。它们标在这里而不是算成"验过"。
+仍未做断言的格：`file-sftp` 的 `6`（`pkg/sftp` 没有 ctx 语义，插件无法响应软取消；CLI 层的 6 由宿主宽限期兜底——`sdk/client/client.go:63-73`，插件不参与，所以没有可断言的插件行为）、`http` 的 `1`（只有 `context.Canceled` 才给，要按 Ctrl-C 打断才复现，未做成自动化）。它们标在这里而不是算成"验过"。
+
+**MQ 的两个 `6` 与 ADR-078**：`--wait`（能力语义）与 `--timeout`（宿主契约）都会让 `ctx` 到期，旧代码只看"到期"就返回已取到的批次——CLI 层看到的仍是 6（软取消路径），但**插件在撒谎**（声称窗口里没有消息）。现在插件看父 ctx 区分两者，单测 `TestParentCtxErrIsNotEmptyBatch` 盯插件侧、`acceptance-mq.sh` 5.3 盯 CLI 侧。两者缺一就会出现"测试绿但插件在撒谎"。
 
 **这一格是"测试逼出来的真缺陷"（ADR-077）**：把"慢语句 + `--timeout 1s`"变成断言后，CI 的 MySQL 分支报 `exit 5 CONNECT_FAILED` / `context deadline exceeded`——因为 `context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"先命中。修法是在 `db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline）的分类里先判 `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。PG 分支当时没暴露，只是因为宿主先软取消、没走到驱动错误——**同一个 bug 在两个后端表现不同，是 fixture 的偶然，不是产品的差异**。
 
