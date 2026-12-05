@@ -1,9 +1,14 @@
 package main
 
 import (
+	sqldriver "database/sql/driver"
+	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/waylondev/loom/sdk/types"
 )
 
@@ -37,18 +42,38 @@ func TestManifestContract(t *testing.T) {
 	}
 }
 
-// TestQueryErrClassify 错误分类：连接类 → CONNECT_FAILED，其余 → GENERIC（原文保真）。
+// TestQueryErrClassify 错误分类只用驱动类型（ADR-076），原文保真。
+//
+// 表驱动：连接层（net.Error / sqldriver.ErrBadConn）→ CONNECT_FAILED；
+// 授权号 → AUTHORIZATION_FAILED；认证号 → CONNECT_FAILED；
+// 其余（表不存在、语法错）→ GENERIC，且 message 与驱动原文逐字一致。
 func TestQueryErrClassify(t *testing.T) {
-	pe, ok := queryErr(&fakeErr{"dial tcp 127.0.0.1:3306: connect: connection refused"}).(*types.PluginError)
-	if !ok || pe.Code != types.ErrConnectFailed {
-		t.Errorf("connection error must be CONNECT_FAILED, got %v", pe)
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+	cases := []struct {
+		name string
+		err  error
+		want types.ErrorCode
+	}{
+		{"dial", netErr, types.ErrConnectFailed},
+		{"badconn", fmt.Errorf("write: %w", sqldriver.ErrBadConn), types.ErrConnectFailed},
+		{"authz-1142", &mysql.MySQLError{Number: 1142, Message: "SELECT command denied"}, types.ErrAuthorizationFailed},
+		{"authn-1045", &mysql.MySQLError{Number: 1045, Message: "Access denied for user"}, types.ErrConnectFailed},
+		{"table-not-exist", &mysql.MySQLError{Number: 1146, Message: "Table 'db.x' doesn't exist"}, types.ErrGeneric},
+		// 关键回归：长得像连接错误的**文本**不再决定分类（以前按子串猜）。
+		{"text-lookalike", errors.New("dial tcp 127.0.0.1:3306: connect: connection refused"), types.ErrGeneric},
 	}
-	pe2, ok := queryErr(&fakeErr{"Error 1146: Table 'db.x' doesn't exist"}).(*types.PluginError)
-	if !ok || pe2.Code != types.ErrGeneric {
-		t.Errorf("statement error must be GENERIC, got %v", pe2)
-	}
-	if !strings.Contains(pe2.Message, "1146") {
-		t.Errorf("message must preserve original text, got %q", pe2.Message)
+	for _, c := range cases {
+		pe, ok := queryErr(c.err).(*types.PluginError)
+		if !ok {
+			t.Errorf("%s: 期望 *types.PluginError", c.name)
+			continue
+		}
+		if pe.Code != c.want {
+			t.Errorf("%s: code=%s，期望 %s", c.name, pe.Code, c.want)
+		}
+		if pe.Message != c.err.Error() {
+			t.Errorf("%s: message 被改写为 %q", c.name, pe.Message)
+		}
 	}
 }
 

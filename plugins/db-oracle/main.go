@@ -19,8 +19,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.1"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -292,30 +295,33 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
+// oraCode 匹配 Oracle 报错里的错误号（驱动只给文本，错误号是它的稳定标识）。
+var oraCode = regexp.MustCompile(`ORA-(\d{5})`)
+
+// queryErr 只决定 error.code，message 保留 Oracle 的原始报错文本（不加前缀、不改写）。
+//
+// 判定按 ORA 错误号，不猜整句话（ADR-076）：
+//   - 01031 insufficient privileges → AUTHORIZATION_FAILED（认证成功、权限不足）；
+//   - 01017/28000/28001 用户名口令错、账号锁定/过期 → CONNECT_FAILED（换身份才会好，
+//     但语义是"连不上"）；
+//   - 12xxx TNS/网络层（12154/12541/12514/12545/12560/12571）→ CONNECT_FAILED；
+//   - 其余（ORA-00942 表不存在、语法错…）一律 GENERIC，原文交给 agent。
 func queryErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	lower := strings.ToLower(msg)
-	// ORA-01031 insufficient privileges：身份认证成功，是权限不足（ADR-066）。
-	// 连接/认证类（ORA-01017 invalid username/password）不在此列，仍归 CONNECT_FAILED。
-	if strings.Contains(lower, "ora-01031") {
-		return types.E(types.ErrAuthorizationFailed, msg)
+	if m := oraCode.FindStringSubmatch(msg); m != nil {
+		switch m[1] {
+		case "01031":
+			return types.E(types.ErrAuthorizationFailed, msg)
+		case "01017", "28000", "28001",
+			"12154", "12514", "12541", "12545", "12560", "12571":
+			return types.E(types.ErrConnectFailed, msg)
+		}
 	}
-	// 认证失败：用户名/口令错误（01017）、账号被锁（28000）——同样是"换身份才会好"，
-	// 但语义是凭据不对，归 CONNECT_FAILED 而非 AUTHORIZATION_FAILED。
-	if strings.Contains(lower, "ora-01017") || strings.Contains(lower, "ora-28000") {
-		return types.E(types.ErrConnectFailed, msg)
-	}
-	// Oracle 连接类错误的典型形态：TNS 监听器、网络层、连接失败。
-	if strings.Contains(lower, "connection") ||
-		strings.Contains(lower, "dial tcp") ||
-		strings.Contains(lower, "refused") ||
-		strings.Contains(lower, "unable to connect") ||
-		strings.Contains(lower, "no listener") ||
-		strings.Contains(lower, "tns:") ||
-		strings.Contains(lower, "ora-12") { // ORA-12154/12541 等 TNS 网络类错误
+	var ne net.Error
+	if errors.As(err, &ne) {
 		return types.E(types.ErrConnectFailed, msg)
 	}
 	return types.E(types.ErrGeneric, msg)

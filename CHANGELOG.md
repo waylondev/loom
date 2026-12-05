@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.2 — 错误分类只用驱动类型，删掉文本启发式（ADR-076）（2026-12-05）
+
+> 版本：宿主 `0.4.1` → `0.4.2`；插件 `db-mysql 0.1.1→0.1.2`、`db-postgres 0.1.1→0.1.2`、
+> `db-oracle 0.1.1→0.1.2`、`db-redis 0.5.0→0.5.1`。
+
+- **删掉三份"按报错文本猜类别"的代码**：PG / MySQL / Oracle 的
+  `strings.Contains("connection"|"dial tcp"|"refused"|"no listener"|"tns:"…)`。
+  这类判定会把 `syntax error at or near "connection"` 判成连接失败，驱动换措辞就整体失效。
+  现在只用驱动类型：`*pgconn.PgError`（42501→7、28xxx→5）、`*mysql.MySQLError` 错误号、
+  `pgconn.SafeToRetry`、`net.Error`、`driver.ErrBadConn`；Oracle 只给文本，因此按
+  `ORA-\d{5}` 的**错误号**判定，不猜整句。判不出来一律 `GENERIC`，message 原文透传。
+- **Redis 不再对任意 error 做前缀匹配**：改用 go-redis 自带的 `HasErrorPrefix`
+  （只认服务端错误类型 + 前缀）。顺便补上 `NOAUTH`/`WRONGPASS` → `CONNECT_FAILED`，
+  与 `docs/03` 里"认证失败归连不上"的说法对齐（以前落 `GENERIC`）。
+- **真机验证**：Redis 7.2.5 ACL 用户只给 `+get` → `SET` 得到
+  `NOPERM User loomro has no permissions…`，类型/前缀判定均命中，归 7；错误口令
+  `WRONGPASS …` 归 5。本机 Redis 5.0 用错误口令 → `exit 5` + 原文 `ERR invalid password`。
+- **未真机回归**：MySQL / PG / Oracle 的分类改写目前只有单测（本机无实例，已在
+  `docs/09` 标明）。
+- **测试**：`db-mysql`、`db-oracle` 的 `TestQueryErrClassify` 改表驱动（含"文本相似但语义错"回归）；
+  `db-postgres` 新增 `TestQueryErrConnect`；`db-redis` 的 `authz_test.go` 改用服务端错误替身
+  `redisErr`，并新增"普通错误不看文本"的回归。
+
 ## v0.4.1 — Kafka「broker 暂时没就绪」归 `CONNECT_FAILED`（ADR-075）（2026-12-05）
 
 > 版本：宿主 `0.4.0` → `0.4.1`（仅为与插件同步发版）；插件 `mq-kafka 0.4.0` → `0.4.1`，其余插件零改动。
