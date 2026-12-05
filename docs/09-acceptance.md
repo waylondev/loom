@@ -1964,7 +1964,28 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **本机补充（Windows Redis 5.0.14，无 ACL）**：`requirepass s3cret` 下用错误口令 → `exit 5 CONNECT_FAILED`，message `ERR invalid password`（驱动原文，未改写）；正确口令 `GET loom:x` → `ok:true`、`rows:["1"]`。
 
-**未真机回归的部分（诚实标注）**：`db:mysql` / `db:postgres` / `db:oracle` 的分类改写只有单测（类型正反例 + "文本相似但语义错"的回归用例），本机当时无实例（53306/55432 均无监听，VM 无 docker）；下一次有实例时补一次"授权拒绝 / 认证失败 / 语义错"三连。
+**未真机回归的部分（诚实标注）**：`db:oracle` 的分类改写只有单测（本机无 Oracle，按既定口径不做本机实测）。MySQL / PG 已在同日补齐真机三连，见下表。
+
+**PG 17.2（`127.0.0.1:55432`）三连（插件 0.1.2）**：
+
+| 场景 | 服务端原文 | exit | error.code |
+|---|---|---|---|
+| `pg-limited` 读无授权的 `secret_table` | `错误: 对表 secret_table 权限不够 (SQLSTATE 42501)` | 7 | `AUTHORIZATION_FAILED` |
+| `pg-badauth2` 口令错（hba 强制 scram） | `failed to connect to \`user=badpw database=postgres\`: 127.0.0.1:55432 … failed SASL auth: … (SQLSTATE 28P01)` | 5 | `CONNECT_FAILED` |
+| `pg` 写错关键字 `slect 1` | `错误: 语法错误 在 "slect" 或附近的 (SQLSTATE 42601)` | 1 | `GENERIC` |
+| `pg` 正常 `select 1 as n` | — | 0 | —（`rows:[1]`） |
+
+**MySQL 8.0.28（`127.0.0.1:53306`）三连（插件 0.1.2）**：
+
+| 场景 | 服务端原文 | exit | error.code |
+|---|---|---|---|
+| `mysql-limited` 读未授权的 `authzdb.secret_table` | `Error 1142 (42000): SELECT command denied to user 'limited'@'localhost' for table 'secret_table'` | 7 | `AUTHORIZATION_FAILED` |
+| `mysql-badauth` 口令错 | `Error 1045 (28000): Access denied for user 'limited'@'localhost' (using password: YES)` | 5 | `CONNECT_FAILED` |
+| `mysql` 写错关键字 `slect 1` | `Error 1064 (42000): You have an error in your SQL syntax; … near 'slect 1' at line 1` | 1 | `GENERIC` |
+| `mysql` 查不存在的表 | `Error 1146 (42S02): Table 'mysql.no_such_table' doesn't exist` | 1 | `GENERIC` |
+| `mysql-limited` 正常 `select 1 as n` | — | 0 | —（`rows:[1]`） |
+
+**环境记录**：`mysqld --skip-name-resolve` 会让 `127.0.0.1` 不再映射到 `root@localhost`，本机 root 免密登录随之变成 `1045`；要让 `mysql` 实例可用，起动时**不能**带该参数。PG 侧这台机器的 `pg_hba` 首行是 `trust`，口令错也连得上（`exit 0`）——要复现 28P01 必须给目标角色单独加一条 `scram-sha-256` 规则并 `pg_reload_conf()`。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
