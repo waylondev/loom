@@ -43,6 +43,9 @@ bad() {
     printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
   fi
 }
+# skip：没有条件验的项。与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
+skipped=0
+skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # assert <desc> <want_exit> <want_substr> -- <cmd...>
@@ -80,6 +83,31 @@ instances:
     config:
       dsn: "$DSN"
 EOF
+# 低权限 / 错口令实例：只有调用方显式给了 DSN 才建（CI 会建对应账号并导出）。
+# 它们只服务"错误分类"验收（ADR-076），不是任何"策略"——权限仍在目标系统里。
+case "$DRIVER" in
+  postgres) LOW_DSN="${PG_LOW_DSN:-}";  BAD_DSN="${PG_BADAUTH_DSN:-}" ;;
+  mysql)    LOW_DSN="${MYSQL_LOW_DSN:-}"; BAD_DSN="${MYSQL_BADAUTH_DSN:-}" ;;
+  redis)    LOW_DSN="${REDIS_LOW_DSN:-}"; BAD_DSN="${REDIS_BADAUTH_DSN:-}" ;;
+  oracle)   LOW_DSN="${ORA_LOW_DSN:-}";  BAD_DSN="${ORA_BADAUTH_DSN:-}" ;;
+  *)        LOW_DSN=""; BAD_DSN="" ;;
+esac
+if [[ -n "$LOW_DSN" ]]; then
+  cat >> "$WORK/config.yaml" <<EOF
+  low:
+    plugin: db-$DRIVER
+    config:
+      dsn: "$LOW_DSN"
+EOF
+fi
+if [[ -n "$BAD_DSN" ]]; then
+  cat >> "$WORK/config.yaml" <<EOF
+  badauth:
+    plugin: db-$DRIVER
+    config:
+      dsn: "$BAD_DSN"
+EOF
+fi
 L() { "$BIN" --home "$WORK" "$@"; }
 
 # ---------- 1. 就绪（仅 Oracle：容器端口通 ≠ 实例可查询，首次启动 2–3 分钟） ----------
@@ -155,6 +183,71 @@ else
   else
     ok "4.2 message 无插件名/代号前缀"
   fi
+fi
+
+# ---------- 4.5 错误分类（ADR-076：只按驱动错误类型/错误号判定，message 原文透传） ----------
+# 这里断言的是"类别"而不是"文本"：文本相似不改变类别，文本不同也不影响类别。
+section "4.5 错误分类（类别只由驱动类型决定）"
+
+# 4.5.1 语义错：语法错既不是"连不上"也不是"没权限" → GENERIC（证明没有靠文本猜类别）
+if [[ "$DRIVER" == "redis" ]]; then SYNTAX_SQL="SET onlykey"; else SYNTAX_SQL="SELEC 1"; fi
+out="$(L db write --instance app --sql "$SYNTAX_SQL" 2>/dev/null)"; code=$?
+if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* ]]; then
+  ok "4.5.1 语义错 → exit 1 GENERIC"
+else
+  bad "4.5.1 语义错 → exit 1 GENERIC" "exit=$code | $(printf '%s' "$out" | head -c 500)"
+fi
+
+# 4.5.2 超时：exit 6，且不落成 1（GENERIC）或 5（CONNECT_FAILED）。
+# Oracle 没有"可控慢语句"（DBMS_LOCK.SLEEP 需要额外授权），不编造，显式 SKIP。
+case "$DRIVER" in
+  postgres) SLOW_SQL="SELECT pg_sleep(5)" ;;
+  mysql)    SLOW_SQL="SELECT SLEEP(5)" ;;
+  *)        SLOW_SQL="" ;;
+esac
+if [[ -n "$SLOW_SQL" ]]; then
+  t0=$(date +%s)
+  out="$(L db query --instance app --sql "$SLOW_SQL" --timeout 1s 2>/dev/null)"; code=$?
+  dt=$(( $(date +%s) - t0 ))
+  if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* ]]; then
+    ok "4.5.2 慢语句 + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt}s"
+  else
+    bad "4.5.2 超时 → exit 6 TIMEOUT" "exit=$code 耗时=${dt}s | $(printf '%s' "$out" | head -c 500)"
+  fi
+else
+  skip "4.5.2 超时 → exit 6 TIMEOUT" "本驱动无可控慢语句"
+fi
+
+# 4.5.3 授权拒绝 → 7：用真实低权限账号撞真实权限检查（不是插件自己的白名单）
+if [[ -n "$LOW_DSN" ]]; then
+  # 探针语句按驱动的"权限边界"选：PG/MySQL 撞表级 SELECT 拒绝（42501 / 1142），
+  # Redis 撞命令级 ACL 拒绝（NOPERM），Oracle 撞系统权限拒绝（ORA-01031）。
+  case "$DRIVER" in
+    postgres|mysql) AUTHZ_CMD="db query"; AUTHZ_SQL="SELECT note FROM loom_ci WHERE id = 1" ;;
+    redis)          AUTHZ_CMD="db write"; AUTHZ_SQL="SET loom:authz 1" ;;
+    oracle)         AUTHZ_CMD="db write"; AUTHZ_SQL="CREATE USER ora_probe2 IDENTIFIED BY loom" ;;
+  esac
+  out="$(L "$AUTHZ_CMD" --instance low --sql "$AUTHZ_SQL" 2>/dev/null)"; code=$?
+  if [[ "$code" == "7" && "$out" == *'"code":"AUTHORIZATION_FAILED"'* ]]; then
+    ok "4.5.3 授权拒绝 → exit 7 AUTHORIZATION_FAILED"
+  else
+    bad "4.5.3 授权拒绝 → exit 7" "exit=$code | $(printf '%s' "$out" | head -c 500)"
+  fi
+else
+  skip "4.5.3 授权拒绝 → exit 7" "未提供低权限 DSN"
+fi
+
+# 4.5.4 认证失败 → 5：口令错是"连不上"，不是"没权限"，也不是 GENERIC
+if [[ -n "$BAD_DSN" ]]; then
+  if [[ "$DRIVER" == "oracle" ]]; then PROBE_SQL2="SELECT 1 AS one FROM DUAL"; else PROBE_SQL2="SELECT 1"; fi
+  out="$(L db query --instance badauth --sql "$PROBE_SQL2" 2>/dev/null)"; code=$?
+  if [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* ]]; then
+    ok "4.5.4 口令错 → exit 5 CONNECT_FAILED"
+  else
+    bad "4.5.4 口令错 → exit 5" "exit=$code | $(printf '%s' "$out" | head -c 500)"
+  fi
+else
+  skip "4.5.4 口令错 → exit 5" "未提供错口令 DSN"
 fi
 
 # ---------- 5. 增量能力（db.scan / db.pipeline，仅 Redis） ----------
@@ -256,6 +349,6 @@ fi
 
 # ---------- 汇总 ----------
 printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$DRIVER"
-printf '  PASS: %d\n  FAIL: %d\n' "$pass" "$fail"
+printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
 if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
 printf '\n\033[32m验收通过：db-%s 与真实后端闭环\033[0m\n' "$DRIVER"

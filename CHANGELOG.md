@@ -1,5 +1,16 @@
 # Changelog
 
+## 未发布 — 错误分类的证据进 CI（无版本变更）
+
+- `scripts/acceptance-backend.sh` 新增 **4.5 错误分类**：语义错→`exit 1 GENERIC`、
+  慢语句 + `--timeout 1s`→`exit 6 TIMEOUT`、真实低权限账号→`exit 7 AUTHORIZATION_FAILED`、
+  真实错口令→`exit 5 CONNECT_FAILED`。没给对应 DSN 的项打印 **SKIP**（独立计数），
+  "没验"不会被显示成"验过"。
+- `e2e-backends` 为 PG / MySQL / Redis 各建一个只有登录权的账号（`loom_low` /
+  `mysql_low` / `redis_low`，Redis 用 ACL 只给 `+get +ping`）；`e2e-oracle` 建 `ora_probe`
+  （只有 `CREATE SESSION`）。权限判定全部落在目标系统，插件侧没有任何白名单。
+- 只为测试基础设施改动，宿主与插件代码、版本号均未变。
+
 ## v0.4.2 — 错误分类只用驱动类型，删掉文本启发式（ADR-076）（2026-12-05）
 
 > 版本：宿主 `0.4.1` → `0.4.2`；插件 `db-mysql 0.1.1→0.1.2`、`db-postgres 0.1.1→0.1.2`、
@@ -18,7 +29,8 @@
   `NOPERM User loomro has no permissions…`，类型/前缀判定均命中，归 7；错误口令
   `WRONGPASS …` 归 5。本机 Redis 5.0 用错误口令 → `exit 5` + 原文 `ERR invalid password`。
 - **未真机回归**：MySQL / PG / Oracle 的分类改写目前只有单测（本机无实例，已在
-  `docs/09` 标明）。
+  `docs/09` 标明）。→ **同日补齐**：PG 17.2（42501/28P01/42601）、MySQL 8.0.28（1142/1045/1064/1146）、
+  超时 `exit 6`（`pg_sleep` + `--timeout 2s`，2.2s 返回，未降级成 1/5）均已实测；Oracle 进 CI 真机。
 - **测试**：`db-mysql`、`db-oracle` 的 `TestQueryErrClassify` 改表驱动（含"文本相似但语义错"回归）；
   `db-postgres` 新增 `TestQueryErrConnect`；`db-redis` 的 `authz_test.go` 改用服务端错误替身
   `redisErr`，并新增"普通错误不看文本"的回归。

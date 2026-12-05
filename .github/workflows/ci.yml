@@ -585,22 +585,51 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # 错误分类验收（ADR-076）需要"真实低权限账号 + 真实错口令"：
+      # 账号建在临时容器里，权限仍由目标系统判定，脚本只断言 exit 码与 code。
+      - name: create restricted users (CI only, 供错误分类验收)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg="$(docker ps -q --filter 'ancestor=postgres:17' | head -1)"
+          if [ -z "$pg" ]; then echo "::error::找不到 postgres 服务容器"; docker ps -a; exit 1; fi
+          docker exec "$pg" psql -U loom -d loom -v ON_ERROR_STOP=1 \
+            -c "DROP ROLE IF EXISTS loom_low" \
+            -c "CREATE ROLE loom_low LOGIN PASSWORD 'loom'"
+
+          my="$(docker ps -q --filter 'ancestor=mysql:8.0' | head -1)"
+          if [ -z "$my" ]; then echo "::error::找不到 mysql 服务容器"; docker ps -a; exit 1; fi
+          # USAGE 是"能连上"的最小权限：任何库表权限都不给，才有 1142。
+          docker exec "$my" mysql -uroot -proot -e \
+            "CREATE USER IF NOT EXISTS 'mysql_low'@'%' IDENTIFIED BY 'loom'; GRANT USAGE ON *.* TO 'mysql_low'@'%';"
+
+          rd="$(docker ps -q --filter 'ancestor=redis:7' | head -1)"
+          if [ -z "$rd" ]; then echo "::error::找不到 redis 服务容器"; docker ps -a; exit 1; fi
+          # ACL 只给读：SET 必被 NOPERM 拒（7），错口令必被 WRONGPASS 拒（5）。
+          docker exec "$rd" redis-cli ACL SETUSER redis_low on '>loom' '~*' +get +ping
+
       - name: postgres e2e
         shell: bash
         env:
           PG_DSN: postgres://loom:loom@127.0.0.1:5432/loom?sslmode=disable
+          PG_LOW_DSN: postgres://loom_low:loom@127.0.0.1:5432/loom?sslmode=disable
+          PG_BADAUTH_DSN: postgres://loom_low:wrong-pw@127.0.0.1:5432/loom?sslmode=disable
         run: bash scripts/acceptance-backend.sh postgres
 
       - name: mysql e2e
         shell: bash
         env:
           MYSQL_DSN: "loom:loom@tcp(127.0.0.1:3306)/loom?parseTime=true"
+          MYSQL_LOW_DSN: "mysql_low:loom@tcp(127.0.0.1:3306)/loom?parseTime=true"
+          MYSQL_BADAUTH_DSN: "mysql_low:wrong-pw@tcp(127.0.0.1:3306)/loom?parseTime=true"
         run: bash scripts/acceptance-backend.sh mysql
 
       - name: redis e2e
         shell: bash
         env:
           REDIS_DSN: redis://127.0.0.1:6379/0
+          REDIS_LOW_DSN: redis://redis_low:loom@127.0.0.1:6379/0
+          REDIS_BADAUTH_DSN: redis://redis_low:wrong-pw@127.0.0.1:6379/0
         run: bash scripts/acceptance-backend.sh redis
 
       - name: redis full acceptance (acceptance-db.sh)
@@ -677,10 +706,38 @@ jobs:
           docker logs loom-oracle || true
           exit 1
 
+      # 低权限账号只建在容器里：错误分类（01031→7 / 01017→5）要撞真实权限检查，
+      # 不能用插件自己的判断代替目标系统的判断。
+      - name: create restricted user (CI only, 供错误分类验收)
+        shell: bash
+        run: |
+          set -uo pipefail
+          sql() {
+            docker exec -i loom-oracle sqlplus -s system/loompass@//localhost:1521/FREEPDB1
+          }
+          # 每轮先 DROP CASCADE（失败忽略），保证重试幂等；实例没起来时整段失败，下一轮再试。
+          for i in $(seq 1 60); do
+            if printf '%s\n' \
+                 'whenever sqlerror continue' \
+                 'DROP USER ora_probe CASCADE;' \
+                 'whenever sqlerror exit 1' \
+                 'CREATE USER ora_probe IDENTIFIED BY loom;' \
+                 'GRANT CREATE SESSION TO ora_probe;' \
+                 'exit' | sql >/tmp/ora-probe.log 2>&1; then
+              echo "ora_probe ready ($i)"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::ora_probe 未在 300s 内建好"
+          tail -20 /tmp/ora-probe.log || true
+          exit 1
+
       - name: oracle acceptance (read / write / error original / contract)
         shell: bash
         env:
           ORA_DSN: oracle://system:loompass@127.0.0.1:1521/FREEPDB1
+          ORA_LOW_DSN: oracle://ora_probe:loom@127.0.0.1:1521/FREEPDB1
+          ORA_BADAUTH_DSN: oracle://system:wrong-pw@127.0.0.1:1521/FREEPDB1
         run: bash scripts/acceptance-backend.sh oracle
 
       - name: oracle logs on failure
