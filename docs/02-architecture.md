@@ -1151,6 +1151,22 @@ instances:
 - **归属**：插件（`plugins/mq-kafka`：`retriableErr` / `fail`）。宿主零改动——它只读 `error.code`。
 - **回归**：`plugins/mq-kafka/retriable_test.go`（九个可重试码 + 包装形态 / 四个语义码保持 GENERIC / 授权优先 / 二次包装守卫）；真机复现见 `docs/09-acceptance.md`「Kafka 错误类别：15/16 → exit 5」。
 
+### ADR-076 错误分类只用驱动类型判定，不做文本启发式；message 一律透传
+
+- **背景**：把 11 个插件逐个过了一遍 `types.E(...)` 与分类函数，发现三种"自造"：
+  1. **按错误文本猜类别**：`strings.Contains(lower, "connection")` / `"dial tcp"` / `"refused"` / `"no listener"` / `"tns:"`（PG、MySQL、Oracle 各一份）。这类判定会把 `syntax error at or near "connection"` 判成连接失败，也会在驱动换一次措辞后整体失效。
+  2. **对任意 error 做前缀匹配**：Redis 的 `strings.HasPrefix(err.Error(), "NOPERM")`——连"本地解析失败、文本里恰好有 NOPERM"的错误都能被判成授权拒绝。
+  3. **重复包装**：v0.4.1 前 Kafka 把已分类的 `PluginError` 又包一层（ADR-075 已修）。
+- **决策**：
+  1. **能拿到类型就用类型**：`*pgconn.PgError`（42501 / 28xxx）、`*mysql.MySQLError`（错误号）、`net.Error`、`driver.ErrBadConn`、`*sftp.StatusError` / `os.ErrPermission`、`kafka.Error` 哨兵、`pgconn.SafeToRetry`、`redis.HasErrorPrefix`（库自带，只认服务端错误类型 + 前缀）。
+  2. **拿不到类型就 `GENERIC`**：不猜、不映射。Oracle 只给文本，因此按 `ORA-\d{5}` 的**错误号**判定（12154/12541… 一类网络码、01031 权限码），而不是猜整句话。
+  3. **message 永远透传**：分类只决定 `error.code`；文本不截断、不改写、不加 `CODE: ` 前缀（I4）。唯一例外仍是凭据密文 → `***`。
+  4. **分类只做一次**：已分类的 `PluginError` 原样上行，任何"再包一层"都算缺陷。
+- **为什么不是"更聪明的分类器"**：错误类别只服务于 agent 的**分支动作**（重试 / 换凭据 / 换身份 / 改调用）。判不出来的情况本来就该落到 `GENERIC` 让 agent 读原文；猜错的代价是 agent 按错的动作行事，比不分类更糟。这也是 §1.1 零号原则在错误面的同一句话：**不制造能力天花板，也不替目标系统编造语义。**
+- **实测（本轮）**：Redis 7.2.5（VM，ACL 用户 `loomro` 只有 `+get`）执行 `SET` → `NOPERM User loomro has no permissions to run the 'set' command`，`errors.As(redis.Error)`=true、`HasErrorPrefix("NOPERM")`=true；错误口令 → `WRONGPASS invalid username-password pair or user is disabled.` 同样命中。即新判定在真实服务端错误上成立，旧文本启发式可以删掉。
+- **代价**：MySQL/PG/Oracle 的"长得像连接错误但其实是语义错"的调用，从 `CONNECT_FAILED` 变回 `GENERIC`（这是修正，不是退化）；本机当时无 PG/MySQL 实例，二者的真机回归留待下一次有实例时补，单测已覆盖类型判定的正反例。
+- **归属**：插件（各自 `queryErr` / `classify` / `fail`）。宿主零改动——它只读 `error.code` 与 `exit_code`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

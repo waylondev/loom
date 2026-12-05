@@ -1940,6 +1940,32 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **环境记录**：`kafka-storage` 的类名是 `kafka.tools.StorageTool`（`org.apache.kafka.tools.*` 不存在）；`controller.quorum.voters` 与 `--standalone` 互斥，同时给会直接报 `You cannot specify controller.quorum.voters and format the node with --initial-controllers or --standalone`；`.bat` 启动器在本 shell 仍不可用，一律 `java -cp "libs\*" <MainClass>` 直起。
 
+## 错误分类审计：删除文本启发式（ADR-076，2026-12-05）
+
+**审计范围**：11 个插件的全部 `types.E(...)` 与分类函数（`queryErr` / `classify` / `fail` / `fsErr`）。
+
+| 插件 | 审计前 | 现在 | 依据 |
+|---|---|---|---|
+| `db:postgres` | `strings.Contains(lower,"connection")` 猜连接失败 | `*pgconn.PgError` 42501→7、28xxx→5；`pgconn.SafeToRetry` + `net.Error`→5；其余 GENERIC | ADR-076 |
+| `db:mysql` | `"connection"/"dial tcp"/"refused"` 三串子句 | `*mysql.MySQLError` 号：1044/1142/1143/1227→7，1045/1698→5；`driver.ErrBadConn`/`net.Error`→5；其余 GENERIC | ADR-076 |
+| `db:oracle` | 7 条子串规则（含 `"tns:"`、`"unable to connect"`） | 按 `ORA-\d{5}` 错误号：01031→7，01017/28000/28001/12154/12514/12541/12545/12560/12571→5；`net.Error`→5；其余 GENERIC | ADR-076 |
+| `db:redis` | 任意 error 上 `HasPrefix("NOPERM")` | `redis.HasErrorPrefix`（库自带：只认服务端错误类型 + 前缀）NOPERM→7、NOAUTH/WRONGPASS→5；`net.Error`→5；其余 GENERIC | ADR-076 |
+| `db:file` / `db:redis` 其余路径 | 已是"驱动原文 + 少量类型判定" | 未改 | — |
+| `file:sftp` | `os.ErrPermission` / `*sftp.StatusError` | 未改（本来就是类型判定） | ADR-066 |
+| `mq:kafka` | 文本无判定；`fail` 只认授权 | 上一轮已加可重试集合 + `PluginError` 透传 | ADR-075 |
+| `mq:mqtt` / `http` / `cache:memory` / `echo` | 无文本启发式 | 未改 | — |
+
+**真机验证（Redis 7.2.5，VM 上的 ACL 实验：用户 `loomro` 只有 `+get`/`+ping`）**：
+
+| 动作 | 服务端原文 | `errors.As(redis.Error)` | `HasErrorPrefix("NOPERM")` | classify 结果 |
+|---|---|---|---|---|
+| `SET loom:probe 1` | `NOPERM User loomro has no permissions to run the 'set' command` | true | true | `AUTHORIZATION_FAILED`(7) |
+| 错误口令连接 | `WRONGPASS invalid username-password pair or user is disabled.` | true | false（命中的是 `WRONGPASS`） | `CONNECT_FAILED`(5) |
+
+**本机补充（Windows Redis 5.0.14，无 ACL）**：`requirepass s3cret` 下用错误口令 → `exit 5 CONNECT_FAILED`，message `ERR invalid password`（驱动原文，未改写）；正确口令 `GET loom:x` → `ok:true`、`rows:["1"]`。
+
+**未真机回归的部分（诚实标注）**：`db:mysql` / `db:postgres` / `db:oracle` 的分类改写只有单测（类型正反例 + "文本相似但语义错"的回归用例），本机当时无实例（53306/55432 均无监听，VM 无 docker）；下一次有实例时补一次"授权拒绝 / 认证失败 / 语义错"三连。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。

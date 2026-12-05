@@ -19,14 +19,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
 
-	"errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -37,7 +38,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.1"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -321,9 +322,12 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-// queryErr 只决定 error.code（连接已坏 → CONNECT_FAILED，其余 → GENERIC），
+// queryErr 只决定 error.code（连接/协议层 → CONNECT_FAILED，其余 → GENERIC），
 // message 保留 PG 的原始报错文本，不加前缀、不改写。
 // 唯一例外是 DSN 里的口令：sanitize 只把密文替换为 ***，其余字符逐字保留。
+//
+// 判定只用驱动自带的类型，不猜错误文本（ADR-076）：pgx 的 SafeToRetry 就是它对
+// "连接层出错、还没写出去"的官方判断；42501 是服务端给的 insufficient_privilege。
 func queryErr(op string, err error) error {
 	if err == nil {
 		return nil
@@ -332,10 +336,19 @@ func queryErr(op string, err error) error {
 	// 42501 = insufficient_privilege：身份认证成功，是 GRANT/RLS 不允许（ADR-066）。
 	// 28xxx（invalid_password 等）是**认证**失败，仍归 CONNECT_FAILED，不混为一谈。
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
-		return types.E(types.ErrAuthorizationFailed, msg)
+	if errors.As(err, &pgErr) {
+		if pgErr.Code == "42501" {
+			return types.E(types.ErrAuthorizationFailed, msg)
+		}
+		if strings.HasPrefix(pgErr.Code, "28") {
+			return types.E(types.ErrConnectFailed, msg)
+		}
 	}
-	if strings.Contains(strings.ToLower(err.Error()), "connection") {
+	if pgconn.SafeToRetry(err) {
+		return types.E(types.ErrConnectFailed, msg)
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
 		return types.E(types.ErrConnectFailed, msg)
 	}
 	return types.E(types.ErrGeneric, msg)

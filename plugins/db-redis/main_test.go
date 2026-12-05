@@ -10,13 +10,16 @@ import (
 	"crypto/x509/pkix"
 	"encoding/gob"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/waylondev/loom/sdk/types"
 )
 
@@ -557,3 +560,25 @@ func TestManifestRedisCapabilities(t *testing.T) {
 		t.Errorf("capabilities=%v", m.Capabilities)
 	}
 }
+
+// TestClassifyConnect 连接层判定用驱动类型（ADR-076）。
+func TestClassifyConnect(t *testing.T) {
+	dial := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+	pe := classify(dial).(*types.PluginError)
+	if pe.Code != types.ErrConnectFailed {
+		t.Errorf("net.OpError → %s，期望 CONNECT_FAILED", pe.Code)
+	}
+	if pe.Message != dial.Error() {
+		t.Errorf("message 被改写为 %q", pe.Message)
+	}
+}
+
+// redisErr 是**服务端错误**的测试替身：go-redis 用 `redis.Error`（error + RedisError()）
+// 区分"服务器返回的错误"与本地错误，原型类型在其 internal 包里，测试侧只需满足接口。
+type redisErr string
+
+func (e redisErr) Error() string { return string(e) }
+func (e redisErr) RedisError()   {}
+
+// 编译期断言：替身必须真的是服务端错误类型（redis.Error 接口）。
+var _ redis.Error = redisErr("")

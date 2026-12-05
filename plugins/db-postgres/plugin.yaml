@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: db
 driver: postgres
 binary: loom-plugin-db-postgres
-version: 0.1.1
+version: 0.1.2
 sdkVersion: 0.2.0
 description: PostgreSQL 数据库（pgx；原样下发 SQL）
 capabilities:

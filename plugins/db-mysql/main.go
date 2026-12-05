@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -34,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.1"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -364,26 +365,29 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	return nil
 }
 
-// queryErr 只决定 error.code（连接已坏 → CONNECT_FAILED，其余 → GENERIC），
-// message 保留 MySQL 的原始报错文本。
+// queryErr 只决定 error.code，message 保留 MySQL 的**原始报错文本**（不截断、不加前缀）。
+//
+// 判定只用驱动自带的类型，不猜错误文本（ADR-076）：
+//   - 授权拒绝：`*mysql.MySQLError` 的错误号（GRANT 不允许这个库/表/列/操作）；
+//   - 凭据不对：1045/1698（认证失败——"换身份才会好"，语义仍是连不上）；
+//   - 连接已坏：`driver.ErrBadConn` 或 `net.Error`（拨号失败、超时、连接被断）；
+//   - 其余（语法、约束、表不存在…）一律 `GENERIC`：那是目标系统的语义，原文交给 agent。
 func queryErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	lower := strings.ToLower(msg)
-	// 授权类错误号（ADR-066）：身份认证成功，是 GRANT 不允许这个库/表/列/操作。
-	// 1045（access denied for user）属于**认证**失败，仍归 CONNECT_FAILED。
 	var myErr *mysql.MySQLError
 	if errors.As(err, &myErr) {
 		switch myErr.Number {
 		case 1044, 1142, 1143, 1227:
 			return types.E(types.ErrAuthorizationFailed, msg)
+		case 1045, 1698:
+			return types.E(types.ErrConnectFailed, msg)
 		}
 	}
-	if strings.Contains(lower, "connection") ||
-		strings.Contains(lower, "dial tcp") ||
-		strings.Contains(lower, "refused") {
+	var ne net.Error
+	if errors.Is(err, sqldriver.ErrBadConn) || errors.As(err, &ne) {
 		return types.E(types.ErrConnectFailed, msg)
 	}
 	return types.E(types.ErrGeneric, msg)
