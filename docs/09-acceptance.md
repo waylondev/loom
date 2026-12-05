@@ -1760,10 +1760,26 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 **结论 2（真集群上抓到一个静默漏数据的缺陷）**：`db.scan` 间歇回报 `nodes:2`——3 分片里少一个，末片还可能提前 `done:true`。根因是 `ClusterClient.ForEachMaster` **并发**回调（每主节点一个 goroutine），插件在回调里无锁 `append`；`go test -race` 直接命中 DATA RACE（`masters=2` 与 `for=3` 同时出现），修前 60 次扫描 **4 次**只拿到 2 个分片（≈7%）。同一轮还发现 `db.schema` 在集群上只回 1 个键（`KEYS` 只落一个分片）。两处一并修（ADR-072），修后 60/60 次 `nodes:3`、`db.schema` 稳定 7 键、`-race` 干净。
 
+### D. 拓扑会变的那一半：主从切换、`ASK`、迁移后的全量一致性（同日补测）
+
+环境换成 **3 主 3 从**（7000-7002 主、7003-7005 从，`--cluster-replicas 1`），控制面用 `redis-cli` 直接操纵集群，loom 只当被测客户端（每次调用都是新进程，不缓存任何拓扑）。脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`，**16 项断言全过**：
+
+| 场景 | 操作 | 结果 |
+|---|---|---|
+| 优雅切换 | `CLUSTER FAILOVER`（对 `7000` 的从节点） | 从节点升主、原主降从；loom 读 `GET base`、写 `SET after-failover` 全部照常 |
+| 切换后枚举 | `db.scan --node 0` | 仍报 `nodes:3`（主节点集合变了，分片数没变，排序按地址仍稳定） |
+| 切换后直连旧主 | 单机实例 `rc_old` → `GET base` | `GENERIC` / `MOVED 14824 127.0.0.1:7002` 原文 |
+| 硬故障 | `kill` 掉一个主节点（`cluster-node-timeout 5000`） | 约 10s 后其从节点自动升主，`db.schema`/`db.write` 继续正常；失败节点在 `CLUSTER NODES` 里是 `master,fail`，客户端按拓扑换主 |
+| 槽迁移 | `SETSLOT IMPORTING/MIGRATING` + `MIGRATE` 掉 `{mig}a`（`{mig}b` 故意留在源上） | 源节点回 `ASK 13513 127.0.0.1:7001`；loom 读 `{mig}a` **自动 `ASKING` 后读到值**，读 `{mig}b` 仍由源节点服务 |
+| 迁移窗口内多键 | `MGET {mig}a {mig}b`（同槽） | `TRYAGAIN Multiple keys request during rehashing of slot`——服务端原文透出（`GENERIC`），没有被包装成「键不存在」 |
+| 迁移收尾 | 先搬完槽内所有键，再 `SETSLOT NODE` 到所有主节点 | 槽归属切换、两个键都可读；`db.scan` 扫到的键数 == 三主 `dbsize` 之和；`db.schema` 与 `db.scan` 键集合一致 |
+
+**顺带验证到的一条操作红线（不是 loom 的缺陷，但会让人以为「数据丢了」）**：先 `SETSLOT NODE` 再搬键（顺序反了），未搬走的键会**物理留在原节点、但谁也读不到**——原节点已经不再拥有该槽，回 `MOVED`，新主上又没有这个键，于是 `GET` 返回 `nil`，看起来和「键不存在」一模一样。Redis 官方流程要求先把槽内键搬空再改归属（脚本里 `countkeysinslot == 0` 就是这一步的断言）。loom 在这里没有可做的事：它按拓扑走，拓扑本身错了它不该猜。
+
 **仍然没测的**：
 
-- **主从与故障转移**（`--cluster-replicas 1` 下的 `MOVED`→新主、`ASK` 迁移中重定向、`TRYAGAIN`）：两轮都是 3 主 0 从、拓扑恒定，只覆盖了「槽归属不变」这一半。
 - **大库上的 `db.schema`**：`KEYS *` 逐分片的合并是 O(全库键数)，与单机同口径；真大库的耗时没有实测。
+- **集群整体不可用时的体验**：所有主都挂、`cluster_state:fail` 时 loom 报的 `CONNECT_FAILED` 原文没有单独固定（现有用例只覆盖单个节点不可达）。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
