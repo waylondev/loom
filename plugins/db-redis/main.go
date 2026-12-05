@@ -569,7 +569,9 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 // 集群语义：go-redis 的 ClusterClient **没有**集群级 SCAN（`Cmdable.Scan` 会落到某个随机
 // 节点），直接调用会只返回一个分片的键——这是"静默少给结果"。这里用库提供的拓扑 API
 // （ForEachMaster）逐分片扫描，游标空间按分片拆分：入参 `node` 指定分片、`cursor` 是该
-// 分片内的原始游标，出参回报 `node`/`nodes`。分片顺序按地址排序，跨进程稳定。
+// 分片内的原始游标，出参回报 `node`/`nodes` 以及 `next_node`/`next_cursor`——调用方把
+// next_* 原样回填到下一次调用即可，不必自己推导「cursor 归零 ⇒ 换下一片」。
+// 分片顺序按地址排序，跨进程稳定。
 func (i *impl) scan(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	e, err := i.connFor(instanceID)
 	if err != nil {
@@ -622,14 +624,29 @@ func (i *impl) scan(ctx context.Context, instanceID string, params map[string]an
 	for _, k := range keys {
 		keyList = append(keyList, k)
 	}
+	// next_node/next_cursor：把「本分片扫完就换下一片」这件事实由插件算好交出去。
+	// 只回 node+cursor 时，调用方必须自己判断「cursor 归零 ⇒ node+1」，写错就原地打转
+	// （本仓库的验收脚本第一版就踩过：51 次调用、重复同一批键、永远 done:false）。
+	nextNode, nextCursor := nextPage(node, next, shards)
 	return map[string]any{
-		"cursor": int64(next),
-		"keys":   keyList,
-		"count":  len(keyList),
-		"done":   next == 0 && node == shards-1,
-		"node":   node,
-		"nodes":  shards,
+		"cursor":      int64(next),
+		"keys":        keyList,
+		"count":       len(keyList),
+		"done":        next == 0 && node == shards-1,
+		"node":        node,
+		"nodes":       shards,
+		"next_node":   nextNode,
+		"next_cursor": nextCursor,
 	}, nil
+}
+
+// nextPage 给出「下一次调用该传哪一片、哪个游标」：分片内游标归零即换下一片，
+// 最后一片扫完则原地不动（此时 done 为 true）。
+func nextPage(node int, next uint64, shards int) (int, int64) {
+	if next == 0 && node < shards-1 {
+		return node + 1, 0
+	}
+	return node, int64(next)
 }
 
 // clusterMasters 取集群全部分片的主节点，按地址排序（ForEachMaster 的遍历顺序是 map 序，
@@ -840,7 +857,7 @@ func manifestJSON() manifest {
 					"pattern": { "type": "string", "default": "*", "description": "键模式（支持 * ? [] 通配）" },
 					"cursor":  { "type": "integer", "minimum": 0, "default": 0, "description": "SCAN 游标（用上次返回的 cursor 续读；0=从头）" },
 					"count":   { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "单批建议条数（服务端只是提示）" },
-					"node":    { "type": "integer", "minimum": 0, "default": 0, "description": "集群下的分片序号（单机恒 0；翻页顺序：0..nodes-1，每个分片内用 cursor 续读）" }
+					"node":    { "type": "integer", "minimum": 0, "default": 0, "description": "集群下的分片序号（单机恒 0；翻页时把上次出参的 next_node 原样回填即可）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -886,9 +903,11 @@ func manifestJSON() manifest {
 					"count":  { "type": "integer" },
 					"done":   { "type": "boolean", "description": "全部分片都遍历完（集群下仅最后一个分片的 cursor 归零时为 true）" },
 					"node":   { "type": "integer", "description": "本次扫描的分片序号（单机恒 0）" },
-					"nodes":  { "type": "integer", "description": "分片总数（单机恒 1）" }
+					"nodes":  { "type": "integer", "description": "分片总数（单机恒 1）" },
+					"next_node":   { "type": "integer", "description": "下次调用应传的 node（本分片扫完即 +1；done 时等于 node）" },
+					"next_cursor": { "type": "integer", "description": "下次调用应传的 cursor（换分片时为 0）" }
 				},
-				"required": ["cursor", "keys", "count", "done", "node", "nodes"]
+				"required": ["cursor", "keys", "count", "done", "node", "nodes", "next_node", "next_cursor"]
 			}`),
 			"db.pipeline": json.RawMessage(`{
 				"type": "object",

@@ -437,6 +437,30 @@ func TestResultWireEncodable(t *testing.T) {
 	}
 }
 
+// TestNextPage 钉住翻页游标契约：分片内游标归零即换下一片，最后一片原地不动。
+// 这条不变量的唯一表达点就是 nextPage——散回 scan 里就又变成"调用方自己推"。
+func TestNextPage(t *testing.T) {
+	cases := []struct {
+		node, shards int
+		next         uint64
+		wantNode     int
+		wantCursor   int64
+	}{
+		{0, 3, 0, 1, 0},       // 第 0 片扫完 → 换第 1 片
+		{1, 3, 0, 2, 0},       // 第 1 片扫完 → 换第 2 片
+		{2, 3, 0, 2, 0},       // 最后一片扫完 → 原地（done=true）
+		{0, 3, 4096, 0, 4096}, // 分片内还有下一页
+		{0, 1, 0, 0, 0},       // 单机：恒 0/0
+	}
+	for _, c := range cases {
+		n, cur := nextPage(c.node, c.next, c.shards)
+		if n != c.wantNode || cur != c.wantCursor {
+			t.Fatalf("nextPage(node=%d,next=%d,shards=%d) = (%d,%d), want (%d,%d)",
+				c.node, c.next, c.shards, n, cur, c.wantNode, c.wantCursor)
+		}
+	}
+}
+
 // TestScanPages 用游标把键翻完（SCAN 是分批原语，pattern/COUNT 只是提示）。
 func TestScanPages(t *testing.T) {
 	i := newTestImpl(t)
@@ -459,7 +483,10 @@ func TestScanPages(t *testing.T) {
 		for _, k := range m["keys"].([]any) {
 			got[k.(string)] = true
 		}
-		next, _ := m["cursor"].(int64)
+		next, _ := m["next_cursor"].(int64) // 单机只有一片：next_cursor == cursor
+		if nextNode, _ := m["next_node"].(int64); nextNode != 0 {
+			t.Fatalf("单机 next_node = %v, want 0", nextNode)
+		}
 		if next == 0 {
 			cursor = 0
 			break
