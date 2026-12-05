@@ -2001,7 +2001,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
 
-**CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。
+**CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。首次真跑还逼出一个真缺陷：MySQL 的超时被报成 `5`，修完（ADR-077）后 run `47514932954` 12 job 全 success，`docs/09` 上表里 `mqtt 1` / `sftp 7` / `mysql 6` 三格即由该 run 提供证据。
 
 两条**踩过一次才知道**的 fixture 事实（不是产品缺陷，是"要让被测代码撞到对的那道墙"）：
 
