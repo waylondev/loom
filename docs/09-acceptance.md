@@ -1816,12 +1816,61 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 1. **ACL 是 per-node 配置，不随集群传播**。只在入口节点 `ACL SETUSER`，其余节点不认这个账号，表现为随机的 `WRONGPASS invalid username-password pair`。每个节点都要建。
 2. **集群客户端的 ACL 最小集是 `+@read +cluster +ping`**，只给 `+@read` 会被 `CLUSTER SHARDS` 或 `PING` 卡住。loom 不替用户放宽权限、也不把 `NOPERM` 改写成「请检查 ACL」——原文给 agent，退出码区分「授权失败(7)」与「连不上(5)」。
 
-**仍然没测的（如实留着）**：
+### G. 双向 TLS（客户端证书）、TLS 下的故障转移、翻页游标（2026-12-05，同日第三轮）
 
-- **mTLS（客户端证书双向认证）**：本实验室是 `tls-auth-clients no`，`tls-cert-file`/`tls-key-file` 作为客户端证书、服务端 `tls-auth-clients yes` 的组合未测。
-- **TLS 集群下的故障转移**：拓扑那一轮的 failover / 槽迁移都在明文集群上做，TLS 集群只验了读写与分片枚举。
+上一节 F 留了两条「没测」：mTLS 与 TLS 下的故障转移。查下来第一条其实**不是没测，是没有这个能力**——插件只映射 `tls`/`tls_ca`，没有客户端证书这条路径。按 ADR-073 补了 `tls_cert`/`tls_key`（成对、fail-closed），实验室与验收一并脚本化：`scripts/redis-cluster-tls-lab.sh` 新增 `MTLS=1`（服务端 `tls-auth-clients yes` + 用同一个 CA 签发 `certs/client.crt|key`）与 `REPLICAS=1`（3 主 3 从），断言写在 `scripts/acceptance-redis-mtls.py`，**23 项 0 失败**：
 
-## 未实测能力清单（声明 vs 验证状态）
+```bash
+REDIS_SRC=~/redissrc/redis-7.2.5/src CLUSTER_DIR=~/rctls-mtls \
+  PORTS="7600 7601 7602 7603 7604 7605" REPLICAS=1 MTLS=1 \
+  bash scripts/redis-cluster-tls-lab.sh
+REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
+  LOOM_HOME=~/loom-home-mtls TLS_DIR=~/rctls-mtls/certs REDIS_SEED_PORT=7600 \
+  REDIS_PID_DIR=~/rctls-mtls python3 scripts/acceptance-redis-mtls.py
+```
+
+| 场景 | 结果 |
+|---|---|
+| `tls_ca` + `tls_cert` + `tls_key`（服务端要求客户端证书） | `PING`/`SET`/`GET` 正常；同一命令连跑两次都成功（每次都是新进程、新建连接，无隐藏状态） |
+| 只有 `tls_ca`、不带客户端证书 | exit **5** / `CONNECT_FAILED`，原文 `remote error: tls: certificate required`，`result:null` |
+| 只给 `tls_cert`、不给 `tls_key` | exit **2** / `BAD_ARGUMENT`，报错点名缺 `tls_key`（不猜另一半、不静默退化成不认证） |
+| 有客户端证书但不给 `tls_ca` | exit **5** / `CONNECT_FAILED`，原文 `tls: failed to verify certificate: x509: certificate signed by unknown authority` |
+| TLS 集群 `db.schema` / `db.scan` | 逐分片照旧：`db.schema` 14 键 == `db.scan` 翻页键集（14） |
+| **TLS 下的故障转移**：`kill -9` 该键所属主节点 | 窗口期内每次调用都是 exit 5 / `CONNECT_FAILED` + 原文 `dial tcp 127.0.0.1:7600: connect: connection refused`；**6.8s** 后同一条命令读到原值（从节点升主，`go-redis` 在一次调用内重取拓扑）；另一轮实测 **8.4s** |
+
+**顺带修掉一个「翻页要靠调用方自己推」的坑**：`db.scan` 原来只回 `node`/`cursor`，换分片这件事得由调用方自己判断「cursor 归零 ⇒ node+1」。本轮验收脚本第一版就写错了——51 次调用、每次返回同一批键、`done` 永远 `false`（不是插件算错，是契约要求调用方推导两维游标）。改成出参加 `next_node`/`next_cursor`（插件算好，调用方原样回填），`nextPage` 抽成纯函数 + `TestNextPage` 钉住；真集群上翻完全库 **3 次调用**、键无重复、与 `db.schema` 键集一致。
+
+**结论**：mTLS 不再是能力缺口，两条遗留的「没测」都关掉了。TLS 与明文在**故障转移语义上没有差异**——拓扑重取发生在客户端连接层，加密与否不影响。
+
+## HTTP 大响应：`max_bytes` 截断的真实对账（2026-12-05，本机）
+
+`max_bytes`/`truncated` 早就写在契约里，但一直没有对着**真实大对象**验过。本机 Nexus（8081，`loom-page` raw 仓库）现传一个 3 MiB 随机二进制文件（`trunc/big.bin`，`Content-Length: 3145728`），用 `nexus` 实例（basic auth）读回：
+
+| 操作 | 结果 |
+|---|---|
+| `http.get --path /repository/loom-page/trunc/big.bin`（默认 `max_bytes=1MiB`） | `status:200`、`size:1048576`、`truncated:true`、`encoding:base64`（二进制走 base64）；解码后**逐字节等于原文件前 1 MiB**（是前缀，不是拼出来的） |
+| `--max-bytes 4194304` | `size:3145728`、`truncated:false`、`encoding:base64`；解码 **3,145,728 字节与原文件逐字节一致** |
+
+**结论**：截断是**读多少给多少**，不报错、不丢信号（`truncated:true` 明说）；`size` 是返回字节数，与 `body` 解码后长度一致。要完整大文件由 agent 自己抬 `max_bytes`——按 §1.1，上限是「一次能给 agent 多少」的契约参数，不是目标的限制。
+
+## Kafka 同组并发消费：两个进程、一个组（2026-12-05，本机）
+
+用户明确要求 CLI 无状态（"常驻会话不是 loom 的职责"），因此这里要回答的是：**两个 `loom mq consume` 进程用同一个 group 同时跑，会不会重复投递、会不会互相干扰**。本机 SASL_SSL broker（59192，`StandardAuthorizer`）上对 3 分区 topic `loom-lag`、已授权组 `loom-g-2` 做两进程同时消费（各 `--max-messages 6 --wait 12s`）：
+
+| 观察 | 实测 |
+|---|---|
+| 两个进程都正常结束 | A `ok:true` exit 0、取 6 条；B 同 |
+| 分区互斥 | A 只拿到 partition 1、B 只拿到 partition 0（组成员各自持有不相交的分区） |
+| 重复投递 | **0 条**（两份结果按 `topic/partition/offset` 合并后无重复） |
+| 提交情况（`mq groups --group loom-g-2`） | `state:Empty`、`member_count:0`、`p0:committed=6 lag=12`、`p1:committed=15 lag=0`、`p2:committed=-1 lag=null` |
+
+**这条要如实说的语义**：无状态 CLI 每次调用都是**新成员入组 → 拿到自己那份分区 → 读满 `max_messages` 或等窗到期 → 提交并退出**。所以：
+
+1. **一次调用只覆盖被分给它的分区**。`p2` 这一轮两条进程都读满了 `max_messages` 就退出，`p2` 根本没被读——这不是漏数据，是"这一条命令只做这么多"，下一次调用（或调大 `--max-messages`）继续。
+2. **入组要等 broker 的 rebalance 延迟**（本机 `group.initial.rebalance.delay.ms=3000`），所以等待窗短于它时会拿到空批，属正常现象，已记在 §「Kafka 消费组与 broker 级 ACL」。
+3. **不能指望「并发即提速」**：每次调用都是短暂成员，成员进出本身触发 rebalance。要并行吞吐就多开几个 `--group` 不同的调用，或接受每条命令各自入组的开销。
+
+
 
 
 
