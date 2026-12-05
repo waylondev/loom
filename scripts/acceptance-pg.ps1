@@ -241,7 +241,9 @@ $r = Q "SELECT no_such_func_xyz()"
 Check "E5 未定义函数" ((-not $r.obj.ok) -and ($r.obj.error.message -match "42883|does not exist")) ($r.obj.error.message)
 
 $r = Q "SELEC 1"
-Check "E6 语法错误原文" ((-not $r.obj.ok) -and ($r.obj.error.message -match "syntax error")) ($r.obj.error.message)
+Check "E6 语法错误原文" ((-not $r.obj.ok) -and ($r.obj.error.message -match "syntax error|42601|语法错误")) ($r.obj.error.message)
+# 注：服务端 lc_messages 可能是中文（本机 Windows 实例即如此），断言不能只认英文原文；
+# I4 要的是"服务端原文不被改写"，不是"原文必须是英文"。
 
 Write-Output "== F 协议与边界 =="
 
