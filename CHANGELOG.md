@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.5 — ctx 的结局只有一个判定（ADR-079）+ 错误码矩阵被机器对账（2026-12-05）
+
+> 版本：宿主 `0.4.4` → `0.4.5`；插件 `db-mysql`/`db-postgres`/`db-oracle` `0.1.3→0.1.4`、
+> `db-redis 0.5.2→0.5.3`、`mq-kafka 0.4.2→0.4.3`、`mq-mqtt 0.2.1→0.2.2`。宿主代码只改版本常量。
+
+- **修复（ADR-079）**：`mq-kafka` 的 `describeGroups` 重试等待里 `case <-ctx.Done()` 一律给 `TIMEOUT`，
+  于是 Ctrl-C 打断 `mq groups` 被**谎报成超时**；同一函数的 `coordAddr` / `DescribeGroups` 又把驱动返回的
+  `context.DeadlineExceeded` 直接归 `CONNECT_FAILED`(5)——ADR-077 的同类现场，只是不在 db 插件里。
+- **归并**：判定提到共享面 `types.CtxCode(ctx)` / `types.CtxCodeOf(err)`（纯函数，只依赖 `context`）：
+  活着一律 `""`、到期 `TIMEOUT`、取消 `CANCELLED`。`mq-kafka`（3 处）、`mq-mqtt`、四个 db 驱动（含 redis pipeline）
+  全部改走它；db 侧的取消从 `GENERIC` 变成 `CANCELLED`（退出码同为 1，只是信封说清是谁打断的）。
+- **新增门禁**：`TestErrorCodeMatrix` 双向对账 09 的「错误码 × 后端」矩阵与 acceptance 脚本——
+  矩阵标 `CI` 的格必须有 `[E<码>]` 断言，脚本里的 `[E<码>]` 也必须在矩阵里被认作 `CI`。
+  对账当场纠正了三处过期记录：PG 的 `6`（其实早就在 CI 里跑 `pg_sleep`）、SFTP 的 `5`（闭端口/错口令都在 CI）、
+  SFTP 的 `1`（原本写"CI"，实际没有用例，改为"未做断言"）。
+- **测试**：`sdk/types` 的 `TestCtxCode`/`TestCtxCodeOf`（含"DeadlineExceeded 不得判成 CONNECT_FAILED"回归点）、
+  `mq-kafka` 的 `TestCtxCut`（修复前必红）、四个 db 驱动的 canceled 行。对账测试两个方向都做过变异验证。
 ## v0.4.4 — MQ 消费不再把"没跑完"报成成功（ADR-078）（2026-12-05）
 
 > 版本：宿主 `0.4.3` → `0.4.4`（只改版本常量）；插件 `mq-kafka 0.4.1→0.4.2`、`mq-mqtt 0.2.0→0.2.1`。
