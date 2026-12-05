@@ -1200,6 +1200,22 @@ instances:
   - CLI 层：`mq consume --wait 5s --timeout 1s` 在 `e2e-mq` 断言 `exit 6 TIMEOUT`。**注意**：CLI 层的 6 在修复前也成立——`sdk/client` 的软取消路径（`client.go:63-73`）在 `ctx.Done()` 后无论如何都会返回 `TIMEOUT`，插件的返回值被丢弃。所以这条断言钉的是"用户看到 6"，不是"插件说了真话"；插件那半由单测盯住。两者都要有，缺一条就会出现"测试绿但插件在撒谎"。
 - **代价**：MQ 消费在超时/中断时不再返回部分批次（`messages` 字段消失，变成错误信封）。这是有意的：部分批次的语义是"窗口内只收到这些"，而"没跑完就退出"时这个说法不成立。组消费在错误路径上**不提交**位点，重试会重读，语义仍是 at-least-once。
 
+### ADR-079 ctx 的三种结局只有一个判定：`types.CtxCode` / `types.CtxCodeOf`
+
+- **背景**：ADR-077 把"我方 deadline → 6"补进了四个 db 驱动，ADR-078 把"没跑完不许报成功"补进了两个 MQ 插件。审完剩下的 `ctx.Done()` 落点，发现三件事：
+  1. `mq-kafka` 的 `describeGroups` 重试等待里 `case <-ctx.Done(): return ErrTimeout` —— Ctrl-C 打断 `mq groups` 会被**谎报成超时**（该是 1）；
+  2. 同一函数的 `coordAddr` / `DescribeGroups` 网络错误一律 `fail(ErrConnectFailed, err)` —— ctx 到期时驱动返回 `context.DeadlineExceeded`，又变成 **5**（ADR-077 的又一个现场，只是不在 db 插件里）；
+  3. 四个 db 驱动只判 `DeadlineExceeded`，`context.Canceled` 会一路落到 `net.Error` 或 `GENERIC`。GENERIC 同为 1、看不出差别，但**"被人打断"与"出错"在信封里是同一句话**，agent 无法区分。
+  更根本的是：这条判定（活着 / 到期 / 取消）已经在两个 MQ 插件里各写一份 `parentCtxErr`，再补两处就是第三、第四份。
+- **决策**：把判定提到共享类型面，只暴露**判定**、不暴露**文案**：
+  - `types.CtxCode(ctx) ErrorCode`：活着 → `""`，到期 → `TIMEOUT`，取消 → `CANCELLED`；
+  - `types.CtxCodeOf(err) ErrorCode`：按错误链问同一件事，供"手里的错误可能来自 ctx"的分类入口使用。
+  插件侧固定写法：`if code := types.CtxCodeOf(err); code != "" { return types.E(code, msg) }`，**再**走驱动类型 / `net.Error` 那套；message 由现场给（哪个操作没跑完只有调用方说得清，I4 不许写"failed to"式空话）。
+- **为什么放 `sdk/types` 而不是各插件或宿主**：它是纯函数，只依赖 `context` 标准库，不碰 I/O——不违反 §3 对 `types` 的约束；放插件里必然六份漂移，放宿主则插件用不上（依赖方向只有 宿主→SDK、插件→SDK）。**宿主侧另有一份 `cancelCode`（`sdk/client`）不是重复**：那是"软取消宽限期结束后给 agent 的结论"，用的是宿主自己的时钟，与插件观察到的 ctx 是两件事（ADR-078 已写明 CLI 层 6 与插件层判定各管一段）。
+- **落点**：`mq-kafka`（`parentCtxErr`、`describeGroups` 等待与两条网络错误）、`mq-mqtt`（`parentCtxErr`）、`db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline 分支）——把各自的 `errors.Is(err, context.DeadlineExceeded)` 换成 `CtxCodeOf`。这是**归并**而不是新增一层：判定变少了一处，同时把"取消 → 1"补齐。
+- **验证**：`sdk/types` 的 `TestCtxCode` / `TestCtxCodeOf` 钉判定本身（含"DeadlineExceeded 不得判成 CONNECT_FAILED"这条 ADR-077 回归点）；插件侧原有表驱动（deadline → 6）继续跑，各加一行 canceled → 1；`mq-kafka` 新增 `TestCtxCutShort` 盯 `describeGroups` 的等待分支（修复前必红）。
+- **代价**：`sdk` 导出面 +2 个函数（契约变更，03 与 docs/02 同步登记）。`db` 侧的取消从 `GENERIC(1)` 变成 `CANCELLED(1)`——退出码不变，只让信封说清是谁打断的。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
