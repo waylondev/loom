@@ -1993,11 +1993,11 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
-| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | 真机（httpbingo `/status/200`） |
-| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（越界是 3） | 单测 |
-| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | 真机（闭端口 → `dial tcp 127.0.0.1:9: connectex: … actively refused it`） |
-| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | 未验（无可控慢语句） | 单测 | 单测 | 未验 | 未验 | 真机（`/delay/6` + `--timeout 2s` → 2.2s 返回） |
-| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403 归 5） |
+| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
+| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（越界是 3） | —（http 无命令语义；`status` 是数据，只有 canceled 才给 1） |
+| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
+| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | 未验（无可控慢操作） | 未验（paho 无 ctx 语义） | 未验（pkg-sftp 无 ctx 语义） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
+| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
 
@@ -2018,7 +2018,23 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | `file list -i rebex-bad`（`test.rebex.net` 错口令） | 5 `CONNECT_FAILED` | `ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain` |
 | `file list -i rebex`（正确口令） | 0，2 个条目 | — |
 
-仍未真机的格：`db-oracle` 的 `TIMEOUT`（容器里没有可控慢语句）、`db-redis` / `mq-kafka` / `mq-mqtt` / `file-sftp` 的 6、`http` 的 1/7。它们各有单测或宿主同一条取消路径的实证，标在这里而不是算成"验过"。
+**http 为什么没有 `GENERIC` 格**：http 插件只有三个出口——`0`（含一切 HTTP 状态码，403/401/404/500 都是 `status` 字段里的数据）、`6`（我方 deadline）、`5`（传输层失败；`context.Canceled` 归 1）。它没有"命令语义"可以错，所以"语义错 → 1"这条用例在 http 上不存在。这是设计，不是漏测：把状态码变成错误码等于替对端解释业务语义（AGENTS §1.1）。
+
+`scripts/acceptance-http.sh`（CI job `e2e-http`）用 python3 标准库起一个真实 HTTP 服务端来钉住这条契约，实测 9 PASS / 0 FAIL：
+
+| 断言 | 结果 | 说明 |
+|---|---|---|
+| `GET /ok` | exit 0、`status:200` | body 原文可读 |
+| `GET /forbidden`（服务端回 403） | exit 0、`status:403` | 状态码是数据 |
+| `GET /missing`（404） | exit 0、`status:404` | 同上 |
+| 闭端口（`127.0.0.1:1`） | exit 5、message 含 `refused` | 原文透传 |
+| `GET /slow`（服务端睡 5s）+ `--timeout 1s` | exit 6、**1041ms** 返回 | 断言耗时 < 3s：证明是"我方时钟到了"而不是"答完了" |
+
+服务端只是"对端"，不是被测对象——所以用标准库而不是引第三方包。
+
+**`db-oracle` 与 `db-redis` 的 `6` 从"未验"变成 CI**：慢的动作必须由服务端自己产生，不能拿网络延迟凑。Oracle 用 `BEGIN DBMS_SESSION.SLEEP(5); END;`（`DBMS_SESSION` 执行权默认给 PUBLIC，不需要 `DBMS_LOCK` 那种额外授权，走 `db write` 因为它是匿名块）；Redis 用 `BLPOP loom:never-exists 5`（键不存在就一直阻塞）。两者都在 `acceptance-backend.sh` 4.5.2，有 DSN 就走断言，没有就 SKIP。
+
+仍未真机的格：`mq-kafka` / `mq-mqtt` / `file-sftp` 的 `6`（三个库都没有"服务端可控慢操作"，也没有 ctx deadline 语义——不是没测，是这三个插件不产生这个码），`http` 的 `1`（只有 `context.Canceled` 才给，要按 Ctrl-C 打断才复现，未做成自动化）。它们标在这里而不是算成"验过"。
 
 **这一格是"测试逼出来的真缺陷"（ADR-077）**：把"慢语句 + `--timeout 1s`"变成断言后，CI 的 MySQL 分支报 `exit 5 CONNECT_FAILED` / `context deadline exceeded`——因为 `context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"先命中。修法是在 `db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline）的分类里先判 `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。PG 分支当时没暴露，只是因为宿主先软取消、没走到驱动错误——**同一个 bug 在两个后端表现不同，是 fixture 的偶然，不是产品的差异**。
 

@@ -20,6 +20,12 @@
   `exit 1 GENERIC` + paho 原文；`acceptance-file.sh` 新增 5.3：目录 `mode 000` →
   `exit 7 AUTHORIZATION_FAILED`（目录由脚本自己建：CI 预先 mkdir 会在 atmoz entrypoint 之前
   把 `/upload` 建成 root 属主，首跑实测整条 sftp 验收全挂）。
+- 新增 `scripts/acceptance-http.sh` + CI job `e2e-http`（python3 标准库起真实 HTTP 服务端）：
+  `/ok` → 0、`/forbidden`(403) / `/missing`(404) → 0（**状态码是数据**）、闭端口 → 5 且原文含
+  `refused`、`/slow`(睡 5s) + `--timeout 1s` → 6 且 1s 处返回。实测 9 PASS / 0 FAIL。
+- `acceptance-backend.sh` 4.5.2 补齐两个后端的慢操作：oracle `BEGIN DBMS_SESSION.SLEEP(5); END;`
+  （匿名块走 `db write`）、redis `BLPOP loom:never-exists 5`（阻塞命令）。慢必须由服务端自己产生，
+  不拿网络延迟凑。
 - 只为测试基础设施改动，宿主与插件代码、版本号均未变。
 
 ## v0.4.2 — 错误分类只用驱动类型，删掉文本启发式（ADR-076）（2026-12-05）
