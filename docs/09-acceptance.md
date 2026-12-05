@@ -1993,10 +1993,10 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
-| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | —（无 e2e 脚本） |
+| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | 真机（httpbingo `/status/200`） |
 | 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | 单测 | CI（越界是 3） | 单测 |
-| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（认证失败） | 单测 |
-| 6 TIMEOUT | 真机（本机 pg_sleep） | 单测（同一条宿主取消路径） | 未验（无可控慢语句） | 未验 | 单测 | 未验 | 未验 | 单测 |
+| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | 真机（闭端口 → `dial tcp 127.0.0.1:9: connectex: … actively refused it`） |
+| 6 TIMEOUT | 真机（本机 pg_sleep） | 单测（同一条宿主取消路径） | 未验（无可控慢语句） | 未验 | 单测 | 未验 | 未验 | 真机（`/delay/6` + `--timeout 2s` → 2.2s 返回） |
 | 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | 单测（`*sftp.StatusError`） | —（403 归 5） |
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
@@ -2007,6 +2007,18 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 - MySQL 的低权限账号只给 `USAGE` 时，DSN 带库名连上去就先被 **1044**（`Access denied for user … to database`）挡住——那属于"连不上"（5），根本走不到表级检查。必须给一个与 SELECT 无关的库级权限（本次 `CREATE TEMPORARY TABLES ON loom.*`），才会得到 1142 → 7。
 - Redis 的低权限账号用 `ACL SETUSER … +get +ping` 建；`SET` 才会命中 `NOPERM`。若给了 `+@all` 就退化成"什么都通过"，测不到 7。
+
+**HTTP / SFTP 的错误分类补充（本机真机，2026-12-05）**：
+
+| 动作 | 结果 | message |
+|---|---|---|
+| `http get -i bin --path /status/200`（httpbingo） | 0，`status:200` | — |
+| `http get` 指向闭端口 `127.0.0.1:9` | 5 `CONNECT_FAILED` | `Get "http://127.0.0.1:9/": dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.`（`net/http` 原文，Windows 措辞） |
+| `http get --path /delay/6 --timeout 2s` | 6 `TIMEOUT`（2.2s 返回） | `rpc call Invoke cancelled (soft cancel honoured)` |
+| `file list -i rebex-bad`（`test.rebex.net` 错口令） | 5 `CONNECT_FAILED` | `ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain` |
+| `file list -i rebex`（正确口令） | 0，2 个条目 | — |
+
+仍未真机的两格：`mq:mqtt` 的 `GENERIC`（普通协议错误）、`file:sftp` 的 `AUTHORIZATION_FAILED`（要一台"能登录但目录无权"的 sshd，ATMoz 镜像默认给足权限）；两者各有类型判定的单测，标在这里而不是算成"验过"。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
