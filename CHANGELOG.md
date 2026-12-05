@@ -1,6 +1,9 @@
 # Changelog
 
-## 未发布 — 错误分类的证据进 CI（无版本变更）
+## v0.4.3 — 我方 deadline → `TIMEOUT`(6)（ADR-077）+ 错误码证据进 CI（2026-12-05）
+
+> 版本：宿主 `0.4.2` → `0.4.3`；插件 `db-mysql 0.1.2→0.1.3`、`db-postgres 0.1.2→0.1.3`、
+> `db-oracle 0.1.2→0.1.3`、`db-redis 0.5.1→0.5.2`。宿主代码只改版本常量。
 
 - **修复（ADR-077）**：`context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"
   先命中，导致"我方超时"报成 `CONNECT_FAILED`(5)。CI 首次把慢语句 + `--timeout` 变成断言时，
@@ -26,7 +29,9 @@
 - `acceptance-backend.sh` 4.5.2 补齐两个后端的慢操作：oracle `BEGIN DBMS_SESSION.SLEEP(5); END;`
   （匿名块走 `db write`）、redis `BLPOP loom:never-exists 5`（阻塞命令）。慢必须由服务端自己产生，
   不拿网络延迟凑。
-- 只为测试基础设施改动，宿主与插件代码、版本号均未变。
+- 只为测试基础设施改动；插件二进制除四处分类修复外无其他变化。
+- CI 全绿：run `47514932954`（修完 ADR-077 后 12 job）、run `47516657635`（加 `e2e-http` 后 13 job，
+  含 `e2e-http` 9 项断言与 `e2e-backends` / `e2e-oracle` 的 6 / 7 断言）。
 
 ## v0.4.2 — 错误分类只用驱动类型，删掉文本启发式（ADR-076）（2026-12-05）
 

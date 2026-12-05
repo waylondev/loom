@@ -1999,7 +1999,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | 未验（无可控慢操作） | 未验（paho 无 ctx 语义） | 未验（pkg-sftp 无 ctx 语义） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
 | 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
-`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
+`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项由 `e2e-backends` / `e2e-oracle` / `e2e-http` 每次 push 重跑；当前证据是 run `47516657635`（13 job 全绿，含新增的 `e2e-http`）。
 
 **CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。首次真跑还逼出一个真缺陷：MySQL 的超时被报成 `5`，修完（ADR-077）后 run `47514932954` 12 job 全 success，`docs/09` 上表里 `mqtt 1` / `sftp 7` / `mysql 6` 三格即由该 run 提供证据。
 
@@ -2020,7 +2020,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **http 为什么没有 `GENERIC` 格**：http 插件只有三个出口——`0`（含一切 HTTP 状态码，403/401/404/500 都是 `status` 字段里的数据）、`6`（我方 deadline）、`5`（传输层失败；`context.Canceled` 归 1）。它没有"命令语义"可以错，所以"语义错 → 1"这条用例在 http 上不存在。这是设计，不是漏测：把状态码变成错误码等于替对端解释业务语义（AGENTS §1.1）。
 
-`scripts/acceptance-http.sh`（CI job `e2e-http`）用 python3 标准库起一个真实 HTTP 服务端来钉住这条契约，实测 9 PASS / 0 FAIL：
+`scripts/acceptance-http.sh`（CI job `e2e-http`）用 python3 标准库起一个真实 HTTP 服务端来钉住这条契约，CI run `47516657635` 实测 9 PASS / 0 FAIL：
 
 | 断言 | 结果 | 说明 |
 |---|---|---|
