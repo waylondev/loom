@@ -223,11 +223,11 @@ if [[ -n "$LOW_DSN" ]]; then
   # 探针语句按驱动的"权限边界"选：PG/MySQL 撞表级 SELECT 拒绝（42501 / 1142），
   # Redis 撞命令级 ACL 拒绝（NOPERM），Oracle 撞系统权限拒绝（ORA-01031）。
   case "$DRIVER" in
-    postgres|mysql) AUTHZ_CMD="db query"; AUTHZ_SQL="SELECT note FROM loom_ci WHERE id = 1" ;;
-    redis)          AUTHZ_CMD="db write"; AUTHZ_SQL="SET loom:authz 1" ;;
-    oracle)         AUTHZ_CMD="db write"; AUTHZ_SQL="CREATE USER ora_probe2 IDENTIFIED BY loom" ;;
+    postgres|mysql) AUTHZ_VERB=(db query); AUTHZ_SQL="SELECT note FROM loom_ci WHERE id = 1" ;;
+    redis)          AUTHZ_VERB=(db write); AUTHZ_SQL="SET loom:authz 1" ;;
+    oracle)         AUTHZ_VERB=(db write); AUTHZ_SQL="CREATE USER ora_probe2 IDENTIFIED BY loom" ;;
   esac
-  out="$(L "$AUTHZ_CMD" --instance low --sql "$AUTHZ_SQL" 2>/dev/null)"; code=$?
+  out="$(L "${AUTHZ_VERB[@]}" --instance low --sql "$AUTHZ_SQL" 2>/dev/null)"; code=$?
   if [[ "$code" == "7" && "$out" == *'"code":"AUTHORIZATION_FAILED"'* ]]; then
     ok "4.5.3 授权拒绝 → exit 7 AUTHORIZATION_FAILED"
   else
