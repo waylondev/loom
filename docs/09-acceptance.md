@@ -1762,19 +1762,27 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 ### D. 拓扑会变的那一半：主从切换、`ASK`、迁移后的全量一致性（同日补测）
 
-环境换成 **3 主 3 从**（7000-7002 主、7003-7005 从，`--cluster-replicas 1`），控制面用 `redis-cli` 直接操纵集群，loom 只当被测客户端（每次调用都是新进程，不缓存任何拓扑）。脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`，**16 项断言全过**：
+环境换成 **3 主 3 从**（`--cluster-replicas 1`），控制面用 `redis-cli` 直接操纵集群，loom 只当被测客户端（每次调用都是新进程，不缓存任何拓扑）。脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`，从干净 checkout 跑一遍 **26 项断言 0 失败**（本轮另用非默认端口 7100-7105 重跑，证明脚本不绑死 7000）：
+
+```bash
+REDIS_SRC=~/redissrc/redis-7.2.5/src CLUSTER_DIR=~/rediscluster-lab \
+  PORTS="7000 7001 7002 7003 7004 7005" bash scripts/redis-cluster-lab.sh
+REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
+  LOOM_HOME=~/loom-home-redis REDIS_PID_DIR=~/rediscluster-lab \
+  python3 scripts/acceptance-redis-topology.py
+```
 
 | 场景 | 操作 | 结果 |
 |---|---|---|
 | 优雅切换 | `CLUSTER FAILOVER`（对 `7000` 的从节点） | 从节点升主、原主降从；loom 读 `GET base`、写 `SET after-failover` 全部照常 |
 | 切换后枚举 | `db.scan --node 0` | 仍报 `nodes:3`（主节点集合变了，分片数没变，排序按地址仍稳定） |
 | 切换后直连旧主 | 单机实例 `rc_old` → `GET base` | `GENERIC` / `MOVED 14824 127.0.0.1:7002` 原文 |
-| 硬故障 | `kill` 掉一个主节点（`cluster-node-timeout 5000`） | 约 10s 后其从节点自动升主，`db.schema`/`db.write` 继续正常；失败节点在 `CLUSTER NODES` 里是 `master,fail`，客户端按拓扑换主 |
+| 硬故障（脚本化） | `kill -9` 一个带从节点的主（`cluster-node-timeout 5000`） | 实测 **9s / 12s** 内其从节点升主；`db.write`、`db.query`、`db.scan --node 0`（仍 `nodes:3`）、全量扫描与三主 `dbsize` 对账全部照常 |
 | 槽迁移 | `SETSLOT IMPORTING/MIGRATING` + `MIGRATE` 掉 `{mig}a`（`{mig}b` 故意留在源上） | 源节点回 `ASK 13513 127.0.0.1:7001`；loom 读 `{mig}a` **自动 `ASKING` 后读到值**，读 `{mig}b` 仍由源节点服务 |
 | 迁移窗口内多键 | `MGET {mig}a {mig}b`（同槽） | `TRYAGAIN Multiple keys request during rehashing of slot`——服务端原文透出（`GENERIC`），没有被包装成「键不存在」 |
 | 迁移收尾 | 先搬完槽内所有键，再 `SETSLOT NODE` 到所有主节点 | 槽归属切换、两个键都可读；`db.scan` 扫到的键数 == 三主 `dbsize` 之和；`db.schema` 与 `db.scan` 键集合一致 |
 
-**顺带验证到的一条操作红线（不是 loom 的缺陷，但会让人以为「数据丢了」）**：先 `SETSLOT NODE` 再搬键（顺序反了），未搬走的键会**物理留在原节点、但谁也读不到**——原节点已经不再拥有该槽，回 `MOVED`，新主上又没有这个键，于是 `GET` 返回 `nil`，看起来和「键不存在」一模一样。Redis 官方流程要求先把槽内键搬空再改归属（脚本里 `countkeysinslot == 0` 就是这一步的断言）。loom 在这里没有可做的事：它按拓扑走，拓扑本身错了它不该猜。
+**一条操作红线（不是 loom 的缺陷，但会让人以为「数据丢了」）**：先 `SETSLOT NODE` 再搬键（顺序反了），未搬走的键会**物理留在原节点、但谁也读不到**——原节点已经不再拥有该槽，回 `MOVED`，新主上又没有这个键，于是 `GET` 返回 `nil`，看起来和「键不存在」一模一样。Redis 官方流程要求先把槽内键搬空再改归属（脚本里 `countkeysinslot == 0` 就是这一步的断言）。loom 在这里没有可做的事：它按拓扑走，拓扑本身错了它不该猜。
 
 **仍然没测的**：
 

@@ -12,7 +12,13 @@ loom 只当被测客户端（每次调用都是独立进程，不缓存拓扑）
 
 用法：
   REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
-    LOOM_HOME=~/loom-home-redis python3 scripts/acceptance-redis-topology.py
+    LOOM_HOME=~/loom-home-redis REDIS_PID_DIR=~/rediscluster-lab \
+    python3 scripts/acceptance-redis-topology.py
+
+  额外环境变量：
+    REDIS_SEED_PORT   入口端口（默认 7000），与 lab 脚本的 PORTS 首项一致
+    REDIS_SLAVES      期望的从节点数（默认 3）
+    REDIS_PID_DIR     各节点目录（lab 脚本的 CLUSTER_DIR）；设了才会跑「kill 主节点」那一节
 
 退出码：0 全通过；1 有用例失败。
 """
@@ -192,6 +198,47 @@ if keys is not None:
     names = sorted(x["name"] for x in d["result"]["tables"]) if d["ok"] else []
     check("db.schema 与 db.scan 键集合一致", d["ok"] and sorted(keys) == names,
           "%d vs %d" % (len(names), len(keys)) if d["ok"] else json.dumps(d["error"], ensure_ascii=False))
+
+# ---------------------------------------------------------------- 4. 硬故障
+phase("4. 硬故障：kill 掉主节点后的自动切主")
+pid_dir = os.environ.get("REDIS_PID_DIR")
+if not pid_dir:
+    print("  SKIP（未设 REDIS_PID_DIR，lab 脚本的 CLUSTER_DIR 就是它）")
+else:
+    # 挑一个还带从节点的主，杀掉它的进程（不是 CLUSTER FAILOVER，是进程消失）
+    victim = None
+    for m in masters():
+        mid = [n["id"] for n in nodes() if n["port"] == m][0]
+        if any("slave" in n["flags"] and n["master_id"] == mid for n in nodes()):
+            victim = m
+            break
+    check("找到可杀的主节点", victim is not None, str(victim))
+    if victim:
+        pidfile = os.path.join(pid_dir, str(victim), "redis.pid")
+        pid = int(open(pidfile).read().strip())
+        os.kill(pid, 9)
+        print("  kill -9 %d (port %d)" % (pid, victim))
+        t0 = time.time()
+        while time.time() - t0 < 40:
+            time.sleep(1)
+            if victim not in masters() and len(masters()) == 3:
+                break
+        check("从节点在 40s 内接管（耗时 %.0fs）" % (time.time() - t0),
+              victim not in masters() and len(masters()) == 3, str(masters()))
+        d = loom("db", "write", "--instance", "rc", "--sql", "SET after-kill 1")
+        check("切主后仍写得进", d["ok"], json.dumps(d.get("error"), ensure_ascii=False))
+        d = loom("db", "query", "--instance", "rc", "--sql", "GET after-kill")
+        check("切主后仍读得到", d["ok"] and d["result"]["rows"][0][0] == "1",
+              json.dumps(d.get("error"), ensure_ascii=False))
+        d = loom("db", "scan", "--instance", "rc", "--node", "0", "--count", "10")
+        check("db.scan 仍按 3 个分片枚举", d["ok"] and d["result"]["nodes"] == 3,
+              str(d["result"]["nodes"]) if d["ok"] else json.dumps(d["error"], ensure_ascii=False))
+        keys, err = scan_all()
+        check("db.scan 全量仍能扫完", err is None, json.dumps(err, ensure_ascii=False))
+        if keys is not None:
+            total = sum(int(rc(m, "dbsize")) for m in masters())
+            check("扫到的键数 == 各主节点 dbsize 之和", len(keys) == total,
+                  "scan=%d dbsize=%d" % (len(keys), total))
 
 print("\n=== 汇总：%d 项失败" % len(fails))
 for f in fails:
