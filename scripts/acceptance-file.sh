@@ -40,6 +40,9 @@ bad() {
   fi
 }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+# skip：没有条件验的项，与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
+skipped=0
+skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
 
 # assert <desc> <want_exit> <want_substr> [<want_stderr_substr>] -- <cmd...>
 # 失败时把 stderr 一起带进 annotation —— 真后端失败的原因几乎总是写在 stderr。
@@ -178,6 +181,15 @@ if [[ "$code" == "5" && ( "$err" == *"authenticate"* || "$out" == *"authenticate
 else
   bad "5.2 密码错" "exit=$code | $(printf '%s' "$out" | head -c 400) | stderr: $(printf '%s' "$err" | head -c 400)"
 fi
+
+# 5.3 权限拒绝 → 7：需要一台"能登录、但目录不可读"的 sshd（root 属主 700）。
+# CI 会在容器里建好这个目录并导出 SFTP_DENIED_DIR；没有就 SKIP——"没验"不冒充"验过"。
+if [[ -n "${SFTP_DENIED_DIR:-}" ]]; then
+  assert "5.3 目录无权（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
+    L file list --instance app --path "$SFTP_DENIED_DIR"
+else
+  skip "5.3 目录无权 → exit 7" "未提供 SFTP_DENIED_DIR"
+fi
 if [[ "$out" != *"CONNECT_FAILED: "* ]]; then
   ok "5.3 message 不带错误码前缀"
 else
@@ -208,6 +220,6 @@ if [[ "$out" == *'"entries":[]'* ]]; then ok "7.2 目录已空"; else bad "7.2 �
 
 # ---------- 汇总 ----------
 printf '\n\033[1m====== 结果（file-sftp）======\033[0m\n'
-printf '  PASS: %d\n  FAIL: %d\n' "$pass" "$fail"
+printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
 if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
 printf '\n\033[32m验收通过：file-sftp 与真实 sshd 闭环\033[0m\n'

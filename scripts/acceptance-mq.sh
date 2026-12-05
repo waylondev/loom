@@ -353,6 +353,11 @@ case "$MODE" in
       L mq publish --instance plain-as-scram --topic "$TOPIC" --value probe
     ;;
   mqtt-auth)
+    # 通配符出现在**发布**主题里是 MQTT 协议违规：broker 直接断连。
+    # 它既不是"连不上"也不是"没权限"，所以必须是 GENERIC(1) + paho 原文——
+    # 也证明宿主没有替 broker 判协议（没有把协议违规改写成参数错误）。
+    assert "5.0 通配符主题发布 → exit 1 GENERIC（broker 拒绝）" 1 '"code":"GENERIC"' -- \
+      L mq publish --instance app --topic "$TOPIC/#" --value probe
     assert "5.1 错密码 → exit 5 + 原文含 not authorized" 5 "uthoriz" -- \
       L mq publish --instance bad-pass --topic "$TOPIC" --value probe
     assert "5.2 匿名被拒（allow_anonymous=false 真实生效）" 5 "uthoriz" -- \
