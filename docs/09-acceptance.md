@@ -1987,6 +1987,22 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **环境记录**：`mysqld --skip-name-resolve` 会让 `127.0.0.1` 不再映射到 `root@localhost`，本机 root 免密登录随之变成 `1045`；要让 `mysql` 实例可用，起动时**不能**带该参数。PG 侧这台机器的 `pg_hba` 首行是 `trust`，口令错也连得上（`exit 0`）——要复现 28P01 必须给目标角色单独加一条 `scram-sha-256` 规则并 `pg_reload_conf()`。
 
+**超时（exit 6）真机**：本机 PG 17.2，`db query -i pg --sql "select pg_sleep(8)" --timeout 2s` → **2.2s 返回 `exit 6 TIMEOUT`**，message `rpc call Invoke cancelled (soft cancel honoured)`（超时没有"目标系统原文"可透传，这条文本由宿主 SDK 产生，属 §5.5 的既定语义）；对照 `select pg_sleep(0.2) --timeout 5s` → `exit 0`、`rows:[""]`，证明 6 不是"慢"而是"到点"。未落的类别：`exit 6` **不会**被降级成 1（GENERIC）或 5（CONNECT_FAILED）——`queryErr` 只在拿到驱动错误时参与分类，取消路径根本走不到那里。
+
+**证据矩阵（每个错误码 × 每个后端；"真机"=打过真实服务端，"单测"=只有类型正反例，"CI"=由 acceptance 脚本在 CI 里真跑，"—"=该插件不产生这个码）**：
+
+| 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
+|---|---|---|---|---|---|---|---|---|
+| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | —（无 e2e 脚本） |
+| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | 单测 | CI（越界是 3） | 单测 |
+| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（认证失败） | 单测 |
+| 6 TIMEOUT | 真机（本机 pg_sleep） | 单测（同一条宿主取消路径） | 未验（无可控慢语句） | 未验 | 单测 | 未验 | 未验 | 单测 |
+| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | 单测（`*sftp.StatusError`） | —（403 归 5） |
+
+`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
+
+**CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
