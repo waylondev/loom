@@ -344,14 +344,10 @@ case "$MODE" in
     fi
     # 5.3 我方 --timeout 先到 → 6：`--wait 5s` 远大于 `--timeout 1s`，只有"我们的时钟到了"
     # 这一种可能。插件侧不许把它报成"窗口里没有消息"（ADR-078 的同一原则在 MQ 上的形态）。
-    if [[ "$DRIVER" == "kafka" ]]; then
-      # kafka 多分区 topic 无组消费会被拒绝（BAD_ARGUMENT），所以给一个一次性组名。
-      assert "5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
-        L mq consume --instance app --topic "$TOPIC" --group "loom-timeout-$$" --wait 5s --timeout 1s
-    else
-      assert "5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
-        L mq consume --instance app --topic "$TOPIC" --wait 5s --timeout 1s
-    fi
+    # 不给 --group：本 topic 单分区（4.1 断言 count:1），无组消费合法；新组名会先撞
+    # `[15] Group Coordinator Not Available`（`__consumer_offsets` 尚未建好），那是 5 不是 6。
+    assert "5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
+      L mq consume --instance app --topic "$TOPIC" --wait 5s --timeout 1s
     ;;
   kafka-sasl)
     # 不给 tls_ca：真 TLS 握手必须因为证书链不可信而失败（证明 tls_ca 不是摆设）。
