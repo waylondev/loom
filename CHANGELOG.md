@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.4.1 — Kafka「broker 暂时没就绪」归 `CONNECT_FAILED`（ADR-075）（2026-12-05）
+
+> 版本：宿主 `0.4.0` → `0.4.1`（仅为与插件同步发版）；插件 `mq-kafka 0.4.0` → `0.4.1`，其余插件零改动。
+
+- **修错误类别**：新建 KRaft broker 首次组消费真机返回 `[15] Group Coordinator Not Available`，
+  修复前信封是 `GENERIC` / exit 1——message 是原文，但类别告诉 agent"别再试了"，而它其实几秒后就自愈。
+  现在 15/16/14/5/6/80/41/19/20 这一**窄集合**归 `CONNECT_FAILED` / exit 5（03 §3.1 里 exit 5 即"重试有意义"），
+  原文一个字不改（I4）。
+- **为什么不直接用 `kafka.Error.Temporary()`**：kafka-go 把协议 retriable 集合整体实现进它，
+  含 `UnknownTopicOrPartition`(3)、`InvalidMessage`(1)——那是"你要的东西不存在 / 请求写错"，
+  归 exit 5 等于把参数错伪装成服务抖动。语义错仍如实 `GENERIC`。
+- **顺带修掉的真机缺陷**：`probeGroupAccess` 首版把 `describeGroups` 已分类的错误又包了一层，
+  实测把 15 从 exit 5 降回 exit 1，还往 message 塞了 `CONNECT_FAILED: ` 前缀。现在 `fail` 对
+  `PluginError` 直接透传（错误只处理一次）。
+- **测试**：`plugins/mq-kafka/retriable_test.go`（九个可重试码含包装形态 / 四个语义码保持 `GENERIC` /
+  授权优先 / 二次包装守卫）。
+- **真机验证**（`docs/09-acceptance.md`「Kafka 错误类别」）：全新数据目录的 KRaft 单节点，端口一开即抢窗口，
+  15 与 16 都是 exit 5 + 原文；`[3] Unknown Topic Or Partition` 仍是 exit 1 `GENERIC`；
+  publish / consume --group / groups 正常路径同日复跑通过。
+
 ## v0.4.0 — 误用即报错：宿主不再静默修正调用方输入（ADR-074）（2026-12-05）
 
 > **破坏性变更（有意）**：以前"能跑"的几类错误写法现在返回 `BAD_ARGUMENT` + exit 2。

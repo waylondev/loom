@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.4.0"
+	version    = "0.4.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -811,6 +811,9 @@ func (c *conn) lastOffset(ctx context.Context, topic string, partition int) (int
 func (c *conn) probeGroupAccess(ctx context.Context, group string) error {
 	addr := kafka.TCP(c.brokers...)
 	cl := kafka.Client{Addr: addr, Transport: c.transport()}
+	// describeGroups/coordAddr 返回的已经是分类好的 PluginError（15 在那里就归了
+	// CONNECT_FAILED），这里不能再包一层——包了会把 5 降回 GENERIC，并把
+	// "CONNECT_FAILED: " 前缀塞进 message（真机已实测到这个双重包装）。
 	resp, err := describeGroups(ctx, &cl, addr, group)
 	if err != nil {
 		return err
@@ -850,11 +853,48 @@ func authzErr(err error) bool {
 	return false
 }
 
-// fail 把驱动错误映射成信封错误：授权拒绝 → AUTHORIZATION_FAILED，其余按调用点给的默认码。
-// message 始终是驱动原文（I4）。
+// retriableErr 判断是否是 broker「暂时没就绪」的错误——重试有意义，不是调用方写错了。
+//
+// 为什么不用 `kafka.Error.Temporary()`：协议把 retriable 定得很宽，连
+// `UnknownTopicOrPartition`(3)、`InvalidMessage`(1) 都在里面。那些是"你要的东西不存在 /
+// 请求语义不对"，重试不会变好；按 CONNECT_FAILED 报 exit 5 会把"参数/语义错"伪装成
+// "服务抖动"。因此这里只收**拓扑与协调器尚未就绪**这一类，集合就在本函数里，不扩散成
+// 通用分类器（ADR-075）。
+func retriableErr(err error) bool {
+	var e kafka.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e {
+	case kafka.GroupCoordinatorNotAvailable, // 15：新建/重启 broker 首次组请求（__consumer_offsets 未就绪）
+		kafka.NotCoordinatorForGroup,       // 16：协调器搬了家
+		kafka.GroupLoadInProgress,          // 14：组正在 rebalance
+		kafka.LeaderNotAvailable,           // 5：分区还没选出 leader
+		kafka.NotLeaderForPartition,        // 6：leader 换了
+		kafka.PreferredLeaderNotAvailable,  // 80：首选 leader 未回归
+		kafka.NotController,                // 41：controller 换了
+		kafka.NotEnoughReplicas,            // 19：ISR 不足
+		kafka.NotEnoughReplicasAfterAppend: // 20：写入后 ISR 仍不足
+		return true
+	}
+	return false
+}
+
+// fail 把驱动错误映射成信封错误：授权拒绝 → AUTHORIZATION_FAILED(7)，
+// broker 暂时没就绪 → CONNECT_FAILED(5)，其余按调用点给的默认码。
+// message 始终是驱动原文（I4）——分类只决定 exit_code，不改写一个字。
 func fail(def types.ErrorCode, err error) error {
-	if authzErr(err) {
+	// 错误只处理一次：已分类的 PluginError 原样上行。否则一次双重包装就会让
+	// 5 变回 1，并把 "CONNECT_FAILED: " 前缀塞进 message（I4 保真）。
+	var pe *types.PluginError
+	if errors.As(err, &pe) {
+		return err
+	}
+	switch {
+	case authzErr(err):
 		return types.E(types.ErrAuthorizationFailed, err.Error())
+	case retriableErr(err):
+		return types.E(types.ErrConnectFailed, err.Error())
 	}
 	return types.E(def, err.Error())
 }

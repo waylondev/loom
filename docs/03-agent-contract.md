@@ -113,7 +113,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 `GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`AUTHORIZATION_FAILED`（exit 7，ADR-066）、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
 
 **`AUTHORIZATION_FAILED` 与 `CONNECT_FAILED` 的分界**：两者的处置动作不同，因此不能合并。
-`CONNECT_FAILED` 覆盖"连不上"与"凭据不对"（PG `28P01`、MySQL `1045`、Redis `NOAUTH`/`WRONGPASS`、SFTP 认证失败、TLS/SASL 失败）——换凭据或查网络后**重试有意义**；
+`CONNECT_FAILED` 覆盖"连不上"、"凭据不对"（PG `28P01`、MySQL `1045`、Redis `NOAUTH`/`WRONGPASS`、SFTP 认证失败、TLS/SASL 失败）与"目标系统**暂时没就绪**"（Kafka `[15]`/`[16]`/`[14]`/`[5]`/`[6]`/`[80]`/`[41]`/`[19]`/`[20]`，见 ADR-075）——换凭据、查网络或**稍后重试**有意义；
 `AUTHORIZATION_FAILED` 只覆盖"连接与认证都成功、目标系统说这个身份不许做这件事"（PG `42501`、MySQL `1044/1142/1143/1227`、Redis `NOPERM`、Oracle `ORA-01031`、Kafka `*_AUTHORIZATION_FAILED`、SFTP `SSH_FX_PERMISSION_DENIED`）——**重试永远不会好**，agent 应换身份、降操作或去请人授权。
 `message` 仍是目标系统原文（I4）；分类只在插件里做，词汇只在 `sdk/types` 定义一次。
 
