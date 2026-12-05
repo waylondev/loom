@@ -2067,6 +2067,17 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 本次未做的自检 | 同 v0.4.3：`objects.githubusercontent.com` 仍被重置，**没有**下载资产做 sha256 与解包核对 |
 | 内容口径 | 宿主变化只有版本常量；`mq-kafka` 0.4.2、`mq-mqtt` 0.2.1 携带 ADR-078（"没跑完"不再报成功） |
 
+## v0.4.5 发布（2026-12-05）
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.4.5` → commit `6da06af`（同批还有 `61d3107` 宣传落地页、`504e464` ADR-079、`04484f4` 插件修复） |
+| 发布前 CI | run `47525854774`：十三 job 全绿（含 `e2e-backends` / `e2e-mq` / `e2e-http` / `e2e-file` 跑的是带 `[E<码>]` 标记的新脚本） |
+| release 流水线 | run `47526402769`：五个 package job + publish 全 success |
+| 资产 | linux/amd64 66,242,865 B、linux/arm64 59,884,078 B、darwin/amd64 67,400,695 B、darwin/arm64 62,418,774 B、windows/amd64 67,880,485 B、`SHA256SUMS.txt` 483 B |
+| 版本注入 | 每个 package job 里 `loom version` grep `"version":"0.4.5"`；注入失败即 fail |
+| 本次未做的自检 | 同前两轮：`objects.githubusercontent.com` 仍被重置，**没有**下载资产做 sha256 与解包核对 |
+| 内容口径 | 宿主变化只有版本常量；`mq-kafka` 0.4.3 / `mq-mqtt` 0.2.2 / `db-{mysql,postgres,oracle}` 0.1.4 / `db-redis` 0.5.3 携带 ADR-079 |
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
