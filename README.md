@@ -293,7 +293,7 @@ $env:KAFKA_PASSWORD='...'
 > 实测首次读到消息在 ~4s。`--wait` 小于该窗口会出现"有消息但这次没读到"——把 `--wait` 放到 10s 以上。
 > **看组、看积压**：`mq groups`（列组）/ `mq groups --group g`（状态、成员分配、逐分区 `committed`/`last`/`lag`）。
 > `lag` 在"该分区从未提交"时为 `null`：组会按 `auto.offset.reset` 从最早或最晚开始，报 0 或报全额都是假数。
-> 出参 `offsets` 只含**有已提交位点**的分区（Kafka `OffsetFetch` 语义），`total_lag` 是已提交部分的积压。
+> 出参 `offsets` **按 topic 的真实分区逐行出**：从未提交的分区是 `committed:-1` / `lag:null`（不是「没有这一行」），`total_lag` 只累加已知的 lag。
 > `mq offsets` 的 `available` = `last - first`（末 offset 是下一次写入位置，不含）。
 > **大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页即可读完任意大小文件。
 > 未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。

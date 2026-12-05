@@ -971,7 +971,7 @@ instances:
   - **把 `groups` 与 `detail` 拆成两个能力**：同一份数据两种投影，拆开等于把"组清单"和"组详情"两份 schema 各写一遍。
 - **归属**（§6.1.1）：组协议语义（ListGroups/DescribeGroups/OffsetFetch/LogOffsets）属 kafka-go；参数映射、出参映射、排序、lag 计算属插件；宿主零改动。
 - **代价与边界**：
-  1. `offsets` 只含**有已提交位点**的分区（Kafka `OffsetFetch` 语义），从未提交的分区不出现——`total_lag` 是"已提交部分"的 lag，不是"全部消息量"。
+  1. `offsets` 的行集**以 topic 的真实分区为准**（ADR-070 修正）：从未提交的分区照样出行、`committed:-1` / `lag:null`；`total_lag` 只累加**已知**的 lag，不是"全部消息量"。
   2. `mq.groups` 走 `kafka.Client`，安全层由 `Transport{Dial: dialer.DialFunc, TLS, SASL}` 复用与 `Reader/Writer` **同一份** TLS/SASL 事实（不是另配一套）。
   3. **组消费有启动延迟**：broker 的 `group.initial.rebalance.delay.ms`（默认 3000ms）决定新组首次分配的等待，实测首次读到消息在 ~4s；`--wait` 小于该窗口会出现"有消息但这次没读到"。这是 broker 语义，loom 不改写、不隐藏。
 - **实测**：见 `docs/09-acceptance.md`「Kafka 消费组与 broker 级 ACL 真实验证」。
@@ -1044,6 +1044,34 @@ instances:
 - **冲突处理**：同一个键同时出现在 `path` 与 `--query` 里 → `BAD_ARGUMENT` 点名该键。不静默择一：谁优先都是我们替 agent 做的决定，而 agent 无从得知。
 - **归属**（§6.1.1）：URL 语法属 `net/url`（三方库），切分点属插件（`http` 的入参语义），宿主零改动。
 - **回归**：`TestPathQueryIsParsedNotEncoded`（真发一次，断言服务端看到的 `Path` 与 `RawQuery`）、`TestPathQueryConflictRejected`、`TestPathFragmentRejected`。
+
+### ADR-069 `mq:publish` 的分区选择交给库的分区器；无组消费不再静默只读一个分区
+
+- **背景**：真机（Kafka 4.4.0 KRaft + `StandardAuthorizer`，topic 3 分区）上连发 8 条**带不同 key** 的消息，`partition` 全是 `0`。查代码：`publish` 直接 `DialLeader(..., c.partition)`，而 `partition` 是 **instance 配置**、零值 `0`——于是「没配分区」被当成了「钉死 0 号分区」，`--key` 只写进消息头、从不参与分区选择。同一个零值在同一份代码里还决定了 `consume` 的读法：`ReaderConfig.Partition` 的零值也是 `0`，kafka-go 的**非组 Reader 只能读一个分区**，所以 `mq consume --topic <3 分区>` 会安静地只读 0 号分区，另两个分区一字节都读不到。
+- **为什么必须修**：这是两处**静默错误**。① 分区选择失效：所有消息挤一个分区（热分区）、`key` 的「同 key 有序」不再由分区器保证，吞吐与语义双输，而信封里 `ok:true` 看不出任何异常。② 无组消费只读一个分区：agent 拿到的是「这个 topic 只有这些消息」，而不是「你只读了一个分区」——按 §1.1 与 I5 的口径，这属于「把取不到包装成就是这样」。
+- **决策 1（publish）**：分区由**库的分区器**选（`kafka.Murmur2Balancer` = Java 客户端默认分区器，与 librdkafka `murmur2` 兼容），分区集合取 topic 的**真实分区清单**（`ReadPartitions`）。**不在插件里自研哈希**（§4）。显式配置了 `partition` 时仍是定点写——那是「我就要写这个分区」的明确指令，不是默认值。
+- **决策 2（空 key）**：没给 `key` 时 `msg.Key` 必须是 `nil`，不能是空切片。分区器把 `nil` 当「无 key」（随机/粘性），把空切片当「有 key 且为空」（固定哈希到同一分区）——后者会让所有无 key 消息又挤回一个分区。真机验证：8 条无 key 消息落在 0/1/2 三个分区上。
+- **决策 3（consume）**：无组且未显式配置 `partition` 时，先读 topic 的真实分区数——**单分区**直接读（无歧义，`loom mq consume --topic t` 的常见用法不变）；**多分区**返回 `BAD_ARGUMENT`，并点名两条出路（给 `--group` 走组位置覆盖全部分区，或在 instance 配置 `partition`）。理由：kafka-go 的非组 Reader 没有「读全部分区」这一档（其文档把 `Partition` 与 `GroupID` 视为互斥），自研多分区 Reader 属 §4 禁止的复刻，而**静默读一个分区**是最差的第三种选择。
+- **为什么不是别的**：
+  - **在插件里实现 murmur2**：库已提供且与 Java 兼容，自研即违反 §4，且哈希一旦与官方不一致，跨客户端的分区归属就永久漂移。
+  - **无组时自起一个临时消费组去读全部分区**：那会真的在 broker 上创建组、提交位点，把一次「读一下」变成「改变了集群状态」——读操作不该有副作用（同 ADR-063 对 `mq.groups` 的取舍）。
+  - **保持只读 0 号分区、只加一条 warning**：warning 不会阻止 agent 把结果当成全集，等于把静默错误降级成「提示过的静默错误」。
+- **归属**（§6.1.1）：分区器与 Reader 语义属 kafka-go；「哪个入参决定哪条路线」「多种可能时该报错还是该猜」属插件；宿主零改动。
+- **代价与边界**：`publish` 多一次 Metadata 往返（真机 +30~120ms）；多分区 topic 上「无组快速读一眼」不再可用，必须给组或分区——这是**用一次显式报错换掉一次静默漏读**。
+- **回归**：`TestPickPartitionStable`（同 key 不漂移）、`TestPickPartitionSpread`（keyed 消息真的分散）、`TestPickPartitionInRange`（分区必来自给定集合）、`TestReaderConfigPosition` 增补「未配置 partition 不得被当成显式 0」。真机记录见 `docs/09-acceptance.md`「Kafka 分区语义与消费组可观测（v0.2.8）」。
+
+### ADR-070 组授权拒绝不许伪装成空批；`mq.groups` 的行集以真实分区为准
+
+- **背景**：真机上对一个**没有 group READ 权限**的组发起 `mq consume --group g`，结果是 `ok:true` + `count:0`——看起来「这个组没积压」。实际是 kafka-go 的组 Reader 把 `JoinGroup` 的 `GROUP_AUTHORIZATION_FAILED` 吞在后台重试里，直到 `--wait` 窗口结束，对外只剩「没有消息」。同一时刻 `mq groups --group g` 对同一个组能正确报 `AUTHORIZATION_FAILED`（exit 7）。顺带暴露第二处：`mq groups --group` 的 `offsets` 行集来自 `OffsetFetch` 的返回，而 `OffsetFetch` **不返回从未提交过的分区**，于是「该分区没提交」被表示成「没有这一行」——`lag:null` 这一分支在真机上根本构造不出来，`total_lag` 也被读成「这个组没积压」。
+- **决策 1（组消费前置一次组状态）**：`consume` 在 `group != ""` 时先向**组协调者**要一次 `DescribeGroups`，把授权/不存在这类错误在**建立 Reader 之前**变成信封错误（`fail()` 的授权映射照旧 → `AUTHORIZATION_FAILED`，exit 7）。这一步不做任何判定，只把 broker 的答案搬上来；组不存在（`Dead`）不报错，因为「第一次读一个新组」是正常路径。
+- **决策 2（行集以真实分区为准）**：`mq groups --group` 先取 `OffsetFetch` 的已提交位点（作查找表），再对每个 topic 取 `ReadPartitions` 的**完整分区清单**出行：未提交的分区 `committed:-1`、`lag:null`；`total_lag` 只累加**已知**的 lag。给了 `--topic` 而该组在该 topic 上一个分区都没提交过时，也如实出行（全 `null`），而不是给一个空数组。
+- **为什么不是别的**：
+  - **在 Reader 上挂 ErrorLogger 把后台错误转成信封**：kafka-go 的 logger 只写日志，救不了「信封已经 ok」。前置一次组状态是用库的公开 API 把事实问出来，不是拦截后台日志。
+  - **保留「只出有提交的行」**：那是把 `lag:null` 声明成永不可达的死分支，同时让 agent 把「不知道」读成「没问题」——与 ADR-063 决策 2 的初衷（报假数不如报 null）自相矛盾。
+  - **组消费前不做探针**：那就得接受「授权失败 == 空批」，直接违反 I3（错误可判）。
+- **归属**：`DescribeGroups`/`OffsetFetch`/`ReadPartitions` 属 kafka-go；何时探针、行集取谁的并集、null 怎么表达属插件；宿主零改动。
+- **代价**：组消费每次多一次往返（真机 ~30–80ms）；`mq groups --group --topic` 多一次 Metadata。授权被拒时立刻返回 7，比原先「等满窗口再返回空」快得多。
+- **回归**：`mq consume --group <无权限组>` → exit 7 + broker 原文；`mq groups --group` 在「部分提交 / 全未提交 / 单分区」三种情形下都出满行，`lag` 分别为 `数 / null / null`。真机记录见 `docs/09-acceptance.md`「Kafka 分区语义与消费组可观测（v0.2.8）」。
 
 ## 6. 架构对需求的覆盖自查
 
