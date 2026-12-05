@@ -2001,7 +2001,12 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项本次之前只有"手动跑过一次"，现在起由 `e2e-backends` / `e2e-oracle` 每次 push 重跑。
 
-**CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。
+**CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。
+
+两条**踩过一次才知道**的 fixture 事实（不是产品缺陷，是"要让被测代码撞到对的那道墙"）：
+
+- MySQL 的低权限账号只给 `USAGE` 时，DSN 带库名连上去就先被 **1044**（`Access denied for user … to database`）挡住——那属于"连不上"（5），根本走不到表级检查。必须给一个与 SELECT 无关的库级权限（本次 `CREATE TEMPORARY TABLES ON loom.*`），才会得到 1142 → 7。
+- Redis 的低权限账号用 `ACL SETUSER … +get +ping` 建；`SET` 才会命中 `NOPERM`。若给了 `+@all` 就退化成"什么都通过"，测不到 7。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
