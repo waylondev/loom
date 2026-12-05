@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.3"
+	version    = "0.1.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -344,9 +344,10 @@ func queryErr(op string, err error) error {
 			return types.E(types.ErrConnectFailed, msg)
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		// 宿主时钟到了，不是"连不上"：DeadlineExceeded 也满足 net.Error，必须先判。
-		return types.E(types.ErrTimeout, msg)
+	if code := types.CtxCodeOf(err); code != "" {
+		// 宿主时钟/信号到了，不是"连不上"：DeadlineExceeded 也满足 net.Error，必须先判
+		// （ADR-077）；两种结局的判定只有一份（ADR-079）。
+		return types.E(code, msg)
 	}
 	if pgconn.SafeToRetry(err) {
 		return types.E(types.ErrConnectFailed, msg)

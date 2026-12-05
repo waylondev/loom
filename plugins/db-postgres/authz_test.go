@@ -60,4 +60,9 @@ func TestQueryErrConnect(t *testing.T) {
 	if got := queryErr("query", deadline).(*types.PluginError).Code; got != types.ErrTimeout {
 		t.Errorf("DeadlineExceeded → %s，期望 TIMEOUT", got)
 	}
+	// 取消不是超时：Ctrl-C 打断与"我们自己等不及"必须是两句话（ADR-079）。
+	cancelled := fmt.Errorf("query: %w", context.Canceled)
+	if got := queryErr("query", cancelled).(*types.PluginError).Code; got != types.ErrCancelled {
+		t.Errorf("Canceled → %s，期望 CANCELLED", got)
+	}
 }

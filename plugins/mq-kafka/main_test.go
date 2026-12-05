@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,36 @@ func TestNextOffsetCursor(t *testing.T) {
 	}
 	if got := cursor(&n7, 11, 5); got != 12 {
 		t.Errorf("有批 → 最后一条+1，got %d", got)
+	}
+}
+
+// TestCtxCut 是 ADR-079 的回归点：`describeGroups` 的重试等待旧代码一律给
+// TIMEOUT，于是 Ctrl-C 打断 `mq groups` 会被谎报成"超时"；`connErr` 旧代码把
+// 驱动返回的 deadline 直接归 5，把"我们等不及了"说成"连不上"。
+func TestCtxCut(t *testing.T) {
+	live := context.Background()
+	if err := ctxCut(live, "describeGroups retry"); err != nil {
+		t.Fatalf("ctx 仍活着却报错：%v", err)
+	}
+
+	dl, cancelDl := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer cancelDl()
+	if got := types.FromError(ctxCut(dl, "describeGroups retry")).Code; got != types.ErrTimeout {
+		t.Fatalf("到期 → TIMEOUT，got %s", got)
+	}
+
+	cancelled, cancel := context.WithCancel(live)
+	cancel()
+	if got := types.FromError(ctxCut(cancelled, "describeGroups retry")).Code; got != types.ErrCancelled {
+		t.Fatalf("取消 → CANCELLED（旧代码这里是 TIMEOUT），got %s", got)
+	}
+
+	// connErr：网络错误里的 ctx 结局优先。
+	if got := types.FromError(connErr(fmt.Errorf("read tcp: %w", context.DeadlineExceeded))).Code; got != types.ErrTimeout {
+		t.Fatalf("驱动包住 deadline → TIMEOUT，got %s", got)
+	}
+	if got := types.FromError(connErr(context.Canceled)).Code; got != types.ErrCancelled {
+		t.Fatalf("错误链里的 canceled → CANCELLED，got %s", got)
 	}
 }
 

@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.4.2"
+	version    = "0.4.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -445,14 +445,37 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 // parentCtxErr 区分两种"到点"：`--wait` 窗口用完（空批是事实，返回 nil 让调用方正常收尾）
 // 与宿主 `--timeout`/信号到了（这一批没取完，不能报成功——ADR-078）。判定看**父 ctx**，
 // 不看 readCtx：readCtx = WithTimeout(parent, wait)，它自己的到期才是"窗口用完"。
+// 判定本身来自共享面（ADR-079）；文案留在现场。
 func parentCtxErr(ctx context.Context) error {
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	switch types.CtxCode(ctx) {
+	case types.ErrTimeout:
 		return types.E(types.ErrTimeout, "consume window cut short by --timeout: batch incomplete")
-	case errors.Is(ctx.Err(), context.Canceled):
+	case types.ErrCancelled:
 		return types.E(types.ErrCancelled, "consume cancelled by signal: batch incomplete")
 	}
 	return nil
+}
+
+// ctxCut 是"我方时钟/信号到了、这件事没做完"的统一出口（ADR-079）：
+// 到期 → 6，取消 → 1。ctx 仍活着时返回 nil，调用方继续自己的等待。
+func ctxCut(ctx context.Context, what string) error {
+	switch types.CtxCode(ctx) {
+	case types.ErrTimeout:
+		return types.E(types.ErrTimeout, what+": --timeout reached before it finished")
+	case types.ErrCancelled:
+		return types.E(types.ErrCancelled, what+": cancelled by signal before it finished")
+	}
+	return nil
+}
+
+// connErr 是网络错误的统一出口：先问 ctx 结局（ADR-077 的同类现场——驱动返回的
+// `context.DeadlineExceeded` 也满足 net.Error，直接归 5 就把"我们等不及了"说成
+// "连不上"；Canceled 则会被说成连接失败），其余才归 CONNECT_FAILED。
+func connErr(err error) error {
+	if code := types.CtxCodeOf(err); code != "" {
+		return types.E(code, err.Error())
+	}
+	return fail(types.ErrConnectFailed, err)
 }
 
 // publish 发布单条消息。
@@ -766,7 +789,8 @@ func describeGroups(ctx context.Context, cl *kafka.Client, addr net.Addr, group 
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, types.E(types.ErrTimeout, ctx.Err().Error())
+				// 旧代码这里一律给 TIMEOUT：Ctrl-C 打断 `mq groups` 会被谎报成"超时"。
+				return nil, ctxCut(ctx, "describeGroups retry cut short")
 			case <-time.After(300 * time.Millisecond):
 			}
 		}
@@ -776,7 +800,7 @@ func describeGroups(ctx context.Context, cl *kafka.Client, addr net.Addr, group 
 		}
 		resp, derr := cl.DescribeGroups(ctx, &kafka.DescribeGroupsRequest{Addr: caddr, GroupIDs: []string{group}})
 		if derr != nil {
-			return nil, fail(types.ErrConnectFailed, derr)
+			return nil, connErr(derr)
 		}
 		last = resp
 		if len(resp.Groups) == 0 || !errors.Is(resp.Groups[0].Error, kafka.NotCoordinatorForGroup) {
@@ -799,7 +823,7 @@ func coordAddr(ctx context.Context, cl *kafka.Client, addr net.Addr, group strin
 		KeyType: kafka.CoordinatorKeyTypeConsumer,
 	})
 	if err != nil {
-		return nil, fail(types.ErrConnectFailed, err)
+		return nil, connErr(err)
 	}
 	if resp.Error != nil {
 		return nil, fail(types.ErrGeneric, resp.Error)
