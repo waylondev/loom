@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -52,5 +54,10 @@ func TestQueryErrConnect(t *testing.T) {
 	lookalike := errors.New(`syntax error at or near "connection"`)
 	if got := queryErr("query", lookalike).(*types.PluginError).Code; got != types.ErrGeneric {
 		t.Errorf("文本相似的语义错 → %s，期望 GENERIC", got)
+	}
+	// deadline 也满足 net.Error（Timeout()==true），但那是宿主时钟到了 → TIMEOUT，不是连不上。
+	deadline := fmt.Errorf("query: %w", context.DeadlineExceeded)
+	if got := queryErr("query", deadline).(*types.PluginError).Code; got != types.ErrTimeout {
+		t.Errorf("DeadlineExceeded → %s，期望 TIMEOUT", got)
 	}
 }

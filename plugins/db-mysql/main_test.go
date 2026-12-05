@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
@@ -61,6 +62,8 @@ func TestQueryErrClassify(t *testing.T) {
 		{"table-not-exist", &mysql.MySQLError{Number: 1146, Message: "Table 'db.x' doesn't exist"}, types.ErrGeneric},
 		// 关键回归：长得像连接错误的**文本**不再决定分类（以前按子串猜）。
 		{"text-lookalike", errors.New("dial tcp 127.0.0.1:3306: connect: connection refused"), types.ErrGeneric},
+		// deadline 也满足 net.Error（Timeout()==true），但那是宿主时钟到了 → TIMEOUT，不是连不上。
+		{"deadline", fmt.Errorf("query: %w", context.DeadlineExceeded), types.ErrTimeout},
 	}
 	for _, c := range cases {
 		pe, ok := queryErr(c.err).(*types.PluginError)

@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.5.1"
+	version    = "0.5.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -722,6 +722,10 @@ func (i *impl) pipeline(ctx context.Context, instanceID string, params map[strin
 	}
 	if _, xerr := pipe.Exec(ctx); xerr != nil {
 		// Exec 返回第一条命令的错误；网络层错误才是整批失败，命令级错误逐条回报。
+		// deadline 到了（ctx 取消）也不算"连不上"，交给宿主归 TIMEOUT。
+		if errors.Is(xerr, context.DeadlineExceeded) {
+			return nil, types.E(types.ErrTimeout, xerr.Error())
+		}
 		var ne net.Error
 		if errors.As(xerr, &ne) {
 			return nil, types.E(types.ErrConnectFailed, xerr.Error())
@@ -786,6 +790,10 @@ func classify(err error) error {
 		return types.E(types.ErrConnectFailed, err.Error())
 	}
 	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) {
+		// 宿主时钟到了，不是"连不上"：DeadlineExceeded 也满足 net.Error，必须先判。
+		return types.E(types.ErrTimeout, err.Error())
+	}
 	if errors.As(err, &ne) {
 		return types.E(types.ErrConnectFailed, err.Error())
 	}

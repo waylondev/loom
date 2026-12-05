@@ -664,15 +664,8 @@ jobs:
           docker logs loom-sftp || true
           exit 1
 
-      # 授权拒绝（7）要一台"能登录、但目录读不了"的真实 sshd：root 属主 + 0700。
-      - name: create unreadable dir (CI only, 供授权拒绝验收)
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker exec -u 0 loom-sftp sh -c \
-            'mkdir -p /home/loom/upload/secret && chown 0:0 /home/loom/upload/secret && chmod 700 /home/loom/upload/secret'
-          docker exec -u 0 loom-sftp ls -ld /home/loom/upload/secret
-
+      # 授权拒绝（7）不再靠容器预建目录：那会在 atmoz entrypoint 之前 mkdir，
+      # 把 /upload 建成 root 属主（首跑实测）。改由脚本自己 mkdir + chmod 000。
       - name: sftp acceptance (write / open 分块 / stat / mkdir / chmod / rename / 边界 / 错误原文 / 协议)
         shell: bash
         env:

@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -319,6 +319,10 @@ func queryErr(err error) error {
 			"12154", "12514", "12541", "12545", "12560", "12571":
 			return types.E(types.ErrConnectFailed, msg)
 		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// 宿主时钟到了，不是"连不上"：DeadlineExceeded 也满足 net.Error，必须先判。
+		return types.E(types.ErrTimeout, msg)
 	}
 	var ne net.Error
 	if errors.As(err, &ne) {

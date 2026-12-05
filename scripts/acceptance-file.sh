@@ -182,11 +182,15 @@ else
   bad "5.2 密码错" "exit=$code | $(printf '%s' "$out" | head -c 400) | stderr: $(printf '%s' "$err" | head -c 400)"
 fi
 
-# 5.3 权限拒绝 → 7：需要一台"能登录、但目录不可读"的 sshd（root 属主 700）。
-# CI 会在容器里建好这个目录并导出 SFTP_DENIED_DIR；没有就 SKIP——"没验"不冒充"验过"。
+# 5.3 权限拒绝 → 7：目录由**自己**建（不依赖外部 fixture），再用 chmod 000 让它读不了。
+# 为什么不用"root 属主 700 的目录"：CI 里那等于在容器 entrypoint 之前 mkdir，
+# 会把 /upload 一起建成 root 属主（首跑实测：drwxr-xr-x root root，后面全挂）。
 if [[ -n "${SFTP_DENIED_DIR:-}" ]]; then
-  assert "5.3 目录无权（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
+  L file mkdir --instance app --path "$SFTP_DENIED_DIR" >/dev/null 2>&1 || true
+  L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 0 >/dev/null 2>&1 || true
+  assert "5.3 目录 mode 000（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
     L file list --instance app --path "$SFTP_DENIED_DIR"
+  L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 448 >/dev/null 2>&1 || true   # 0700 收尾
 else
   skip "5.3 目录无权 → exit 7" "未提供 SFTP_DENIED_DIR"
 fi

@@ -2,6 +2,13 @@
 
 ## 未发布 — 错误分类的证据进 CI（无版本变更）
 
+- **修复（ADR-077）**：`context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"
+  先命中，导致"我方超时"报成 `CONNECT_FAILED`(5)。CI 首次把慢语句 + `--timeout` 变成断言时，
+  MySQL 分支实测为 `exit 5 CONNECT_FAILED / context deadline exceeded`。现在四处分类函数
+  （`db-mysql` / `db-postgres` / `db-oracle` / `db-redis`，含 redis pipeline）先判
+  `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。
+  插件版本：`db-mysql 0.1.2→0.1.3`、`db-postgres 0.1.2→0.1.3`、`db-oracle 0.1.2→0.1.3`、
+  `db-redis 0.5.1→0.5.2`。宿主代码未变。
 - `scripts/acceptance-backend.sh` 新增 **4.5 错误分类**：语义错→`exit 1 GENERIC`、
   慢语句 + `--timeout 1s`→`exit 6 TIMEOUT`、真实低权限账号→`exit 7 AUTHORIZATION_FAILED`、
   真实错口令→`exit 5 CONNECT_FAILED`。没给对应 DSN 的项打印 **SKIP**（独立计数），
@@ -9,6 +16,10 @@
 - `e2e-backends` 为 PG / MySQL / Redis 各建一个只有登录权的账号（`loom_low` /
   `mysql_low` / `redis_low`，Redis 用 ACL 只给 `+get +ping`）；`e2e-oracle` 建 `ora_probe`
   （只有 `CREATE SESSION`）。权限判定全部落在目标系统，插件侧没有任何白名单。
+- `acceptance-mq.sh` 新增 mqtt 5.0：往 `"$TOPIC/#"` 发布（发布主题带通配符是协议违规）→
+  `exit 1 GENERIC` + paho 原文；`acceptance-file.sh` 新增 5.3：目录 `mode 000` →
+  `exit 7 AUTHORIZATION_FAILED`（目录由脚本自己建：CI 预先 mkdir 会在 atmoz entrypoint 之前
+  把 `/upload` 建成 root 属主，首跑实测整条 sftp 验收全挂）。
 - 只为测试基础设施改动，宿主与插件代码、版本号均未变。
 
 ## v0.4.2 — 错误分类只用驱动类型，删掉文本启发式（ADR-076）（2026-12-05）
