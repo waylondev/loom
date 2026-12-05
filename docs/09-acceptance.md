@@ -2036,7 +2036,9 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 仍未做断言的格：`file-sftp` 的 `6`（`pkg/sftp` 没有 ctx 语义，插件无法响应软取消；CLI 层的 6 由宿主宽限期兜底——`sdk/client/client.go:63-73`，插件不参与，所以没有可断言的插件行为）、`http` 的 `1`（只有 `context.Canceled` 才给，要按 Ctrl-C 打断才复现，未做成自动化）。它们标在这里而不是算成"验过"。
 
-**MQ 的两个 `6` 与 ADR-078**：`--wait`（能力语义）与 `--timeout`（宿主契约）都会让 `ctx` 到期，旧代码只看"到期"就返回已取到的批次——CLI 层看到的仍是 6（软取消路径），但**插件在撒谎**（声称窗口里没有消息）。现在插件看父 ctx 区分两者，单测 `TestParentCtxErrIsNotEmptyBatch` 盯插件侧、`acceptance-mq.sh` 5.3 盯 CLI 侧。两者缺一就会出现"测试绿但插件在撒谎"。
+**MQ 的两个 `6` 与 ADR-078**：`--wait`（能力语义）与 `--timeout`（宿主契约）都会让 `ctx` 到期，旧代码只看"到期"就返回已取到的批次——CLI 层看到的仍是 6（软取消路径），但**插件在撒谎**（声称窗口里没有消息）。现在插件看父 ctx 区分两者，单测 `TestParentCtxErrIsNotEmptyBatch` 盯插件侧、`acceptance-mq.sh` 5.3 盯 CLI 侧（run `47520933649` 全绿）。两者缺一就会出现"测试绿但插件在撒谎"。
+
+**第三条 fixture 事实**：给 kafka 的消费断言**随手加一个新组名**，首跑会撞 `[15] Group Coordinator Not Available`——新组第一次用时 `__consumer_offsets` 还没建好（与 ADR-075 同一现场），那是 5 不是 6。本 topic 单分区无组消费合法，所以 5.3 直接不给 `--group`。
 
 **这一格是"测试逼出来的真缺陷"（ADR-077）**：把"慢语句 + `--timeout 1s`"变成断言后，CI 的 MySQL 分支报 `exit 5 CONNECT_FAILED` / `context deadline exceeded`——因为 `context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"先命中。修法是在 `db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline）的分类里先判 `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。PG 分支当时没暴露，只是因为宿主先软取消、没走到驱动错误——**同一个 bug 在两个后端表现不同，是 fixture 的偶然，不是产品的差异**。
 
