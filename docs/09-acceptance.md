@@ -1684,7 +1684,7 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 | 能力 | 状态 | 原因 | 现有覆盖 |
 |---|---|---|---|
-| `db:oracle`（`db.query`/`db.write`/`db.schema`） | **未实测**（2026-12-04 记录） | 无免费可分发的 Oracle 二进制，也没有可用的公网写实例；用内存替身冒充真实客户端违反 04 §4.4 | 插件单测（声明/参数校验/错误映射）+ `loom schema` 自省；`max_rows` 实现与 PG/MySQL 同构 |
+| `db:oracle`（`db.query`/`db.write`/`db.schema`） | **仅 CI 容器实测**（2026-12-04 记录，2026-12-05 更正） | 本机无 Oracle（无免费可分发的桌面二进制、也无公网可写实例），按用户口径不再推进本机实测；用内存替身冒充真实客户端违反 04 §4.4 | CI `e2e-oracle` 用真 `gvenzl/oracle-free:23-slim` 跑通读写闭环（run `46425102003`，见 §8.33）；插件单测 + `loom schema` 自省 |
 | `mq:kafka` `mq.groups` 的 `lag:null` 分支 | **未触发**（2026-12-04 记录） | `OffsetFetch` 只返回**有已提交位点**的分区，故行内 `committed:-1` 需要"位点被重置/逐分区未提交却仍出现在组元数据"的场景才出现；本轮未构造出来 | 分支代码 + 注释说明语义（未提交 = 不知道起点，不报 0 也不报全额）；真实 broker 上其余 lag 值已逐条对上 |
 
 其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
