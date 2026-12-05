@@ -1870,6 +1870,21 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 2. **入组要等 broker 的 rebalance 延迟**（本机 `group.initial.rebalance.delay.ms=3000`），所以等待窗短于它时会拿到空批，属正常现象，已记在 §「Kafka 消费组与 broker 级 ACL」。
 3. **不能指望「并发即提速」**：每次调用都是短暂成员，成员进出本身触发 rebalance。要并行吞吐就多开几个 `--group` 不同的调用，或接受每条命令各自入组的开销。
 
+## 本机回归：PG / MySQL 重启后复跑（2026-12-05）
+
+把本机停掉的两套服务端按原数据目录重启（PG：`dist\pkgs\pg\bin\postgres.exe -D dist\pgdata -p 55432`；MySQL：`dist\pkgs\mysql\...\mysqld.exe --datadir=dist\mysqldata --port=53306`），复跑既有能力：
+
+| 服务 | 结果 |
+|---|---|
+| PostgreSQL | `scripts/acceptance-pg.ps1`（实例 `neon` 指向本机 55432）：**PASS=49 / FAIL=0 / WARN=1**，覆盖类型往返、多语句、DDL/DML 事务、自省、错误保真、信封契约、3 进程并发、每请求独立会话 |
+| MySQL | `db.query`/`db.write`（建表 + `REPLACE`）/读回/`db.schema` 全部 ok；受限账号 `mysql-limited` 读正常、写 → exit **7** / `AUTHORIZATION_FAILED` + `Error 1142 (42000): INSERT command denied to user 'limited'@'localhost' for table 'smoke_t'`（MySQL 原文） |
+
+**顺带修一处脚本误报（不是 loom 缺陷）**：`acceptance-pg.ps1` 的 E6 只认英文 `syntax error`，而本机 PG 的 `lc_messages` 是中文，服务端回的是 `语法错误 在 "SELEC" 或附近的 (SQLSTATE 42601)`——**原文保真（I4）是对的，是断言偏英文**。断言改为同时接受 `syntax error` / `42601` / `语法错误`，并写明理由：I4 要的是"原文不被改写"，不是"原文必须是英文"。
+
+**一条观察（不改）**：MySQL 的 `db.schema` 会把 `mysql`/`sys` 等系统库的表一并列出（`information_schema` 视角下的可见范围）。这是"这个实例里有什么"的如实回答，不是缺陷；要只看业务库由库账号权限或调用方过滤决定（§1.1：不替调用方裁剪）。
+
+## 未实测能力清单（声明 vs 验证状态）
+
 
 
 
