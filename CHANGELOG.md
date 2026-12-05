@@ -23,6 +23,7 @@
   结论：`MOVED` 由 go-redis 内部跟随，**不为 cluster 加特判**。真机记录见 `docs/09-acceptance.md`「Redis Cluster 第二轮」。
 - **版本**：宿主 `0.2.9`；插件 `db-redis` `0.4.1` → `0.4.2`。
 - **发布后补测（同日）**：把集群换成 3 主 3 从，补上「拓扑会变」的那一半——`CLUSTER FAILOVER` 主从切换、`kill` 主节点的自动切换、槽迁移中的 `ASK` 重定向与 `TRYAGAIN` 原文、迁移后的 `db.scan`/`db.schema` 与 `dbsize` 对账，29 项断言全过；脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`。记录见 `docs/09-acceptance.md`「拓扑会变的那一半」。
+- **发布后补测（同日，第二轮收尾）**：①**规模**——3 主各 10 万键，`db.schema` 1.65s / 9.3MB 单次产出（单机对照同量级），`db.scan` 全量 300 次调用 28.2s，全集群 `kill` 后 exit 5 / `CONNECT_FAILED` + `dial tcp … connection refused` 原文；灌库脚本 `scripts/redis-cluster-load.py`（`--pipe`/`benchmark` 不跟随 `MOVED`），验收 `scripts/acceptance-redis-scale.py`。②**TLS + ACL**——`make BUILD_TLS=yes` 起 3 主 TLS 集群（`scripts/redis-cluster-tls-lab.sh`），`rediss://` + `tls_ca` 正常、缺 CA 回 x509 原文、`skip-verify` 可控；ACL 只读账号写被拒 → exit 7 / `AUTHORIZATION_FAILED` + `NOPERM` 原文；记下两条操作事实：ACL 是 per-node（每节点都要建）、集群客户端 ACL 最小集为 `+@read +cluster +ping`。验收 `scripts/acceptance-redis-tls-acl.py`（14 项）。
 
 ## v0.2.8 — Kafka 分区/组语义收口 + Jenkins 带参构建、Nexus 翻页真实闭环（ADR-069/070）（2026-12-05）
 
