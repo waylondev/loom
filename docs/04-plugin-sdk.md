@@ -264,6 +264,7 @@ loom plugin install                           # 3. 安装 → loom schema 立即
 - 插件返回 `error`；不自行设计错误码体系（SDK 转译）。需要给出**具体**错误码时用 `types.E(code, msg)`，码值取 03 §3.2 稳定清单，其余情况交给 SDK 转译。
 - **错误码跨进程保真（ADR-017）**：net/rpc（gob）只传 error 的**文本**，故 SDK 约定错误文本为 `<CODE>: <message>`；宿主 `sdk/client` 用 `types.DecodeWireError` 还原为 `*PluginError`（未知前缀降级 `GENERIC`）。插件侧**无需做任何事**——照旧 `return types.E(...)` 即保住 code→exit 映射。
 - 错误语义要**可判**：连接/握手失败用 `CONNECT_FAILED`，语句执行为失败（约束冲突、类型错误）用 `GENERIC`——不得把语句错误报成连接错误，否则 agent 会按"重试连接"语义处理（ADR-024 实测发现的问题）。
+- **ctx 结局不自己判（ADR-079）**：`context.DeadlineExceeded` 实现了 `net.Error`，先判 `net.Error` 会把"我方时钟到了"说成 5；把 `Canceled` 混进 6 又会把 Ctrl-C 说成超时。分类函数里统一用 `types.CtxCodeOf(err)`（或 `types.CtxCode(ctx)`），非空就按它返回，**再**走驱动类型 / `net.Error`。文案仍由现场给。
 - 禁止写 stdout；日志用 SDK logger（自动前缀到 stderr）。
 - 错误消息中禁止包含 DSN/密码（SDK 代脱敏，另见 05 §4.5）。
 - 插件不得读写 `~/.loom/` 配置。
