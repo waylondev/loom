@@ -3,12 +3,58 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/gob"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/waylondev/loom/sdk/types"
 )
+
+// writeSelfSignedPair 生成一对自签证书/私钥文件（仅用于单测的参数映射，不参与生产路径）。
+func writeSelfSignedPair(t *testing.T, dir, name string) (certPath, keyPath string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen key: %v", err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	kder, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	certPath = filepath.Join(dir, name+".crt")
+	keyPath = filepath.Join(dir, name+".key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	return certPath, keyPath
+}
 
 // newTestImpl 构造测试用 impl。
 func newTestImpl(t *testing.T) *impl {
@@ -316,6 +362,52 @@ func TestBuildClientTLS(t *testing.T) {
 	})
 	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
 		t.Fatalf("cluster without multi addrs expected BAD_ARGUMENT, got %v", err)
+	}
+}
+
+// TestBuildClientMTLS 钉住 tls_cert / tls_key（客户端证书、双向认证）的参数映射：
+// 成对给出才装配证书；只给一半、或文件读不出来，一律 BAD_ARGUMENT——不猜、不静默降级。
+func TestBuildClientMTLS(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeSelfSignedPair(t, dir, "client")
+
+	cli, _, err := buildClient(types.ConnConfig{
+		DSN:    "rediss://127.0.0.1:6390/0",
+		Params: map[string]string{"tls_cert": certPath, "tls_key": keyPath},
+	})
+	if err != nil {
+		t.Fatalf("client cert pair: %v", err)
+	}
+	if cli == nil {
+		t.Fatal("client cert pair: nil client")
+	}
+
+	tcfg, _, err := tlsFromParams(map[string]string{"tls_cert": certPath, "tls_key": keyPath})
+	if err != nil {
+		t.Fatalf("tlsFromParams: %v", err)
+	}
+	if tcfg == nil || len(tcfg.Certificates) != 1 {
+		t.Fatalf("client certificate not loaded: %+v", tcfg)
+	}
+
+	// 只给 cert、不给 key → BAD_ARGUMENT（不能猜另一半）
+	if _, _, err := buildClient(types.ConnConfig{
+		DSN:    "rediss://127.0.0.1:6390/0",
+		Params: map[string]string{"tls_cert": certPath},
+	}); err == nil {
+		t.Fatal("tls_cert without tls_key: expected BAD_ARGUMENT")
+	} else if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("tls_cert without tls_key: expected BAD_ARGUMENT, got %v", err)
+	}
+
+	// 文件不存在 → BAD_ARGUMENT（原文来自 crypto/tls）
+	if _, _, err := buildClient(types.ConnConfig{
+		DSN:    "rediss://127.0.0.1:6390/0",
+		Params: map[string]string{"tls_cert": filepath.Join(dir, "nope.crt"), "tls_key": keyPath},
+	}); err == nil {
+		t.Fatal("missing tls_cert file: expected error")
+	} else if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("missing tls_cert file: expected BAD_ARGUMENT, got %v", err)
 	}
 }
 

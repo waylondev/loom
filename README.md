@@ -228,6 +228,7 @@ instances:
 ```
 
 > Redis 连接参数：`tls`（`true`/`false`/`skip-verify`，与 Kafka 同名同义）、`tls_ca`（PEM 路径）、
+> `tls_cert` + `tls_key`（客户端证书，服务端 `tls-auth-clients yes` 时成对给，只给一半报 `BAD_ARGUMENT`）、
 > `cluster`（多地址 DSN + `cluster: true`）。集群账号需要 `+cluster` 权限，否则建拓扑时就报
 > `NOPERM`；**集群客户端的最小 ACL 是 `+@read +cluster +ping`**（`CLUSTER SHARDS` 与握手 `PING` 都要），
 > 且 **ACL 是 per-node 配置、不随集群传播**，每个节点都得 `ACL SETUSER`，否则表现为随机的 `WRONGPASS`；
