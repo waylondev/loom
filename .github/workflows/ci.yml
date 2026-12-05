@@ -664,6 +664,15 @@ jobs:
           docker logs loom-sftp || true
           exit 1
 
+      # 授权拒绝（7）要一台"能登录、但目录读不了"的真实 sshd：root 属主 + 0700。
+      - name: create unreadable dir (CI only, 供授权拒绝验收)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -u 0 loom-sftp sh -c \
+            'mkdir -p /home/loom/upload/secret && chown 0:0 /home/loom/upload/secret && chmod 700 /home/loom/upload/secret'
+          docker exec -u 0 loom-sftp ls -ld /home/loom/upload/secret
+
       - name: sftp acceptance (write / open 分块 / stat / mkdir / chmod / rename / 边界 / 错误原文 / 协议)
         shell: bash
         env:
@@ -672,6 +681,7 @@ jobs:
           SFTP_USER: loom
           SFTP_PASS: loompass
           SFTP_ROOT: /upload
+          SFTP_DENIED_DIR: secret
         run: bash scripts/acceptance-file.sh
 
       - name: sftp logs on failure
