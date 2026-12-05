@@ -1784,10 +1784,42 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **一条操作红线（不是 loom 的缺陷，但会让人以为「数据丢了」）**：先 `SETSLOT NODE` 再搬键（顺序反了），未搬走的键会**物理留在原节点、但谁也读不到**——原节点已经不再拥有该槽，回 `MOVED`，新主上又没有这个键，于是 `GET` 返回 `nil`，看起来和「键不存在」一模一样。Redis 官方流程要求先把槽内键搬空再改归属（脚本里 `countkeysinslot == 0` 就是这一步的断言）。loom 在这里没有可做的事：它按拓扑走，拓扑本身错了它不该猜。
 
-**仍然没测的**：
+### E. 规模与全集群不可用（同日补测，关闭上一轮遗留的两项）
 
-- **大库上的 `db.schema`**：`KEYS *` 逐分片的合并是 O(全库键数)，与单机同口径；真大库的耗时没有实测。
-- **集群整体不可用时的体验**：所有主都挂、`cluster_state:fail` 时 loom 报的 `CONNECT_FAILED` 原文没有单独固定（现有用例只覆盖单个节点不可达）。
+数据用 `scripts/redis-cluster-load.py` 灌：**`redis-cli --pipe` 和 `redis-benchmark` 都不跟随 `MOVED`**，300k 条里 199,963 条报错、只写进入口节点负责的槽；所以脚本自己按 CRC16 算槽、按 `CLUSTER NODES` 分组，每个主节点走一条 pipeline。
+
+| 项 | 实测（3 主各 10 万键） |
+|---|---|
+| `db.schema`（集群） | 插件内 **1.65s** / 墙钟 2.13s，stdout **9.3MB**，行数 == 三主 `dbsize` 之和 |
+| `db.schema`（单机对照） | 1.71s / 2.20s，行数 == `dbsize` —— 逐分片 `KEYS` 的合并成本与单机同量级 |
+| `db.scan` 全量（`--count 1000`） | 300 次调用、28.2s、平均 **0.094s/次**（其中 ≈0.08s 是进程启动 + 插件握手，与库大小无关） |
+| 全集群 `kill` | exit **5** / `CONNECT_FAILED`，原文 `dial tcp 127.0.0.1:7100: connect: connection refused`，2.5s 放弃，`result` 为 `null` |
+
+**结论**：`db.schema` 的 O(全库键数) 在 30 万键上是秒级，真正的约束不是耗时而是**单次调用的产出体积**（9.3MB 一坨 JSON）。是否分页属于「agent 一次能拿多少」的契约问题，不是目标系统的能力边界；按 §1.1 不替 agent 截断，写进文档让人自己选：结构盘点用 `db.schema`，大库取键用 `db.scan`（`--count` 自己定）。
+
+全集群不可用时 `exit_code=5` + `CONNECT_FAILED` + 驱动原文 + `result:null`，符合 I3/I4，没有把「连不上」伪装成空结果。
+
+### F. 传输加密与账号授权：TLS + ACL（同日补测）
+
+这条补的是之前明确缺的「TLS / ACL」。前提先说清楚：**默认 `make` 出来的 Redis 不带 TLS**（`--tls-port` 直接报 `Missing implement of connection type tls`），本机 `make BUILD_TLS=yes` 重编后才有 `redis-cli --tls`。集群用 `scripts/redis-cluster-tls-lab.sh`：3 主 TLS-only（7300-7302，`tls-cluster yes` + `tls-replication yes`），证书由脚本用 openssl 现生成（CA + `SAN=DNS:localhost,IP:127.0.0.1`）。14 项断言全过：
+
+| 场景 | 结果 |
+|---|---|
+| `rediss://` 三地址 + `cluster: "true"` + `tls_ca` | 读写正常，`db.scan` 仍 `nodes:3` |
+| 不给 `tls_ca`（自签证书） | exit 5 / `CONNECT_FAILED`，原文 `tls: failed to verify certificate: x509: certificate signed by unknown authority` |
+| `tls: "skip-verify"` | 能连上（只在校验明确关掉时） |
+| ACL 只读账号 `+@read +cluster +ping` | `GET`/`db.scan`/`db.schema` 可用；`SET` → exit **7** / `AUTHORIZATION_FAILED`，原文 `NOPERM User loomro has no permissions to run the 'set' command`，且数据未被改动 |
+| ACL 账号只给 `+@read` | 连不上：exit 5 / `CONNECT_FAILED`，原文 `NOPERM User loomro-min has no permissions to run the 'cluster|shards' command` |
+
+**两条操作事实（不是 loom 的规则，是 Redis 与客户端的约束）**：
+
+1. **ACL 是 per-node 配置，不随集群传播**。只在入口节点 `ACL SETUSER`，其余节点不认这个账号，表现为随机的 `WRONGPASS invalid username-password pair`。每个节点都要建。
+2. **集群客户端的 ACL 最小集是 `+@read +cluster +ping`**，只给 `+@read` 会被 `CLUSTER SHARDS` 或 `PING` 卡住。loom 不替用户放宽权限、也不把 `NOPERM` 改写成「请检查 ACL」——原文给 agent，退出码区分「授权失败(7)」与「连不上(5)」。
+
+**仍然没测的（如实留着）**：
+
+- **mTLS（客户端证书双向认证）**：本实验室是 `tls-auth-clients no`，`tls-cert-file`/`tls-key-file` 作为客户端证书、服务端 `tls-auth-clients yes` 的组合未测。
+- **TLS 集群下的故障转移**：拓扑那一轮的 failover / 槽迁移都在明文集群上做，TLS 集群只验了读写与分片枚举。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
