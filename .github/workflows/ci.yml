@@ -599,9 +599,10 @@ jobs:
 
           my="$(docker ps -q --filter 'ancestor=mysql:8.0' | head -1)"
           if [ -z "$my" ]; then echo "::error::找不到 mysql 服务容器"; docker ps -a; exit 1; fi
-          # USAGE 是"能连上"的最小权限：任何库表权限都不给，才有 1142。
+          # 只给"能用这个库、但读不了表"的最小权限：没有库级权限 MySQL 直接 1044
+          # （那是连不上，不是没授权），所以给一个与 SELECT 无关的权限，让 1142 才代表"表级拒绝"。
           docker exec "$my" mysql -uroot -proot -e \
-            "CREATE USER IF NOT EXISTS 'mysql_low'@'%' IDENTIFIED BY 'loom'; GRANT USAGE ON *.* TO 'mysql_low'@'%';"
+            "CREATE USER IF NOT EXISTS 'mysql_low'@'%' IDENTIFIED BY 'loom'; GRANT USAGE ON *.* TO 'mysql_low'@'%'; GRANT CREATE TEMPORARY TABLES ON loom.* TO 'mysql_low'@'%';"
 
           rd="$(docker ps -q --filter 'ancestor=redis:7' | head -1)"
           if [ -z "$rd" ]; then echo "::error::找不到 redis 服务容器"; docker ps -a; exit 1; fi
