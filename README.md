@@ -356,7 +356,7 @@ instances:
 
 | code | 含义 | exit |
 |---|---|---|
-| `BAD_ARGUMENT` | 参数形状不对（空 `--sql`、越界上限） | 2 |
+| `BAD_ARGUMENT` | 参数形状不对（空 `--sql`、超 `--timeout` 上限、入参越出声明区间、拼错能力名、多余位置参数、`--output` 非 json） | 2 |
 | `UNKNOWN_INSTANCE` | 实例未配置 | 2 |
 | `CONFIG_INVALID` | 配置文件读不出来/解析失败（命令树为空，别当成"命令不存在"） | 2 |
 | `PATH_VIOLATION` | 路径逃出 instance root | 3 |
@@ -372,6 +372,20 @@ instances:
  "warnings":[],"error":{"code":"GENERIC","message":"SQL logic error: no such table: nope (1)"},
  "metrics":{"duration_ms":5},"exit_code":1}
 ```
+
+### 写错了就报错，不替你猜（ADR-074）
+
+宿主对调用方输入**只有一处改写**：`file.*` 的路径按 instance `root` 归一化（越界即 `PATH_VIOLATION`）。其余写错一律 `BAD_ARGUMENT`，不会"看起来成功"：
+
+| 你可能这么写 | 结果 |
+|---|---|
+| `loom db qury -i app --sql …`（拼错） | exit 2，message 带 `unknown command "qury" for "loom db"（可用: pipeline query scan schema write）` |
+| `loom db query -i app "select 1"`（位置参数） | exit 2——入参只从 flag 来，位置参数不会被猜成 SQL |
+| `--output yaml` | exit 2（本版本只有 json） |
+| `--timeout 999s` / `--timeout abc` | exit 2（不静默截断成 300s、不静默回落 30s） |
+| `mq consume --max-messages 5000`（声明 `[1,1000]`） | exit 2，`超出声明范围 [1,1000]`——以前会被静默换成 10 条 |
+
+区间与枚举都来自插件 `manifest` 的 `config_schemas`：插件声明什么，宿主就只拦什么。
 
 ---
 

@@ -56,18 +56,27 @@ func Run(args []string) int {
 // execFailure 归因「cobra 还没进 RunE 就失败」的兜底信封。
 //
 // 两条互斥的根因，退出码同为 2（都属"调用方/环境输入错"），但 error.code 必须可分
-// （09 §7 #13）：建树时 config 就解析失败 → 命令树为空，任何能力命令都表现为
-// `unknown command`，此时报 BAD_ARGUMENT 是把**后果**说成**原因**；真实原因是配置
+// （09 §7 #13）：建树时 config 就解析失败 → 命令树为空，**此时**任何能力命令都表现为
+// `unknown command`，报 BAD_ARGUMENT 是把**后果**说成**原因**；真实原因是配置
 // 不可用，故记 CONFIG_INVALID。
+//
+// 但 config 坏掉不该掩盖与它无关的错误（ADR-074）：`--output yaml`、`--timeout 999s`
+// 这类契约 flag 的错误在命令树为空时同样会先炸，它们的真实原因就是调用方传错了，
+// 必须如实报 BAD_ARGUMENT。故只有"未知命令"这一类才归因到 config。
 func execFailure(root *cobra.Command, args []string, treeErr, execErr error) *envelope.Envelope {
-	if treeErr != nil {
+	if treeErr != nil && isUnknownCommandErr(execErr) {
 		return envelope.Fail(commandForArgs(root, args), "CONFIG_INVALID",
 			"配置文件无法解析（命令树为空，任何能力命令都会表现为未知命令）: "+treeErr.Error(),
 			envelope.ExitBadArgs, 0)
 	}
-	// 未发信封的错误路径（未知子命令 / flag 解析失败）→ 兜底失败信封。
+	// 未发信封的错误路径（未知子命令 / flag 解析失败 / 契约 flag 校验）→ 兜底失败信封。
 	// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
 	return envelope.Fail(commandForArgs(root, args), "BAD_ARGUMENT", execErr.Error(), envelope.ExitBadArgs, 0)
+}
+
+// isUnknownCommandErr 判断 cobra 的报错是否属"命令不存在"（含子命令）。
+func isUnknownCommandErr(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "unknown command")
 }
 
 // commandForArgs 解析信封 command 字段（仅用于 cobra 未进入 RunE 时的错误兜底）。
@@ -141,6 +150,12 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 		// 没有参数时打印用法（stderr）并返回 0：无信封、无失败
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
+		},
+		// 契约 flag 的取值在**所有命令**上统一校验（ADR-074）：--output 只认 json。
+		// 放在 PreRun 而不是各 RunE 里，是为了元命令（version/status/schema…）与
+		// 能力命令共用同一条规则——一份事实只有一处表达。
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return validateOutput(cmd)
 		},
 	}
 
@@ -219,17 +234,35 @@ func envFromArgs(args []string) env {
 	return e
 }
 
+// maxTimeout 是 --timeout 的声明上限（03 §5）。
+const maxTimeout = 300 * time.Second
+
 // parseTimeout 解析 --timeout（默认 30s，上限 300s，03 §5）。
+//
+// 越界与非正值**不截断、不回落默认值**（ADR-074）：静默把 900s 改成 300s，
+// 或把 "abc" 改成 30s，都是替调用方改写它的输入——agent 会以为自己拿到了
+// 900s 的窗口。契约参数写错就报错，让调用方看见。
 func parseTimeout(v string) (time.Duration, error) {
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return 0, fmt.Errorf("--timeout invalid: %w", err)
+		return 0, fmt.Errorf("--timeout 不是合法的 Go duration（如 30s/500ms）：%v", err)
 	}
 	if d <= 0 {
-		return 0, fmt.Errorf("--timeout must be positive")
+		return 0, fmt.Errorf("--timeout 必须为正持续时间，收到 %q", v)
 	}
-	if d > 300*time.Second {
-		return 300 * time.Second, nil
+	if d > maxTimeout {
+		return 0, fmt.Errorf("--timeout 上限 %s（03 §5），收到 %s", maxTimeout, v)
 	}
 	return d, nil
+}
+
+// validateOutput 校验 --output（本版本仅 json）。
+//
+// 同样不静默：要求 yaml 却拿到 json，是"表面成功、语义错位"，比报错更危险。
+func validateOutput(cmd *cobra.Command) error {
+	v, _ := cmd.Flags().GetString("output")
+	if v == "" || v == "json" {
+		return nil
+	}
+	return fmt.Errorf("--output 本版本仅支持 json，收到 %q", v)
 }

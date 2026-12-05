@@ -1883,11 +1883,40 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **一条观察（不改）**：MySQL 的 `db.schema` 会把 `mysql`/`sys` 等系统库的表一并列出（`information_schema` 视角下的可见范围）。这是"这个实例里有什么"的如实回答，不是缺陷；要只看业务库由库账号权限或调用方过滤决定（§1.1：不替调用方裁剪）。
 
+## 误用即报错：五类"看起来成功"的调用被拦下（ADR-074，2026-12-05，本机）
+
+**修复前实测（都是 `exit 0`）**：`loom db frobnicate` → 0 字节 stdout + 用法进 stderr；`--sql "select 1"` 后面再跟一个位置参数 → 被丢弃；`--output yaml` → 给 json；`--timeout 999s` → 静默 300s、`--timeout abc` → 静默 30s；`mq consume --max-messages 5000`（声明 `[1,1000]`）→ 插件静默换成 10 条。
+
+**修复后真机口径**（`dist\audit-home`，宿主 0.4.0，全部为**一次命令一个进程**）：
+
+| 调用 | exit | error.code | message |
+|---|---|---|---|
+| `db frobnicate -i sqlite` | 2 | `BAD_ARGUMENT` | `unknown command "frobnicate" for "loom db"（可用: pipeline query scan schema write）` |
+| `db query -i sqlite -i … "select 1"`（位置参数） | 2 | `BAD_ARGUMENT` | `unknown command "select 1" for "loom db query"` |
+| `db query -i sqlite --sql "select 1" --output yaml` | 2 | `BAD_ARGUMENT` | `--output 本版本仅支持 json，收到 "yaml"` |
+| `db query … --timeout 999s` | 2 | `BAD_ARGUMENT` | `--timeout 上限 5m0s（03 §5），收到 999s` |
+| `db query … --timeout abc` | 2 | `BAD_ARGUMENT` | `--timeout 不是合法的 Go duration（如 30s/500ms）：time: invalid duration "abc"` |
+| `db query … --max-rows -1`（声明 `minimum: 0`） | 2 | `BAD_ARGUMENT` | `--max-rows 取值 -1 超出声明范围 [0,+∞]` |
+| `db scan -i redis --count 5000`（声明 `[1,1000]`） | 2 | `BAD_ARGUMENT` | `--count 取值 5000 超出声明范围 [1,1000]`（1 ms，**未建连**） |
+| `mq consume -i kafka --topic loom-lag --max-messages 0` | 2 | `BAD_ARGUMENT` | `--max-messages 取值 0 超出声明范围 [1,1000]`（1 ms，**未建连**） |
+| `loom db`（无子命令） | 0 | — | stdout 0 字节，用法走 stderr（合法请求，不是误用） |
+
+**正常路径未回归**（同一次会话、同一 home）：
+
+| 能力 | 结果 |
+|---|---|
+| `db.query`（sqlite） | `ok:true`，`select 1` |
+| `db.schema` / `db.scan` / `db.query`（redis，本机 56379） | `schema` 3 键；`scan --count 10` 回 `keys`+`next_node:0`+`next_cursor:0`+`done:true`；`GET probe:a` → `"1"` |
+| `cache.get`（cache-memory） | `ok:true`（键不存在 → `value:null`，不是错误） |
+| `http.get`（Nexus 8081） | `ok:true`，`status:200` |
+| `mq partitions` / `mq publish` / `mq consume --group`（本机 59092） | 3 分区；publish 回 `partition:2,offset:0`；组消费回 2 条消息 + `next_offset:1` |
+| `echo hello`（静态命令面） | `ok:true`，`echo: hello` |
+
+**环境记录（不是缺陷，但会骗人）**：`loom plugin install --dir X` 是**复制** `X/loom-plugin-<kind>-<driver>[.exe]` 到插件目录并登记 SHA-256，它**不会替你编译**；`X` 里放的若是旧二进制，装进去的就是旧代码（本次 `db scan --help` 一度显示旧的 `node` 描述就是这么来的）。正确顺序是 `loom plugin build --dir X` → `loom plugin install --dir X`（`plugins/*/plugin.yaml` 的 `version` 与二进制内 manifest 一致也拦不住这种情况——版本相同、内容不同）。
+
+**顺带观察（不改）**：本机新建的 KRaft broker 首次组消费会碰 `Group Coordinator Not Available`（`__consumer_offsets` 尚未就绪），等约 15 s 后成功；这是 broker 启动期状态，loom 只是如实透传驱动原文（I4）。
+
 ## 未实测能力清单（声明 vs 验证状态）
-
-
-
-
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
 

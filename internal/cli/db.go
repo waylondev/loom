@@ -26,13 +26,13 @@ func findInstance(cfg *config.File, id string) *config.Instance {
 }
 
 // mustTimeout 解析 --timeout（缺省 30s）。
-func mustTimeout(cmd *cobra.Command) (d time.Duration) {
+//
+// 不做错误兜底（ADR-074）：非法值/越界值必须回到调用方，由 session 以
+// BAD_ARGUMENT 报出。此前的 `err != nil → 30s` 与 `>300s → 300s` 都是
+// 静默改写调用方输入，agent 无从得知自己的 timeout 没生效。
+func mustTimeout(cmd *cobra.Command) (time.Duration, error) {
 	v, _ := cmd.Flags().GetString("timeout")
-	d, err := parseTimeout(v)
-	if err != nil || d <= 0 {
-		return 30 * time.Second
-	}
-	return d
+	return parseTimeout(v)
 }
 
 // hasCap 判断能力名是否在插件声明列表里（线性扫描，能力数少）。

@@ -84,6 +84,14 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 			"--instance 必须指定（ADR-008：命令以 instance 寻址）", s.ms())
 	}
 
+	// 契约参数先于任何 I/O 校验（ADR-074）：--timeout 非法/越界是调用方写错，
+	// 不该等读完 config 才说，更不该被静默改成 30s。
+	to, terr := mustTimeout(cmd)
+	if terr != nil {
+		return nil, s.fail("BAD_ARGUMENT", terr.Error())
+	}
+	s.timeout = to
+
 	var err error
 	s.cfg, err = config.Load(s.env.cfgPath)
 	if err != nil {
@@ -110,7 +118,7 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	s.driver = d
 	s.pluginID = kind + "-" + d
 
-	s.timeout = mustTimeout(cmd)
+	s.timeout = to
 	s.ctx, s.cancel = runtime.ContextWithTimeout(rootCtx, s.timeout)
 	return s, nil
 }
