@@ -40,6 +40,8 @@ func TestQueryErrClassify(t *testing.T) {
 		{"text-lookalike", &fakeErr{"dial tcp 127.0.0.1:1521: connect: connection refused"}, types.ErrGeneric},
 		// deadline 也满足 net.Error（Timeout()==true），但那是宿主时钟到了 → TIMEOUT。
 		{"deadline", fmt.Errorf("query: %w", context.DeadlineExceeded), types.ErrTimeout},
+		// 取消不是超时：被打断与"我们等不及"在信封里必须是两句话（ADR-079）。
+		{"canceled", fmt.Errorf("query: %w", context.Canceled), types.ErrCancelled},
 	}
 	for _, c := range cases {
 		pe, ok := queryErr(c.err).(*types.PluginError)

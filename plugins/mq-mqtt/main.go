@@ -25,7 +25,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -40,7 +39,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.2.1"
+	version    = "0.2.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -198,12 +197,12 @@ func parseWait(s string) (time.Duration, error) {
 }
 
 // parentCtxErr 区分"`--wait` 窗口用完"（空批是事实，返回 nil）与"宿主 `--timeout`/信号到了"
-// （没跑完，不能报成功——ADR-078）。
+// （没跑完，不能报成功——ADR-078）。判定来自共享面（ADR-079），文案留在现场。
 func parentCtxErr(ctx context.Context) error {
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	switch types.CtxCode(ctx) {
+	case types.ErrTimeout:
 		return types.E(types.ErrTimeout, "consume window cut short by --timeout: batch incomplete")
-	case errors.Is(ctx.Err(), context.Canceled):
+	case types.ErrCancelled:
 		return types.E(types.ErrCancelled, "consume cancelled by signal: batch incomplete")
 	}
 	return nil

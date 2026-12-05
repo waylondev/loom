@@ -577,6 +577,10 @@ func TestClassifyConnect(t *testing.T) {
 	if got := classify(deadline).(*types.PluginError).Code; got != types.ErrTimeout {
 		t.Errorf("DeadlineExceeded → %s，期望 TIMEOUT", got)
 	}
+	// 取消不是超时（ADR-079）。旧代码把 Canceled 落到 GENERIC，两者同码不同义。
+	if got := classify(fmt.Errorf("GET: %w", context.Canceled)).(*types.PluginError).Code; got != types.ErrCancelled {
+		t.Errorf("Canceled → %s，期望 CANCELLED", got)
+	}
 }
 
 // redisErr 是**服务端错误**的测试替身：go-redis 用 `redis.Error`（error + RedisError()）
