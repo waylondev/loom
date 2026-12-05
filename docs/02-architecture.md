@@ -1138,6 +1138,19 @@ instances:
 - **代价**：`--timeout 999s`、`--output yaml` 这类以前"能跑"的调用开始返回 exit 2。这是有意的破坏性变更（03 §6 第 3 条），已在 CHANGELOG 标注。
 - **回归**：`internal/cli/misuse_test.go`（未知子命令 / 裸群组 / 位置参数 / `--output` / `--timeout` 四值 / `parseTimeout` 边界 / `rangeViolation` 表驱动 / enum 优先）；真机记录见 `docs/09-acceptance.md`「H. 误用即报错」。
 
+### ADR-075 Kafka「broker 暂时没就绪」归 `CONNECT_FAILED`，语义错仍如实 `GENERIC`
+
+- **背景**：新建 KRaft broker 的首次组消费，真机返回 `[15] Group Coordinator Not Available`（`__consumer_offsets` 还没建好）。修复前信封是 `code=GENERIC` / exit 1：message 是原文没错，但**类别**是错的——agent 看不出"等几秒重试就会好"，只能把一次正常自愈当成故障上报。同一窗口还实测到 `[16] Not Coordinator For Group`。
+- **决策**：
+  1. `mq-kafka` 新增 `retriableErr`，只收**拓扑与协调器未就绪**这一窄集合：15 / 16 / 14 / 5 / 6 / 80 / 41 / 19 / 20。命中 → `CONNECT_FAILED`（exit 5，03 §3.1 里 exit 5 的语义正是"重试有意义"）。
+  2. `fail` 顺序固定为 授权(7) → 可重试(5) → 调用点默认码，且**已分类的 `PluginError` 原样上行**（错误只处理一次）。
+  3. 语义错**不进**这个集合：`UnknownTopicOrPartition`(3)、`InvalidMessage`(1) 等仍按默认码走 `GENERIC`，message 原文不动。
+- **为什么不用 `kafka.Error.Temporary()`**：kafka-go 把协议的 retriable 集合整体实现进了 `Temporary()`，其中包含 3、1 这类"你要的东西不存在 / 请求语义不对"的码。直接用它 = 把"参数写错"报成"服务抖动" exit 5，agent 会无脑重试一个永远好不了的调用。这也违反本项目的口径：目标系统的语法/语义错如实透出，不替它包装。
+- **为什么不开新错误码**（如 `RETRY_LATER`）：错误码是共享类型面（SDK）的词汇，为一类 Kafka 瞬时状况新增词汇，会让所有驱动都多一个"我永不产生"的枚举值；而 exit 5 的既有语义已经精确覆盖"重试有意义"。
+- **顺带修掉的真机缺陷**：`probeGroupAccess` 首版把 `describeGroups` 已分类的错误又套了一层 `fail`，实测把 15 从 5 降回 1，且 message 被加上 `CONNECT_FAILED: ` 前缀（违反 I4）。现由 `fail` 的透传守卫与回归用例钉住。
+- **归属**：插件（`plugins/mq-kafka`：`retriableErr` / `fail`）。宿主零改动——它只读 `error.code`。
+- **回归**：`plugins/mq-kafka/retriable_test.go`（九个可重试码 + 包装形态 / 四个语义码保持 GENERIC / 授权优先 / 二次包装守卫）；真机复现见 `docs/09-acceptance.md`「Kafka 错误类别：15/16 → exit 5」。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

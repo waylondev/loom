@@ -362,10 +362,10 @@ instances:
 | `PATH_VIOLATION` | 路径逃出 instance root | 3 |
 | `PLUGIN_UNAVAILABLE` / `SERVICE_NOT_AVAILABLE` | 插件缺失 / 能力未声明 | 4 |
 | `CREDENTIAL_NOT_FOUND` | 凭据引用解析失败（fail-closed，不降级） | 4 |
-| `CONNECT_FAILED` | 连不上目标系统，或凭据不对（重试/换凭据有意义） | 5 |
+| `CONNECT_FAILED` | 连不上目标系统、凭据不对，或目标系统**暂时没就绪**（如 Kafka `[15]/[16]` 协调器未就绪）——重试有意义 | 5 |
 | `TIMEOUT` | 超过命令超时 | 6 |
 | `AUTHORIZATION_FAILED` | 连上了、认证过了，但目标系统不许这个身份做这件事（重试没用，换身份才有用） | 7 |
-| `GENERIC` | 目标系统自身的错误（语法、约束…），看 message 原文 | 1 |
+| `GENERIC` | 目标系统自身的错误（语法、语义、约束…，如 Kafka `[3]` topic 不存在），看 message 原文 | 1 |
 
 ```json
 {"envelope_version":1,"ok":false,"command":"db.write","instance":"app","plugin":"db-file","result":null,

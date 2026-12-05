@@ -1914,7 +1914,31 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **环境记录（不是缺陷，但会骗人）**：`loom plugin install --dir X` 是**复制** `X/loom-plugin-<kind>-<driver>[.exe]` 到插件目录并登记 SHA-256，它**不会替你编译**；`X` 里放的若是旧二进制，装进去的就是旧代码（本次 `db scan --help` 一度显示旧的 `node` 描述就是这么来的）。正确顺序是 `loom plugin build --dir X` → `loom plugin install --dir X`（`plugins/*/plugin.yaml` 的 `version` 与二进制内 manifest 一致也拦不住这种情况——版本相同、内容不同）。
 
-**顺带观察（不改）**：本机新建的 KRaft broker 首次组消费会碰 `Group Coordinator Not Available`（`__consumer_offsets` 尚未就绪），等约 15 s 后成功；这是 broker 启动期状态，loom 只是如实透传驱动原文（I4）。
+**顺带观察（已由 ADR-075 处理）**：本机新建的 KRaft broker 首次组消费会碰 `Group Coordinator Not Available`（`__consumer_offsets` 尚未就绪），等约 15 s 后成功；这是 broker 启动期状态，原文透传不变，但**错误类别**已在 v0.4.1 归到 `CONNECT_FAILED`——见下一节。
+
+## Kafka 错误类别：组协调器未就绪（15/16）→ `CONNECT_FAILED`（ADR-075，2026-12-05，本机）
+
+**验证条件（可复现）**：单节点 KRaft 全新数据目录（`dist\kafka-retry-data`，格式化后启动，broker 59292 / controller 59293，`group.initial.rebalance.delay.ms=0`），`LOOM_HOME=dist\retry-home`（只装 `mq:kafka`），插件 `0.4.1`。端口一开就立刻发起组消费——`__consumer_offsets` 尚未就绪的窗口只有几秒。
+
+| 调用 | v0.4.0（旧） | v0.4.1（现） |
+|---|---|---|
+| `mq consume --topic loom-retry --group retry2-G1 --wait 2s`（首窗） | exit 1 `GENERIC`，message `[15] Group Coordinator Not Available: …` | **exit 5 `CONNECT_FAILED`**，message 与上面逐字相同 |
+| 同窗口随后几次（`retry2-G2..G5`） | exit 1 `GENERIC`，`[16] Not Coordinator For Group: …`（**由路径推定**：旧版 `fail` 只认授权，其余一律默认码） | **exit 5 `CONNECT_FAILED`**，原文不变 |
+
+**中途踩到并修掉的真机缺陷**：`probeGroupAccess` 首版把 `describeGroups` 已分类的错误又包了一层 `fail`，实测 `[15]` 变成 `exit 1` + message `CONNECT_FAILED: [15] …`（类别降级 + 前缀污染，违反 I4）。现由 `fail` 的 `PluginError` 透传守卫兜住，`retriable_test.go` 的 `TestFailDoesNotRewrap` 钉死。
+
+**边界：语义错不进这个集合**（同一 broker，窗口过后）：
+
+| 调用 | exit | error.code | message |
+|---|---|---|---|
+| `mq partitions --topic loom-no-such` | 1 | `GENERIC` | `[3] Unknown Topic Or Partition: the request is for a topic or partition that does not exist on this broker` |
+| `mq publish --topic loom-retry`（全新 broker 上第一次写，topic 自动创建未完成） | 1 | `GENERIC` | `[3] Unknown Topic Or Partition: …` |
+
+即"你要的东西不存在"仍是 `GENERIC`（重试确实可能变好，但那是 broker 自动建 topic 的副作用，不是 loom 该替 agent 判断的事；见 ADR-075「为什么不用 `Temporary()`」）。
+
+**正常路径未回归**：`mq publish` 两次 → `offset:0`；`mq consume --group retry3-ok --wait 3s` → 2 条消息；`mq groups` → 1 个组。
+
+**环境记录**：`kafka-storage` 的类名是 `kafka.tools.StorageTool`（`org.apache.kafka.tools.*` 不存在）；`controller.quorum.voters` 与 `--standalone` 互斥，同时给会直接报 `You cannot specify controller.quorum.voters and format the node with --initial-controllers or --standalone`；`.bat` 启动器在本 shell 仍不可用，一律 `java -cp "libs\*" <MainClass>` 直起。
 
 ## 未实测能力清单（声明 vs 验证状态）
 
