@@ -378,6 +378,26 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 		sort.Strings(names)
 
 		group := &cobra.Command{Use: kind, Short: kind + " 能力"}
+		// 群组命令必须可运行：cobra 对「不可运行的父命令 + 不认识的子命令」走
+		// ErrHelp（打印用法、退出 0、**不发信封**）——对 agent 来说，一次拼错的
+		// 能力名就等于"成功且无输出"（ADR-074）。给 RunE 之后：
+		//   无子命令 → 用法（stderr，exit 0，与 `loom` 一致）；
+		//   有子命令但不认识 → BAD_ARGUMENT 信封 + exit 2，并列出可用能力。
+		short := make([]string, 0, len(names))
+		for _, capName := range names {
+			short = append(short, kindSpecs[capName].name)
+		}
+		group.Args = cobra.ArbitraryArgs
+		group.RunE = func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return cmd.Help()
+			}
+			envelope.Emit(envelope.Fail(kind, "BAD_ARGUMENT",
+				fmt.Sprintf("unknown command %q for %q（可用: %s）",
+					args[0], "loom "+kind, strings.Join(short, " ")),
+				envelope.ExitBadArgs, 0))
+			return nil
+		}
 		for _, capName := range names {
 			spec := kindSpecs[capName]
 			group.AddCommand(spec.command())
@@ -397,6 +417,10 @@ func (spec *capabilitySpec) command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   spec.name,
 		Short: spec.capability,
+		// 能力命令的入参全部是 flag（ADR-041 由 schema 推导）。多余的位置参数
+		// 一律拒绝：`loom db query -i x "select 1"` 这种写法此前会被静默忽略，
+		// agent 看着 exit 0 的信封，SQL 其实早被扔掉（ADR-074）。
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return spec.run(cmd)
 		},
@@ -543,6 +567,107 @@ func enumViolation(props, params map[string]any) string {
 	return ""
 }
 
+// paramViolation 校验入参是否满足插件声明的参数契约（ADR-045 / ADR-074）。
+// 集合与边界都由插件自述，宿主只做成员/区间判断——不发明取值、不设默认值。
+func paramViolation(props, params map[string]any) string {
+	if msg := enumViolation(props, params); msg != "" {
+		return msg
+	}
+	return rangeViolation(props, params)
+}
+
+// rangeViolation 校验整数的 minimum/maximum（ADR-074）。
+//
+// 为什么必须由宿主拦：schema 声明了 `max_messages ∈ [1,1000]`，插件此前把
+// 越界值**静默换成 10**——agent 传 5000 以为读了一大批，实际只读到 10 条，
+// 且信封 ok:true。声明即承诺，越界就是调用方违约，必须让它看见。
+// 用例：`--max-messages 0`、`--count 5000`、`--max-rows -1`。
+func rangeViolation(props, params map[string]any) string {
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		if prop == nil {
+			continue
+		}
+		min, hasMin := numberValue(prop["minimum"])
+		max, hasMax := numberValue(prop["maximum"])
+		if !hasMin && !hasMax {
+			continue
+		}
+		v, present := params[name]
+		if !present {
+			continue
+		}
+		// 数组入参逐元素判定（标量会命中同一个 numberValue）。
+		for _, f := range numericValues(v) {
+			if (hasMin && f < min) || (hasMax && f > max) {
+				return fmt.Sprintf("--%s 取值 %s 超出声明范围 [%s]",
+					flagName(name), scalarText(f), rangeText(prop))
+			}
+		}
+	}
+	return ""
+}
+
+// numericValues 把标量或数组入参还原成数值切片；非数值项跳过——
+// 类型不匹配由插件自己的反序列化报告，宿主不重复分类。
+func numericValues(v any) []float64 {
+	if f, ok := numberValue(v); ok {
+		return []float64{f}
+	}
+	var out []float64
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			if f, ok := numberValue(e); ok {
+				out = append(out, f)
+			}
+		}
+	case []int64:
+		for _, e := range x {
+			out = append(out, float64(e))
+		}
+	}
+	return out
+}
+
+// numberValue 把 schema 里的数值或入参标量统一成 float64。
+func numberValue(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// rangeText 渲染声明范围（缺一侧时用开区间写法）。
+func rangeText(prop map[string]any) string {
+	min, hasMin := numberValue(prop["minimum"])
+	max, hasMax := numberValue(prop["maximum"])
+	lo, hi := "-∞", "+∞"
+	if hasMin {
+		lo = scalarText(min)
+	}
+	if hasMax {
+		hi = scalarText(max)
+	}
+	return lo + "," + hi
+}
+
 // stringsOf 把入参标量/数组统一成字符串切片（元素级比较用）。
 func stringsOf(v any) []string {
 	switch x := v.(type) {
@@ -676,9 +801,10 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		}
 	}
 
-	// 入参枚举校验（ADR-045）：集合由插件在 config_schemas 里自述，宿主只做
-	// 成员判断（不解释语义、不设默认值）。违规即调用方契约错误，fail-closed。
-	if msg := enumViolation(eff.props, params); msg != "" {
+	// 入参契约校验（ADR-045 / ADR-074）：enum 集合与整数区间都由插件在
+	// config_schemas 里自述，宿主只做成员判断与区间判断（不解释语义、不设默认值）。
+	// 违规即调用方契约错误，fail-closed——宿主不改写、不截断、不回落默认值。
+	if msg := paramViolation(eff.props, params); msg != "" {
 		envelope.Emit(s.fail("BAD_ARGUMENT", msg))
 		return nil
 	}

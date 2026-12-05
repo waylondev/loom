@@ -1110,6 +1110,34 @@ instances:
 - **代价**：两个新增可选参数；不配时行为与 0.4.2 完全一致（`mode == ""` 且无 cert 时返回 nil 配置，走 DSN 语义）。
 - **回归**：`plugins/db-redis/main_test.go` 的 `TestBuildClientMTLS`（自签 ECDSA 对：成对→装配成功、只给 cert→`BAD_ARGUMENT`、文件不存在→`BAD_ARGUMENT`）；真机在 `tls-auth-clients yes` 的 TLS 集群上验证，记录见 `docs/09-acceptance.md`「F」的 mTLS 小节。
 
+### ADR-074 误用即报错：宿主不静默修正调用方输入
+
+- **背景**：v0.3.0 之前，宿主对调用方输入的**错误形态**做了三种"善意的修正"，实测每一条都能让 agent 在"成功"里拿到不是自己要的东西：
+
+  | 误用 | 修复前实测 | 后果 |
+  |---|---|---|
+  | `loom db frobnicate` | `exit 0`，stdout **0 字节**，用法写 stderr | 拼错能力名被当成成功；agent 拿不到信封，无从判断 |
+  | `loom db query -i x --sql "select 1" "select 2"` | `exit 0`，多余位置参数**被丢弃** | agent 把语句写在位置参数上时，只看到上一次的 `--sql` 生效 |
+  | `--output yaml` | `exit 0`，返回 json | 要求 yaml 拿到 json，表面成功、语义错位 |
+  | `--timeout abc` / `--timeout 999s` | `exit 0`，**静默回落 30s / 静默截断 300s** | agent 以为拿到了 999s 窗口，实际 300s |
+  | `--max-messages 5000`（声明 `[1,1000]`） | `exit 0`，插件**静默换成 10 条** | 以为读了一大批，实际 10 条，且 `ok:true` |
+
+  前三条属宿主契约面（AGENTS §6.1.1「宿主拥有 agent 契约」），后两条属"声明即承诺"被插件单方面打折。
+- **决策**：
+  1. 群组命令（`loom <kind>`）可运行：**无子命令** → 用法（stderr、exit 0，与 `loom` 一致）；**有子命令但不认识** → `BAD_ARGUMENT` 信封 + exit 2，message 里带 `unknown command "x" for "loom <kind>"（可用: …）`。
+  2. 能力命令 `Args: cobra.NoArgs`：位置参数一律 `BAD_ARGUMENT`。
+  3. `--output` 只接受 `json`；其它值在 `PersistentPreRunE` 里统一拒绝（元命令与能力命令一条规则）。
+  4. `--timeout` 非法/非正/超 300s 一律 `BAD_ARGUMENT`，**不回落、不截断**。
+  5. 入参 `config_schemas` 里声明的整数 `minimum`/`maximum` 由宿主在调用前校验（与 ADR-045 的 `enum` 同一处、同一类结论），越界 → `BAD_ARGUMENT` 并点明声明区间。
+- **为什么不是别的**：
+  - **保留 clamp、只加 `warnings`**：警告不改变"拿到的东西不是要的东西"。`ok:true` + `warnings` 的信封仍会被"只看 `ok`/`exit_code`"的 agent 忽略，等于把静默从 `warnings` 里重演一遍。
+  - **把区间校验交给各插件自己报错**：那是 11 份重复的边界判断，且新插件漏写就退回静默（DRY）。`minimum`/`maximum` 已经是插件自述的**数据**，宿主只做判断——与 `enum` 的分工完全一致（ADR-045）。
+  - **对未知子命令仍走 cobra 的 `ErrHelp`**：`ErrHelp` 语义是"请人看用法"，它必然 exit 0、必然不发信封。对 agent 面（N1：stdout 恰好一个信封），这条路径不存在。
+  - **顺带把 `--timeout` 上限抬到 600s**：没有证据表明 300s 不够用；抬上限是另一个决策，不在"修正误用"里夹带。
+- **归属**：全部在宿主（`internal/cli`：`dynamic.go` 的命令树与入参契约校验、`root.go` 的 flag 校验与归因、`session.go` 的装配顺序）。插件零改动——插件仍然是自己语义的权威，宿主只拒绝**声明已写明的违约**。
+- **代价**：`--timeout 999s`、`--output yaml` 这类以前"能跑"的调用开始返回 exit 2。这是有意的破坏性变更（03 §6 第 3 条），已在 CHANGELOG 标注。
+- **回归**：`internal/cli/misuse_test.go`（未知子命令 / 裸群组 / 位置参数 / `--output` / `--timeout` 四值 / `parseTimeout` 边界 / `rangeViolation` 表驱动 / enum 优先）；真机记录见 `docs/09-acceptance.md`「H. 误用即报错」。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

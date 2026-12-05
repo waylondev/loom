@@ -181,9 +181,9 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 - 一次性调用：`loom <kind> <capability> --instance <name> [flags]`；**无 `--json` 标志**——stdout 永远是 JSON 信封（N1），人类可读摘要只经 `LOOM_HUMAN=1` 写 stderr。
 - 无交互：所有输入必须经参数/配置/环境提供；不存在确认提示（是否该写由调用方与目标系统决定）；没有 TTY 时行为一致。
-- 超时：默认 30s，可用 `--timeout` 覆盖（上限 300s）；超时信封 `error.code=TIMEOUT`、`exit_code=6`、归属 `host`（不是插件）。`mq.consume` 的能力语义时限用 `--wait`（单次调用内业务等待窗，可 < 宿主超时；ADR-009），不占 `--timeout`。
+- 超时：默认 30s，可用 `--timeout` 覆盖（上限 300s）；超时信封 `error.code=TIMEOUT`、`exit_code=6`、归属 `host`（不是插件）。`mq.consume` 的能力语义时限用 `--wait`（单次调用内业务等待窗，可 < 宿主超时；ADR-009），不占 `--timeout`。**非法值（`abc`）、非正值、超上限（`999s`）一律 `BAD_ARGUMENT`**，不回落默认值、不静默截断（ADR-074）。
 - **保留 flag**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留，插件 `configSchema` 不得声明同名（ADR-009/04 §3.6）。
-- `--output`：本版本仅 `json`（默认）；人类阅读用 `LOOM_HUMAN=1` 把人类摘要写 stderr，stdout 仍信封。
+- `--output`：本版本仅 `json`（默认）；人类阅读用 `LOOM_HUMAN=1` 把人类摘要写 stderr，stdout 仍信封。**非 `json` 取值（如 `yaml`）是 `BAD_ARGUMENT`**，不会"忽略并给 json"（ADR-074）。
 
 ### 5.1 非信封输出：`--help` 与用法文本
 **`--help` / `-h` / 用法错误的提示文本一律写 stderr，stdout 保持 0 字节**（`root.SetOut(os.Stderr)`）。这是本契约里唯一的"人读文本"，它存在是为了人，不是为了让 agent 解析：
@@ -222,6 +222,22 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
   没有熔断与自动重启。约束来自操作系统与调用方（cgroup / `ulimit` / Windows Job Object /
   起多少进程），宿主只保证一次调用一个进程、到点 `TIMEOUT`、崩溃即 `PLUGIN_CRASHED`。
   与 §1.1 同源：宿主不另造一套比操作系统更弱的资源控制，也不替调用方判断"这次是不是太慢"。
+
+### 5.5 误用即报错（不静默修正调用方输入，ADR-074）
+
+宿主的**唯一**输入改写是声明式边界归一化（`file.*` 的 `path` 按 instance `root` 解析成绝对路径，越界即 `PATH_VIOLATION`）。除此之外，调用方写错的任何东西都**不修正、不丢弃、不回落默认值**，一律 `BAD_ARGUMENT`(2)：
+
+| 形态 | 行为 |
+|---|---|
+| `loom <kind> <拼错的能力名>` | 失败信封，message 为 `unknown command "x" for "loom <kind>"（可用: …）`——可用列表让 agent 一次就能自我纠正，不必再跑 `schema` |
+| `loom <kind>`（无子命令） | 用法写 stderr、stdout 0 字节、exit 0（与 `loom` 一致：这是"看有哪些能力"的合法请求，不是误用） |
+| 能力命令后的多余位置参数 | `BAD_ARGUMENT`（入参只从 flag 来；位置参数不会被"猜"成语义） |
+| `--output` ≠ `json` | `BAD_ARGUMENT` |
+| `--timeout` 非法/非正/超 300s | `BAD_ARGUMENT`（不回落 30s、不截断 300s） |
+| 入参越出插件声明的 `minimum`/`maximum`（如 `--max-messages 5000` 声明 `[1,1000]`） | `BAD_ARGUMENT`，message 点明 `超出声明范围 [1,1000]` |
+| 入参不在声明的 `enum` 内 | `BAD_ARGUMENT`（ADR-045，同一处判定） |
+
+判定依据**只有插件自述**（`config_schemas` 的 `enum`/`minimum`/`maximum`）：宿主不发明取值范围，也不因为"看着危险"就拒绝（§1.1 零号原则）。声明没写的边界，宿主一句话都不多说。
 
 ## 6. 契约演进规则（稳定性承诺）
 

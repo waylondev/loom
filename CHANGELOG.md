@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.4.0 — 误用即报错：宿主不再静默修正调用方输入（ADR-074）（2026-12-05）
+
+> **破坏性变更（有意）**：以前"能跑"的几类错误写法现在返回 `BAD_ARGUMENT` + exit 2。
+> 版本：宿主 `0.3.0` → `0.4.0`；插件零改动（`db-redis 0.5.0`、`mq-kafka 0.4.0` 等不变）。
+
+- **修掉五类"看起来成功"的误用**（每条都是真机复现后才改的）：
+  - `loom db frobnicate` 以前 `exit 0` + **stdout 0 字节**（cobra 对不可运行的父命令走 `ErrHelp`）——
+    拼错能力名等于"成功且无输出"。现在：`BAD_ARGUMENT` + exit 2，message 带
+    `unknown command "frobnicate" for "loom db"（可用: pipeline query scan schema write）`。
+  - 能力命令后的**多余位置参数**以前被静默丢弃（`loom db query -i x "select 1"` 的语句根本不生效）。
+    现在 `Args: cobra.NoArgs` → `BAD_ARGUMENT`。
+  - `--output yaml` 以前被忽略并返回 json。现在 `PersistentPreRunE` 统一校验：只认 `json`。
+  - `--timeout abc` 静默回落 30s、`--timeout 999s` 静默截断 300s。现在都 `BAD_ARGUMENT`，
+    message 点明上限实际是多少。
+  - 入参越出插件自述的 `minimum`/`maximum`（`--max-messages 5000`、`--count 5000`、`--max-rows -1`）
+    以前被插件**静默换成默认值**（5000 条变成 10 条，信封还是 `ok:true`）。现在宿主在调用前按声明
+    区间判定 → `BAD_ARGUMENT`，message 为 `超出声明范围 [1,1000]`。与 ADR-045 的 `enum` 同一处判定。
+- **为什么由宿主拦区间而不是各插件自己拦**：`minimum`/`maximum` 已经是插件自述的**数据**，
+  宿主只做判断（与 `enum` 分工一致）；交给插件会造成 11 份重复边界判断，新插件漏写就退回静默。
+- **归因修正**：config 不可解析时，`--output`/`--timeout` 这类契约 flag 的错误不再被
+  `CONFIG_INVALID` 掩盖（只有"未知命令"这一类才归因到 config）。
+- **测试**：新增 `internal/cli/misuse_test.go`（未知子命令 / 裸群组 / 位置参数 / `--output` /
+  `--timeout` 四值 / `parseTimeout` 边界 / `rangeViolation` 表驱动 / enum 优先）。
+- **真机验证**（`docs/09-acceptance.md`「误用即报错」）：9 条误用断言 + 7 条正常路径（sqlite / redis /
+  cache / Nexus / 本机 Kafka / echo）同一会话复跑；越界参数在 **1 ms** 内被拒且**未建连**。
+- **文档**：ADR-074、`docs/03-agent-contract.md` §5.5「误用即报错」、README「写错了就报错」。
+
 ## v0.3.0 — Redis 双向 TLS、`db.scan` 翻页游标交还插件；HTTP 大响应与 Kafka 同组并发的真实对账（ADR-073）（2026-12-05）
 
 - **补能力：Redis 客户端证书（mTLS，ADR-073）**
