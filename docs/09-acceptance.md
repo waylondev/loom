@@ -2038,6 +2038,18 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **这一格是"测试逼出来的真缺陷"（ADR-077）**：把"慢语句 + `--timeout 1s`"变成断言后，CI 的 MySQL 分支报 `exit 5 CONNECT_FAILED` / `context deadline exceeded`——因为 `context.DeadlineExceeded` 实现了 `net.Error`，被"`net.Error` → 连接失败"先命中。修法是在 `db-mysql` / `db-postgres` / `db-oracle` / `db-redis`（含 pipeline）的分类里先判 `errors.Is(err, context.DeadlineExceeded)` → `TIMEOUT`(6)。PG 分支当时没暴露，只是因为宿主先软取消、没走到驱动错误——**同一个 bug 在两个后端表现不同，是 fixture 的偶然，不是产品的差异**。
 
+## v0.4.3 发布（2026-12-05）
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.4.3`（annotated `ac267e2` → commit `cc8be3f`） |
+| 发布前 CI | run `47517183331`：十三 job 全绿（含新增 `e2e-http`） |
+| release 流水线 | run `47517667475`：五个 package job + publish 全 success |
+| 资产 | linux/amd64 66,236,456 B、linux/arm64 59,888,012 B、darwin/amd64 67,397,673 B、darwin/arm64 62,418,174 B、windows/amd64 67,874,576 B、`SHA256SUMS.txt` 483 B |
+| 版本注入 | 每个 package job 里都跑 `loom version` 并 grep `"version":"0.4.3"`（注入失败即 fail） |
+| 本次未做的自检 | 本机到 `objects.githubusercontent.com` 的连接被重置，**没有**重新下载资产做 sha256 与解包核对（以往几轮做过）。这一点如实记下，不用"release 绿了"冒充"资产下载验过" |
+| 内容口径 | 宿主变化只有版本常量；`db-mysql` / `db-postgres` / `db-oracle` 0.1.3、`db-redis` 0.5.2 携带 ADR-077 的分类修复 |
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
