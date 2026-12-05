@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# loom http:raw 真实服务端冒烟验收 —— CI 用（本机 python3 起的 HTTP 服务端），也可本机直接跑。
+#
+# 存在的理由：http 插件的错误面只有三个出口（0 / 5 / 6 / 1-canceled），
+# 而"HTTP 状态码是数据不是错误"是它的核心契约。这两条只能靠真实服务端证明：
+#   - 真服务端给 403/404，宿主必须 exit 0 并把 status 原样交出去（不能变成 5）；
+#   - 真连不上（闭端口）必须 exit 5，message 是 Go 的原始 dial 报错；
+#   - 我方 --timeout 先到必须 exit 6，且**不能**等满服务端的慢响应。
+# 单元测试能证分类函数，证不了"这次真的走了那条路、耗时真的没等满"。
+#
+# 用法：
+#   bash scripts/acceptance-http.sh            # 自带 python3 服务端，随机端口
+#   HTTP_PORT=18123 bash scripts/acceptance-http.sh
+#
+# 退出码：0 全通过；1 有失败。
+set -uo pipefail
+
+HTTP_PORT="${HTTP_PORT:-18123}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+export CGO_ENABLED=0
+
+WORK="$ROOT/dist/acceptance-http"
+BIN="$WORK/loom"
+PLUGDIR="$WORK/plugins"
+
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
+# bad 同时在 Actions 上发 annotation：失败原因不必翻日志就能看见（job 日志需要登录）。
+bad() {
+  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
+  fi
+}
+section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+# skip：没有条件验的项，与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
+skipped=0
+skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
+
+# assert <desc> <want_exit> <want_substr> -- <cmd...>
+# 额外断言 stdout 只有一行（I1：信封之外一个字节都不许有）。
+assert() {
+  local desc="$1" want_exit="$2" want="$3"; shift 3
+  [[ "${1:-}" == "--" ]] && shift
+  local out code lines
+  out="$("$@" 2>"$WORK/last.err")"; code=$?
+  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
+  if [[ "$code" != "$want_exit" ]]; then
+    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600) | stderr: $(head -c 300 "$WORK/last.err")"; return
+  fi
+  if [[ -n "$want" && "$out" != *"$want"* ]]; then
+    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
+  fi
+  if [[ "$lines" != "0" ]]; then
+    bad "$desc" "stdout 非单行（$lines 行）"; return
+  fi
+  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
+}
+
+# ---------- 0. 构建 ----------
+section "0. 构建（宿主 + http:raw）"
+rm -rf "$WORK"; mkdir -p "$PLUGDIR"
+go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; exit 1; }
+(cd plugins/http && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-http-raw" .) \
+  || { echo "http:raw 构建失败"; exit 1; }
+ok "0.1 宿主与插件构建" "http:raw"
+
+# ---------- 1. 服务端与配置 ----------
+section "1. 服务端（python3）+ 配置（正常 / 闭端口）"
+# 服务端只是"对端"，不是被测对象：任何标准 HTTP 实现都行，所以不引第三方包。
+cat > "$WORK/server.py" <<'PY'
+import http.server, json, time, sys
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/ok":
+            body = json.dumps({"marker": "loom-http-ok"}).encode()
+            self.send_response(200)
+        elif self.path == "/forbidden":
+            body = b"no"
+            self.send_response(403)
+        elif self.path == "/missing":
+            body = b"nope"
+            self.send_response(404)
+        elif self.path == "/slow":
+            time.sleep(5)          # 比 --timeout 长得多的慢响应
+            body = b'{"marker":"loom-http-slow"}'
+            self.send_response(200)
+        else:
+            body = b"?"
+            self.send_response(404)
+        self.send_header("Content-Type", "application/json" if body.startswith(b"{") else "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+python3 "$WORK/server.py" "$HTTP_PORT" >"$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null' EXIT
+for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$HTTP_PORT") 2>/dev/null && break; sleep 0.1; done
+if ! (exec 3<>"/dev/tcp/127.0.0.1/$HTTP_PORT") 2>/dev/null; then
+  echo "本地 HTTP 服务端没起来（端口 $HTTP_PORT）"; cat "$WORK/server.log"; exit 1
+fi
+ok "1.1 服务端就绪" "127.0.0.1:$HTTP_PORT"
+
+cat > "$WORK/config.yaml" <<EOF
+version: 1
+instances:
+  app:
+    plugin: http:raw
+    config:
+      base_url: http://127.0.0.1:$HTTP_PORT
+  dead:
+    plugin: http:raw
+    config:
+      base_url: http://127.0.0.1:1
+EOF
+L() { "$BIN" --home "$WORK" "$@"; }
+ok "1.2 配置就绪" "app / dead"
+
+# ---------- 2. 状态码是数据，不是错误 ----------
+section "2. 状态码是数据（403/404 不许变成错误码）"
+assert "2.1 GET /ok → exit 0 / status 200" 0 '"status":200' -- L http get --instance app --path /ok
+assert "2.2 body 原文可读" 0 'loom-http-ok' -- L http get --instance app --path /ok
+assert "2.3 GET /forbidden → exit 0 / status 403" 0 '"status":403' -- L http get --instance app --path /forbidden
+assert "2.4 GET /missing → exit 0 / status 404" 0 '"status":404' -- L http get --instance app --path /missing
+
+# ---------- 3. 连不上 → 5（原文透传） ----------
+section "3. 连不上 → CONNECT_FAILED(5)"
+out="$(L http get --instance dead --path / 2>/dev/null)"; code=$?
+if [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* && "$out" == *"refused"* ]]; then
+  ok "3.1 闭端口 → exit 5 CONNECT_FAILED" "$(printf '%s' "$out" | head -c 70)"
+elif [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* ]]; then
+  bad "3.1 闭端口 → exit 5 CONNECT_FAILED" "已分类但原文不含 refused（I4 要看原文）| $(printf '%s' "$out" | head -c 400)"
+else
+  bad "3.1 闭端口 → exit 5 CONNECT_FAILED" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+fi
+
+# ---------- 4. 我方超时 → 6，且没等满服务端 ----------
+section "4. 我方 deadline → TIMEOUT(6)（ADR-077）"
+t0=$(date +%s%N)
+out="$(L http get --instance app --path /slow --timeout 1s 2>/dev/null)"; code=$?
+dt_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+# 服务端要睡 5s：只要在 1s 附近返回就证明是"我方时钟到了"，而不是"服务端答完了"。
+if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* && "$dt_ms" -lt 3000 ]]; then
+  ok "4.1 /slow + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt_ms}ms（服务端需 5000ms）"
+else
+  bad "4.1 /slow + --timeout 1s → exit 6 TIMEOUT" "exit=$code 耗时=${dt_ms}ms | $(printf '%s' "$out" | head -c 400)"
+fi
+
+# ---------- 5. 错误面自述 ----------
+section "5. 错误面（http 不产生 GENERIC）"
+# http 的类别只由 ctx 与传输层决定：deadline→6、canceled→1、其余传输失败→5。
+# 业务语义全在 status 里（2.3/2.4 已证），所以这里不存在"语义错 → 1"的用例。
+# 这不是漏测，是设计：http 没有"命令语义"可以错。
+skip "5.1 语义错 → 1 GENERIC" "http 无命令语义；status 是数据（见 2.3/2.4）"
+
+# ---------- 汇总 ----------
+printf '\n\033[1m汇总\033[0m\n'
+printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
+[[ "$fail" == "0" ]] || exit 1

@@ -199,15 +199,20 @@ else
 fi
 
 # 4.5.2 超时：exit 6，且不落成 1（GENERIC）或 5（CONNECT_FAILED）。
-# Oracle 没有"可控慢语句"（DBMS_LOCK.SLEEP 需要额外授权），不编造，显式 SKIP。
+# 慢语句必须是**服务端自己慢**，不能用"制造网络延迟"之类的脚手架替代：
+#   postgres pg_sleep / mysql SLEEP / oracle DBMS_SESSION.SLEEP（执行权默认给 PUBLIC，
+#   不需要 DBMS_LOCK 那种额外授权）/ redis BLPOP（阻塞命令，键不存在就阻塞到超时）。
+SLOW_VERB=(db query)
 case "$DRIVER" in
   postgres) SLOW_SQL="SELECT pg_sleep(5)" ;;
   mysql)    SLOW_SQL="SELECT SLEEP(5)" ;;
+  oracle)   SLOW_SQL="BEGIN DBMS_SESSION.SLEEP(5); END;"; SLOW_VERB=(db write) ;;
+  redis)    SLOW_SQL="BLPOP loom:never-exists 5" ;;
   *)        SLOW_SQL="" ;;
 esac
 if [[ -n "$SLOW_SQL" ]]; then
   t0=$(date +%s)
-  out="$(L db query --instance app --sql "$SLOW_SQL" --timeout 1s 2>/dev/null)"; code=$?
+  out="$(L "${SLOW_VERB[@]}" --instance app --sql "$SLOW_SQL" --timeout 1s 2>/dev/null)"; code=$?
   dt=$(( $(date +%s) - t0 ))
   if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* ]]; then
     ok "4.5.2 慢语句 + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt}s"

@@ -684,6 +684,23 @@ jobs:
           docker logs loom-sftp || true
           docker exec loom-sftp sh -c 'ls -la /home/loom/upload || true' || true
 
+  e2e-http:
+    name: e2e http transport (real server, python3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # 服务端由脚本自己起（python3 标准库），不需要 service 容器：
+      # 被测的是"客户端对真实 HTTP 对端的行为"，对端用什么实现无关。
+      - name: http acceptance (200 / 403 / 404 是数据 / 闭端口 5 / 我方超时 6)
+        shell: bash
+        run: bash scripts/acceptance-http.sh
+
   e2e-oracle:
     name: e2e oracle (real oracle-free container)
     runs-on: ubuntu-latest
