@@ -126,7 +126,7 @@ ok "1.2 配置就绪" "app / dead"
 
 # ---------- 2. 状态码是数据，不是错误 ----------
 section "2. 状态码是数据（403/404 不许变成错误码）"
-assert "2.1 GET /ok → exit 0 / status 200" 0 '"status":200' -- L http get --instance app --path /ok
+assert "[E0] 2.1 GET /ok → exit 0 / status 200" 0 '"status":200' -- L http get --instance app --path /ok
 assert "2.2 body 原文可读" 0 'loom-http-ok' -- L http get --instance app --path /ok
 assert "2.3 GET /forbidden → exit 0 / status 403" 0 '"status":403' -- L http get --instance app --path /forbidden
 assert "2.4 GET /missing → exit 0 / status 404" 0 '"status":404' -- L http get --instance app --path /missing
@@ -135,7 +135,7 @@ assert "2.4 GET /missing → exit 0 / status 404" 0 '"status":404' -- L http get
 section "3. 连不上 → CONNECT_FAILED(5)"
 out="$(L http get --instance dead --path / 2>/dev/null)"; code=$?
 if [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* && "$out" == *"refused"* ]]; then
-  ok "3.1 闭端口 → exit 5 CONNECT_FAILED" "$(printf '%s' "$out" | head -c 70)"
+  ok "[E5] 3.1 闭端口 → exit 5 CONNECT_FAILED" "$(printf '%s' "$out" | head -c 70)"
 elif [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* ]]; then
   bad "3.1 闭端口 → exit 5 CONNECT_FAILED" "已分类但原文不含 refused（I4 要看原文）| $(printf '%s' "$out" | head -c 400)"
 else
@@ -149,7 +149,7 @@ out="$(L http get --instance app --path /slow --timeout 1s 2>/dev/null)"; code=$
 dt_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 # 服务端要睡 5s：只要在 1s 附近返回就证明是"我方时钟到了"，而不是"服务端答完了"。
 if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* && "$dt_ms" -lt 3000 ]]; then
-  ok "4.1 /slow + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt_ms}ms（服务端需 5000ms）"
+  ok "[E6] 4.1 /slow + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt_ms}ms（服务端需 5000ms）"
 else
   bad "4.1 /slow + --timeout 1s → exit 6 TIMEOUT" "exit=$code 耗时=${dt_ms}ms | $(printf '%s' "$out" | head -c 400)"
 fi

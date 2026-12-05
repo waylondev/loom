@@ -112,7 +112,7 @@ ok "1.1 配置就绪" "app / dead / authfail"
 
 # ---------- 2. 写 → 读 → 元数据 ----------
 section "2. 写 / 读 / 元数据"
-assert "2.1 file.write → affected=10" 0 '"affected":10' -- \
+assert "[E0] 2.1 file.write → affected=10" 0 '"affected":10' -- \
   L file write --instance app --path sub/hello.txt --data "hello-sftp"
 assert "2.2 file.list 认出条目" 0 '"name":"hello.txt"' -- \
   L file list --instance app --path sub
@@ -170,7 +170,7 @@ section "5. 连接失败（原文保真，不吞原因）"
 out="$("$BIN" --home "$WORK" file list --instance dead --path . 2>"$WORK/last.err")"; code=$?
 err="$(cat "$WORK/last.err")"
 if [[ "$code" == "5" && "$out" == *'"ok":false'* && ( "$err" == *"refused"* || "$out" == *"refused"* ) ]]; then
-  ok "5.1 端口不通 → exit 5 + 含 refused"
+  ok "[E5] 5.1 端口不通 → exit 5 + 含 refused"
 else
   bad "5.1 端口不通" "exit=$code | $(printf '%s' "$out" | head -c 400) | stderr: $(printf '%s' "$err" | head -c 400)"
 fi
@@ -188,7 +188,7 @@ fi
 if [[ -n "${SFTP_DENIED_DIR:-}" ]]; then
   L file mkdir --instance app --path "$SFTP_DENIED_DIR" >/dev/null 2>&1 || true
   L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 0 >/dev/null 2>&1 || true
-  assert "5.3 目录 mode 000（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
+  assert "[E7] 5.3 目录 mode 000（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
     L file list --instance app --path "$SFTP_DENIED_DIR"
   L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 448 >/dev/null 2>&1 || true   # 0700 收尾
 else

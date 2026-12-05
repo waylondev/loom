@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同，**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
+| 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同；2026-12-05 用同一组参数重建为 7,282,688 B（无 trimpath）/ 7,221,760 B（`-trimpath` + 版本注入），仍在门禁内。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -1994,12 +1994,12 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
 | 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
-| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（越界是 3） | —（http 无命令语义；`status` 是数据，只有 canceled 才给 1） |
-| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | 真机（rebex 错口令 → `ssh: handshake failed: … unable to authenticate`） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
-| 6 TIMEOUT | 真机（本机 pg_sleep） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
+| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | 未做断言（越界归 3，`1` 没有专门用例） | —（http 无命令语义；`status` 是数据，只有 canceled 才给 1） |
+| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
+| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
 | 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
-`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项由 `e2e-backends` / `e2e-oracle` / `e2e-http` 每次 push 重跑；当前证据是 run `47516657635`（13 job 全绿，含新增的 `e2e-http`）。
+**这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 做双向对账——矩阵里标 `CI` 的格，对应脚本必须有一条带 `[E<码>]` 标记的断言（如 `assert "[E7] 4.5.3 授权拒绝 → exit 7"`）；反过来，脚本里出现的 `[E<码>]` 也必须在矩阵里被某个后端认作 `CI`。所以"矩阵写着 CI、脚本里其实没有"会红，而不是靠人记得。两个方向都做过变异验证（删标签 → 红；把两列降级 → 红）。`真机` / `单测` / `未做断言` / `—` 不参与对账：真机是本地记录，CI 无法核实。\n\n`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项由 `e2e-backends` / `e2e-oracle` / `e2e-http` 每次 push 重跑；当前证据是 run `47516657635`（13 job 全绿，含新增的 `e2e-http`）。
 
 **CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。首次真跑还逼出一个真缺陷：MySQL 的超时被报成 `5`，修完（ADR-077）后 run `47514932954` 12 job 全 success，`docs/09` 上表里 `mqtt 1` / `sftp 7` / `mysql 6` 三格即由该 run 提供证据。
 

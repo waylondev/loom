@@ -225,7 +225,7 @@ L() { "$BIN" --home "$WORK" "$@"; }
 # ---------- 2. 发 ----------
 section "2. 发送通道"
 if [[ "$MODE" != "kafka-paging" ]]; then
-  assert "2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
+  assert "[E0] 2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
     L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE"
 fi
 case "$MODE" in
@@ -332,7 +332,7 @@ case "$MODE" in
   kafka|kafka-paging|mqtt)
     out="$(L mq consume --instance dead --topic "$TOPIC" --wait 2s 2>/dev/null)"; code=$?
     if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; then
-      ok "5.1 连不上 → exit 5 + 原文含 refused"
+      ok "[E5] 5.1 连不上 → exit 5 + 原文含 refused"
     else
       bad "5.1 连接失败原文" "exit=$code | $(printf '%s' "$out" | head -c 600)"
     fi
@@ -346,7 +346,7 @@ case "$MODE" in
     # 这一种可能。插件侧不许把它报成"窗口里没有消息"（ADR-078 的同一原则在 MQ 上的形态）。
     # 不给 --group：本 topic 单分区（4.1 断言 count:1），无组消费合法；新组名会先撞
     # `[15] Group Coordinator Not Available`（`__consumer_offsets` 尚未建好），那是 5 不是 6。
-    assert "5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
+    assert "[E6] 5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
       L mq consume --instance app --topic "$TOPIC" --wait 5s --timeout 1s
     ;;
   kafka-sasl)
@@ -362,7 +362,7 @@ case "$MODE" in
     # 通配符出现在**发布**主题里是 MQTT 协议违规：broker 直接断连。
     # 它既不是"连不上"也不是"没权限"，所以必须是 GENERIC(1) + paho 原文——
     # 也证明宿主没有替 broker 判协议（没有把协议违规改写成参数错误）。
-    assert "5.0 通配符主题发布 → exit 1 GENERIC（broker 拒绝）" 1 '"code":"GENERIC"' -- \
+    assert "[E1] 5.0 通配符主题发布 → exit 1 GENERIC（broker 拒绝）" 1 '"code":"GENERIC"' -- \
       L mq publish --instance app --topic "$TOPIC/#" --value probe
     assert "5.1 错密码 → exit 5 + 原文含 not authorized" 5 "uthoriz" -- \
       L mq publish --instance bad-pass --topic "$TOPIC" --value probe
