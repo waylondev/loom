@@ -40,12 +40,13 @@ done
 sleep 1
 
 # 3 主 3 从：redis-cli 按顺序取前三个建主，其余作副本
-ADDRI="127.0.0.1:7000"
-for p in 7001 7002 7003 7004 7005; do ADDRI="$ADDRI 127.0.0.1:$p"; done
+ADDRI=""
+for p in $PORTS; do ADDRI="$ADDRI 127.0.0.1:$p"; done
+SEED=${PORTS%% *}
 yes yes | $CLI --cluster create $ADDRI --cluster-replicas 1 >/dev/null 2>&1 || true
 sleep 3
 
 echo "=== 拓扑"
-$CLI -p 7000 cluster nodes | awk '{print $2, $3, $4, $9}' | sort -k2
+$CLI -p "$SEED" cluster nodes | awk '{print $2, $3, $4, $9}' | sort -k2
 echo "=== 状态"
-$CLI -p 7000 cluster info | egrep 'cluster_state|cluster_known_nodes|cluster_size'
+$CLI -p "$SEED" cluster info | egrep 'cluster_state|cluster_known_nodes|cluster_size'
