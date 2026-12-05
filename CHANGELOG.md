@@ -1,5 +1,29 @@
 # Changelog
 
+## 未发布 — Redis 双向 TLS、`db.scan` 翻页游标交还插件；HTTP 大响应与 Kafka 同组并发的真实对账（ADR-073）（2026-12-05）
+
+- **补能力：Redis 客户端证书（mTLS，ADR-073）**
+  之前只有 `tls`/`tls_ca`，服务端 `tls-auth-clients yes` 时**连不上也没有参数可给**——这是能力缺口不是"没测"。
+  新增 `tls_cert`/`tls_key`（PEM 路径），**必须成对**：只给一半 → `BAD_ARGUMENT` 并在原文里点名缺哪个；
+  不猜另一半、不静默退化成"不认证"。插件 `db-redis` `0.4.2` → `0.5.0`。
+- **修契约：`db.scan` 出参补 `next_node`/`next_cursor`**
+  原来只回 `node`/`cursor`，换分片要靠调用方自己推「cursor 归零 ⇒ node+1」。本轮验收脚本第一版就写错了：
+  **51 次调用、每次同一批键、`done` 永远 false**。改为插件算好下一跳、调用方原样回填；`nextPage` 抽成
+  纯函数 + `TestNextPage`。真集群上翻完全库 3 次调用、无重复、与 `db.schema` 键集一致。
+- **真实系统验证（云主机真集群，非替身）**：
+  - **mTLS**：3 主 3 从 TLS 集群 + `tls-auth-clients yes`（脚本 `MTLS=1` 现签客户端证书）。
+    带证书读写正常；不带证书 → exit 5 + `remote error: tls: certificate required`；只给 cert → exit 2 +
+    点名缺 `tls_key`；有证书无 CA → exit 5 + `x509: certificate signed by unknown authority`。
+    验收 `scripts/acceptance-redis-mtls.py` **23 项 0 失败**。
+  - **TLS 下的故障转移**：`kill -9` 主节点 → 窗口期每次都是 exit 5 + `connection refused` 原文，
+    **6.8s / 8.4s** 两次实测后同一条命令读到原值（从节点升主、一次调用内重取拓扑）。TLS 与明文在
+    failover 语义上无差异。
+  - **HTTP 大响应截断**：本机 Nexus `loom-page` 传 3 MiB 二进制，默认 `max_bytes` 下 `size:1048576`、
+    `truncated:true`、解码后**逐字节等于原文件前 1 MiB**；抬到 4 MiB 则 3,145,728 字节完全一致。
+  - **Kafka 同组并发消费**：两个 `mq consume` 进程同组同时跑 → 分区互斥（一个拿 p1、一个拿 p0）、
+    **0 条重复**；如实记下无状态语义：一次调用只覆盖分给它的分区，读满 `max_messages` 就退出。
+- **回归**：拓扑验收 29 项、TLS+ACL 验收 14 项在新插件上复跑全绿。
+
 ## v0.2.9 — Redis Cluster 全量遍历的静默漏数据 + CI 抖动治理（ADR-071/072）（2026-12-05）
 
 - **修掉真集群才暴露的缺陷 7：集群分片枚举丢元素（ADR-072）**

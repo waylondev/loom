@@ -232,7 +232,8 @@ instances:
 > `cluster`（多地址 DSN + `cluster: true`）。集群账号需要 `+cluster` 权限，否则建拓扑时就报
 > `NOPERM`；**集群客户端的最小 ACL 是 `+@read +cluster +ping`**（`CLUSTER SHARDS` 与握手 `PING` 都要），
 > 且 **ACL 是 per-node 配置、不随集群传播**，每个节点都得 `ACL SETUSER`，否则表现为随机的 `WRONGPASS`；
-> 集群下 `db.scan` 需按 `node`（0..nodes-1）逐分片遍历，`done` 只在最后一个分片结束时为真；
+> 集群下 `db.scan` 按分片遍历：把上一批的 `next_node`/`next_cursor` 原样回填到 `--node`/`--cursor` 即可，
+> `done` 只在最后一个分片扫完时为真（不需要自己判断"cursor 归零就换分片"）；
 > `db.schema` 在集群上逐主节点取键、并集后按名字排序（全库口径，与单机一致）。
 
 > `config` 下的键**原样平铺成插件的 `ConnConfig.Params`**，不要写成 `config.params` 再嵌套一层
