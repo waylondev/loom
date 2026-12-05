@@ -1098,6 +1098,18 @@ instances:
 - **代价**：集群 `db.schema` 多 N-1 次往返（N=分片数），仍是每分片一条 `KEYS`；`KEYS` 本身在大库上的开销与单机一致，没有新增。
 - **回归**：`plugins/db-redis/cluster_test.go` 的 `TestCollectMastersConcurrent`（8 并发 × 200 轮，锁缺失时几乎必然丢元素）与 `TestCollectMastersPropagatesError`；真集群上 60/60 次扫描 `nodes:3`、`db.schema` 稳定 7 键且有序。真机记录见 `docs/09-acceptance.md`「Redis Cluster（v0.2.9）」。
 
+### ADR-073 Redis 客户端证书（mTLS）作为参数暴露，成对出现
+
+- **背景**：Redis 侧 TLS 与 ACL 已在真集群上验证（09「F. 传输加密与账号授权」），但当时实验室是 `tls-auth-clients no`——服务端不要求客户端证书。要支持 `tls-auth-clients yes` 的双向认证，连接侧必须能提供客户端证书与私钥；而插件此前只映射 `tls` / `tls_ca`，**没有客户端证书这条路径**。这是能力缺口，不是"没测"。
+- **决策**：新增两个连接参数 `tls_cert`（PEM 证书路径）与 `tls_key`（PEM 私钥路径），在 `tlsFromParams` 里用标准库 `crypto/tls` 的 `LoadX509KeyPair` 装载到 `tls.Config.Certificates`。两者**必须成对**：只给一半 → `BAD_ARGUMENT`，错误里带上实际收到的两个值。
+- **为什么不是别的**：
+  - **一个参数 `tls_client_pem` 装「证书+私钥」两段 PEM**：非标准形态，用户手上的证书/私钥几乎总是两个文件，逼人先拼一次；而且 `LoadX509KeyPair` 就该吃两个 path。
+  - **只给一半时静默降级为「不认证」**：那样连不上时用户看到的是服务端握手失败，而不是"你少配了 key"，把配置错误伪装成网络问题（I3/I4 都不允许）。
+  - **顺手加 `tls_insecure` / 最小版本开关**：YAGNI。`tls: skip-verify` 已经覆盖联调；TLS 版本与套件交给 Go 的默认策略，不自造旋钮。
+- **归属**：参数映射与 PEM 装载属插件（TLS 机制属 `crypto/tls`）；宿主零改动，不透传、不认识 `tls_cert`。
+- **代价**：两个新增可选参数；不配时行为与 0.4.2 完全一致（`mode == ""` 且无 cert 时返回 nil 配置，走 DSN 语义）。
+- **回归**：`plugins/db-redis/main_test.go` 的 `TestBuildClientMTLS`（自签 ECDSA 对：成对→装配成功、只给 cert→`BAD_ARGUMENT`、文件不存在→`BAD_ARGUMENT`）；真机在 `tls-auth-clients yes` 的 TLS 集群上验证，记录见 `docs/09-acceptance.md`「F」的 mTLS 小节。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

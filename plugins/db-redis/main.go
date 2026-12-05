@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.4.2"
+	version    = "0.5.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -223,9 +223,12 @@ func splitAddrs(dsn string) (string, []string, error) {
 	return scheme + auth + addrs[0] + tail, addrs, nil
 }
 
-// tlsFromParams 按 params.tls / params.tls_ca 构造 TLS 配置。
+// tlsFromParams 按 params.tls / tls_ca / tls_cert + tls_key 构造 TLS 配置。
 // mode 为 "" 表示调用方没写 tls（由 DSN 的 rediss:// 决定），
 // 其余为 "off" / "on" / "skip-verify"。机制由标准库 crypto/tls 提供，插件只做映射。
+//
+// tls_cert / tls_key 是客户端证书（双向认证，服务端 tls-auth-clients yes 时必需），
+// 两者必须成对给：只给一半是配置错误，不能猜另一半，也不能静默退化成「不认证」。
 func tlsFromParams(p map[string]string) (*tls.Config, string, error) {
 	mode := strings.ToLower(strings.TrimSpace(p["tls"]))
 	switch mode {
@@ -260,6 +263,22 @@ func tlsFromParams(p map[string]string) (*tls.Config, string, error) {
 			return nil, "", types.E(types.ErrBadArgument, "tls_ca 不含有效 PEM 证书: "+caPath)
 		}
 		c.RootCAs = pool
+	}
+	certPath := strings.TrimSpace(p["tls_cert"])
+	keyPath := strings.TrimSpace(p["tls_key"])
+	if (certPath == "") != (keyPath == "") {
+		return nil, "", types.E(types.ErrBadArgument,
+			"tls_cert 与 tls_key 必须成对给出（客户端证书），收到 tls_cert="+certPath+" tls_key="+keyPath)
+	}
+	if certPath != "" {
+		if c == nil {
+			c = &tls.Config{} // 只配客户端证书也意味着要开 TLS
+		}
+		pair, cerr := tls.LoadX509KeyPair(certPath, keyPath)
+		if cerr != nil {
+			return nil, "", types.E(types.ErrBadArgument, cerr.Error())
+		}
+		c.Certificates = []tls.Certificate{pair}
 	}
 	return c, mode, nil
 }
