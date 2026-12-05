@@ -1762,7 +1762,7 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 ### D. 拓扑会变的那一半：主从切换、`ASK`、迁移后的全量一致性（同日补测）
 
-环境换成 **3 主 3 从**（`--cluster-replicas 1`），控制面用 `redis-cli` 直接操纵集群，loom 只当被测客户端（每次调用都是新进程，不缓存任何拓扑）。脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`，从干净 checkout 跑一遍 **26 项断言 0 失败**（本轮另用非默认端口 7100-7105 重跑，证明脚本不绑死 7000）：
+环境换成 **3 主 3 从**（`--cluster-replicas 1`），控制面用 `redis-cli` 直接操纵集群，loom 只当被测客户端（每次调用都是新进程，不缓存任何拓扑）。脚本化在 `scripts/redis-cluster-lab.sh` + `scripts/acceptance-redis-topology.py`，从干净 checkout 跑一遍 **29 项断言 0 失败**（本轮另用非默认端口 7100-7105 重跑，证明脚本不绑死 7000）：
 
 ```bash
 REDIS_SRC=~/redissrc/redis-7.2.5/src CLUSTER_DIR=~/rediscluster-lab \
