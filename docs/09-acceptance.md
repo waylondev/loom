@@ -1728,6 +1728,43 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 - **Jira / Confluence 的写路径与凭据形态**：`POST /rest/api/2/issue`、附件上传（Jira 要 `X-Atlassian-Token: no-check`）、Confluence 建页，都需要一个可写站点 + API token；Atlassian Cloud 免费站点要账号，Server 版要 license。属于"需要真实系统接入但无法接入"，按用户口径保持现状。**认证头拼装本身已被覆盖**：`basic`（email:token 只是 basic 的一种取值）、`bearer`（PAT）、`header`（`X-Atlassian-Token`）三条路径在 httpbingo 回显与 Jenkins/Nexus 真机上均已验证生效。
 - Nexus 的 Docker/NPM/NuGet 专用客户端语义（本插件是通用 REST 传输，不做格式专有协议）。
 
+## Redis Cluster 第二轮：全量遍历与分片枚举竞态（2026-12-05，v0.2.9）
+
+**起点**：上一轮（2026-12-04「Redis 自定义 CA 与 Cluster」）已经把 cluster 分支在 **TLS + ACL** 的三主集群上跑通了建连、跨分片批量写、`db.scan --node`、`MOVED` 原文。这一轮换**明文 TCP** 重起一套三主集群，专门验两件上一轮没查的事：① **全量遍历的完整性**（按 `node`/`cursor` 把三片扫完，与 `dbsize` 之和逐一对账，查重查漏）；② `db.scan` / `db.schema` 在集群上的**分片覆盖是否稳定**（多次重复，不是跑一次就算）。
+
+**环境**：Ubuntu 云主机上 `download.redis.io` 源码编译 **Redis 7.2.5**（该机无 docker、无 apt 包），`cluster-enabled yes` 起 7000/7001/7002，`redis-cli --cluster create --cluster-replicas 0` 组成 **3 主 0 从**，`cluster_state:ok`、16384 槽全分配。
+
+**实例**（`~/loom-home-redis/config.yaml`）：
+
+| 实例 | 配置 | 用途 |
+|---|---|---|
+| `rc` | `dsn: redis://127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002/0` + `cluster: "true"` | 正确的集群客户端 |
+| `rc_single_bad` | 同上但只有一个地址 | cluster=true 的入参校验 |
+| `rn` | `dsn: redis://127.0.0.1:7000/0`（单机客户端指向集群节点） | 漏配 cluster 时的行为 |
+
+**结果**：
+
+| # | 操作 | 结果 | 退出码 |
+|---|---|---|---|
+| 1 | `db.query SET k1 v1`（key 落在别的分片） | `ok:true` + `OK`——go-redis `ClusterClient` 内部跟随 `MOVED`，调用方零感知 | 0 |
+| 2 | `db.query MSET {u1}a 1 {u1}b 2`（hash tag 同 slot） | `ok:true` | 0 |
+| 3 | `db.query MGET {a}1 k1`（跨 slot） | `CROSSSLOT Keys in request don't hash to the same slot`（原文，`GENERIC`） | 1 |
+| 4 | `db.write SET w1 v1` | `affected:1` | 0 |
+| 5 | `db.pipeline` 4 行（两个 hash tag 分属不同分片 + 1 行跨 slot） | 前 3 行逐条 `ok:true`（`INCR` 回 `2`），第 4 行 `ok:false` + `CROSSSLOT` 原文，`count:4 failed:1`，整体 `ok:true` | 0 |
+| 6 | `db.scan` 按 `node`/`cursor` 全量遍历（`count=2`） | 3 分片共 5 次调用取到 **7 个键，无重复无遗漏**，与三节点 `dbsize` 之和（2+1+4=7）一致 | 0 |
+| 7 | `db.schema` | **7 个键、按名字有序**（修前只回 1 个——`KEYS` 只落一个分片，ADR-072） | 0 |
+| 8 | `cluster: "true"` 但 DSN 只有一个地址 | `BAD_ARGUMENT`：`cluster=true 需要 DSN 给出多个地址…` | 2 |
+| 9 | 未配 `cluster`、单机客户端指向集群节点（`rn`） | `MOVED 12706 127.0.0.1:7002` **原文透出**（`GENERIC`） | 1 |
+
+**结论 1（`MOVED` 不需要特判）**：正确配置下 `MOVED` 由 go-redis 在客户端内部跟随，插件与宿主都不参与；只有**实例配错**（把集群当单机连）时才会看到 `MOVED` 原文——那正是 I4 要的形态：原文给 agent，不装饰、不猜、不自动改写 DSN。上一轮已记录同一现象（`MOVED 15012`），这一轮独立复现。因此**不为 cluster 加「重定向感知」分支**。
+
+**结论 2（真集群上抓到一个静默漏数据的缺陷）**：`db.scan` 间歇回报 `nodes:2`——3 分片里少一个，末片还可能提前 `done:true`。根因是 `ClusterClient.ForEachMaster` **并发**回调（每主节点一个 goroutine），插件在回调里无锁 `append`；`go test -race` 直接命中 DATA RACE（`masters=2` 与 `for=3` 同时出现），修前 60 次扫描 **4 次**只拿到 2 个分片（≈7%）。同一轮还发现 `db.schema` 在集群上只回 1 个键（`KEYS` 只落一个分片）。两处一并修（ADR-072），修后 60/60 次 `nodes:3`、`db.schema` 稳定 7 键、`-race` 干净。
+
+**仍然没测的**：
+
+- **主从与故障转移**（`--cluster-replicas 1` 下的 `MOVED`→新主、`ASK` 迁移中重定向、`TRYAGAIN`）：两轮都是 3 主 0 从、拓扑恒定，只覆盖了「槽归属不变」这一半。
+- **大库上的 `db.schema`**：`KEYS *` 逐分片的合并是 O(全库键数)，与单机同口径；真大库的耗时没有实测。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 

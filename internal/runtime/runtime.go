@@ -481,6 +481,18 @@ func (c *Client) Kill() {
 		var empty struct{}
 		_ = c.ctrl.Call("Control.Quit", true, &empty)
 	}
+	// 先把 stdout 流排空到 EOF，再关 mux（ADR-071）。
+	// 顺序反了就会丢 in-flight 字节：Quit 之后插件已经结束、流上还有没被
+	// io.Copy 读走的行，此时 mux.Close() 直接把这行**丢掉**，污染判定看到的是
+	// "干净"——macOS runner 上 TestEchoChaos 偶发通过就是这么来的。
+	// EOF 随插件退出到来，所以等待是有界的；StdoutOK 里那次等待依然保留（幂等），
+	// 让"先 Kill 再判"的老调用点也不受这个顺序影响。
+	if c.stdoutDone != nil {
+		select {
+		case <-c.stdoutDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	if c.mux != nil {
 		_ = c.mux.Close()
 	}

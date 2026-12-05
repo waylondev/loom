@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.2.9 — Redis Cluster 全量遍历的静默漏数据 + CI 抖动治理（ADR-071/072）（2026-12-05）
+
+- **修掉真集群才暴露的缺陷 7：集群分片枚举丢元素（ADR-072）**
+  `ClusterClient.ForEachMaster` 给**每个主节点起一个 goroutine** 调回调，`clusterMasters`
+  在回调里无锁 `append`。3 分片真集群上 60 次 `db.scan` 有 **4 次只拿到 2 个分片**（≈7%）：
+  少扫一整个分片，末片还可能提前 `done:true`——agent 会把它当"扫完了"。
+  `go test -race` 直接命中 DATA RACE。修法：收集抽成 `collectMasters`，`append` 加锁，排序在收集后做。
+- **修掉真集群才暴露的缺陷 8：`db.schema` 在集群上只回一个分片（ADR-072）**
+  `KEYS *` 是单键命令，`ClusterClient` 只发到一个分片——实测全库 7 个键只回 1 个。
+  改为逐主节点取 `KEYS *` 再并集、按名字排序；单机路径不变。
+- **CI 抖动：`TestEchoChaos` 在 macOS 上偶发通过（ADR-071）**
+  `Kill()` 发完 `Control.Quit` 就 `mux.Close()`，流上没被 `io.Copy` 读走的污染行被直接丢掉，
+  `StdoutOK` 于是看到"干净"。改为先等 `stdoutDone`（EOF 随插件退出到来，2s 兜底）再关 mux。
+  本机 `TestEchoChaos -count=15` 15/15 通过。
+- **真实系统验证（本机自建真集群，非替身）**：
+  Ubuntu 云主机源码编译 Redis 7.2.5（机器无 docker/无 apt），3 主 0 从 7000/7001/7002。
+  `db.scan` 按 `node`/`cursor` 扫完三片得 7 个键、与三节点 `dbsize` 之和一致、无重无漏；
+  `db.schema` 稳定 7 键有序；跨分片 `SET`/`MSET`(hash tag)/`db.write` 正常；
+  跨 slot `MGET` 与 pipeline 中的跨 slot 行各自回 `CROSSSLOT` 原文（pipeline 其余行不受影响）；
+  `cluster: true` 配单地址 → `BAD_ARGUMENT`；漏配 `cluster` 的单机实例对集群节点 → `MOVED` 原文透出。
+  结论：`MOVED` 由 go-redis 内部跟随，**不为 cluster 加特判**。真机记录见 `docs/09-acceptance.md`「Redis Cluster 第二轮」。
+- **版本**：宿主 `0.2.9`；插件 `db-redis` `0.4.1` → `0.4.2`。
+
 ## v0.2.8 — Kafka 分区/组语义收口 + Jenkins 带参构建、Nexus 翻页真实闭环（ADR-069/070）（2026-12-05）
 
 - **修掉真机才暴露的缺陷 3：`mq:publish` 全落 0 号分区（ADR-069）**
