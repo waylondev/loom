@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.2.8 — Kafka 分区/组语义收口 + Jenkins 带参构建、Nexus 翻页真实闭环（ADR-069/070）（2026-12-05）
+
+- **修掉真机才暴露的缺陷 3：`mq:publish` 全落 0 号分区（ADR-069）**
+  `publish` 一直是 `DialLeader(c.partition)`，而 `partition` 是 instance 配置、零值 `0`——
+  "没配分区"被当成了"钉死 0 号分区"，`--key` 只写进消息头、从不参与分区选择。
+  真机实测：8 条不同 key 的消息全部落在 `p0`。
+  修法：分区交给**库的分区器**（`kafka.Murmur2Balancer`，与 Java 客户端/librdkafka 同算法），
+  分区集合取 topic 的真实分区清单；显式配置 `partition` 时仍是定点写。
+  另修：无 key 时 `msg.Key` 必须是 `nil`（空切片会被分区器当成"有 key 且为空"，固定哈希回一个分区）。
+- **修掉真机才暴露的缺陷 4：无组消费静默只读一个分区（ADR-069）**
+  kafka-go 的非组 Reader 只能读一个分区（`ReaderConfig.Partition` 零值 0），
+  所以 `mq consume --topic <3 分区>` 安静地只读 0 号分区。现在：单分区 topic 直接读（用法不变），
+  多分区且无组 → `BAD_ARGUMENT` 并点名出路（给 `--group` 或配置 `partition`），不再用一次静默漏读换"没报错"。
+- **修掉真机才暴露的缺陷 5：组授权拒绝伪装成空批（ADR-070）**
+  对没有 `group READ` 权限的组消费，kafka-go 把 `JoinGroup` 的 `GROUP_AUTHORIZATION_FAILED` 吞在后台重试里，
+  对外只表现为"窗口内没有消息"（`ok:true` + `count:0`）。现在组消费前先向协调者要一次 `DescribeGroups`：
+  授权拒绝 → `AUTHORIZATION_FAILED`（exit 7）+ broker 原文；组不存在（`Dead`）不报错。
+- **修掉真机才暴露的缺陷 6：`mq.groups` 的 `lag:null` 分支不可达（ADR-070）**
+  行集原本取自 `OffsetFetch`（只返回**有已提交位点**的分区），未提交的分区干脆不出现——
+  "不知道"被表达成"没有这一行"，`total_lag` 被读成"没积压"。
+  改为以 `ReadPartitions` 的真实分区为准逐行出行：未提交 = `committed:-1` / `lag:null`，`total_lag` 只累加已知部分。
+- **真实系统验证（本机真服务，非替身）**：
+  - Kafka 4.4.0 KRaft + SASL_SSL/PLAIN + `StandardAuthorizer`：9 条 keyed 消息分布 `p0=2/p1=5/p2=2`、
+    同 key 三次都在 `p1`、8 条无 key 覆盖 `{0,1,2}`；无组多分区消费 `BAD_ARGUMENT`(2)、单分区消费正常；
+    无权限组消费 `AUTHORIZATION_FAILED`(7)；`groups --group` 在"部分提交 / 全未提交 / 单分区"三种情形下
+    分别给出 `lag=3 | null | null`，`total_lag=3`。
+  - Jenkins LTS（自建 18080）：`buildWithParameters` 表单 body `201` + `Location`，队列轮询到 build `#1`，
+    `actions[parameters]` 回读 `MSG=hello-from-loom; FLAG=True`；参数走 `--query` 同样 `201` 且回读一致。
+  - Nexus CE 3.99.0-15（自建 8081）：`components` 首屏 100 条 + `continuationToken`，续读 20 条 →
+    共 120 条**无重复无遗漏**；伪造 token → `400`（`ok:true`，HTTP 状态是数据）。
+- 版本：宿主 0.2.8；插件 `mq-kafka` 0.3.1 → 0.4.0（`plugin.yaml` 与 `main.go` 常量两处同改）。
+
 ## v0.2.7 — `http:raw` 用真实 Jenkins/Nexus/Jira/Confluence 打通，修掉两个真机缺陷（ADR-067/068）（2026-12-05）
 
 - **修掉真机才暴露的缺陷 1：Jenkins crumb 与会话不同行（ADR-067）**

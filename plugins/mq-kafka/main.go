@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.3.1"
+	version    = "0.4.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -72,6 +72,10 @@ type conn struct {
 	group       string
 	topicPrefix string
 	partition   int
+	// partitionSet 区分"显式配置了分区"与"没配置（值为 0 的默认零值）"。
+	// 不区分会把"没配"当成"钉死 0 号分区"：publish 全落一个分区、
+	// consume 在多分区 topic 上静默只读 0 号（ADR-069）。
+	partitionSet bool
 	// dialer 承载安全层（TLS / SASL）。Consume 与 Publish 共用它，
 	// 保证"能连上"和"能收发"走同一套凭据（ADR-034）。
 	dialer *kafka.Dialer
@@ -94,12 +98,14 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 			"brokers 必须配置（instance config brokers，逗号分隔或 YAML 列表）")
 	}
 	part := 0
+	partSet := false
 	if v := cfg.Params["partition"]; v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			return types.E(types.ErrBadArgument, "partition 必须是非负整数")
 		}
 		part = n
+		partSet = true
 	}
 	// 可达性探测：与第一个 broker 建连（失败 → CONNECT_FAILED，E 结尾的码由宿主映射 exit 5）
 	// 探测走同一个 dialer，因此 TLS 握手与 SASL 鉴权也在这一步被真实验证——
@@ -117,11 +123,12 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.conns[instanceID] = &conn{
-		brokers:     brokers,
-		group:       cfg.Params["group"],
-		topicPrefix: cfg.Params["topic_prefix"],
-		partition:   part,
-		dialer:      d,
+		brokers:      brokers,
+		group:        cfg.Params["group"],
+		topicPrefix:  cfg.Params["topic_prefix"],
+		partition:    part,
+		partitionSet: partSet,
+		dialer:       d,
 	}
 	return nil
 }
@@ -247,14 +254,20 @@ func readerConfig(c *conn, topic, groupOverride string, offset *int64, wait time
 		StartOffset: start,
 		Dialer:      c.dialer, // 安全层与探测一致（ADR-034）
 	}
-	if group == "" {
-		cfg.Partition = c.partition // 无组 = 单分区直读
+	if group == "" && c.partitionSet {
+		cfg.Partition = c.partition // 无组 + 显式分区 = 单分区直读
 	}
 	return cfg
 }
 
-// nextCursor 计算回给调用方的不透明游标：有消息取最后一条 +1，
-// 空批回显请求起点，起点未指定则 -1（无明确位置）。宿主不解释这个值。
+// pickPartition 用库自带的分区器（Murmur2 = Java 客户端默认分区器）在给定
+// 分区集合上选一个。抽成函数只为能在不起 broker 的情况下钉死"同 key 同分区"
+// 这条排序契约；哈希算法本身不在插件里实现（ADR-069）。
+func pickPartition(key []byte, ids []int) int {
+	return kafka.Murmur2Balancer{}.Balance(kafka.Message{Key: key}, ids...)
+}
+
+// nextCursor 计算回给调用方的不透明游标：有消息取最后一条 +1，// 空批回显请求起点，起点未指定则 -1（无明确位置）。宿主不解释这个值。
 func nextCursor(reqOffset *int64, lastOffset int64, got int) int64 {
 	if got > 0 {
 		return lastOffset + 1
@@ -348,7 +361,39 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 		offset = &o
 	}
 
-	cfg := readerConfig(c, topic, group, offset, wait)
+	// 组消费前先要一次组状态：kafka-go 的组 Reader 把 JoinGroup 的
+	// GROUP_AUTHORIZATION_FAILED 吞在后台重试里，对外只表现为"窗口内没有消息"，
+	// 授权拒绝会被伪装成空批（合法结果）。组状态请求会立刻把授权错误抛出来。
+	if effGroup := group; effGroup != "" || c.group != "" {
+		if effGroup == "" {
+			effGroup = c.group
+		}
+		if gerr := c.probeGroupAccess(ctx, effGroup); gerr != nil {
+			return nil, gerr
+		}
+	}
+
+	// 无组且未显式配置分区时，kafka-go 的非组 Reader 只能读**一个**分区
+	// （ReaderConfig.Partition 的零值是 0），多分区 topic 会静默只读 0 号、
+	// 其余分区一字节都读不到。单分区 topic 没有歧义，直接读；多分区则要求
+	// 调用方明确路线（组 = 覆盖全部分区；或 instance 配置 partition）。
+	cc := c
+	if group == "" && !c.partitionSet {
+		parts, perr := c.readPartitions(ctx, topic)
+		if perr != nil {
+			return nil, perr
+		}
+		if len(parts) != 1 {
+			return nil, types.E(types.ErrBadArgument, fmt.Sprintf(
+				"topic %s 有 %d 个分区，无组消费只能读单分区：给 --group（组位置，覆盖全部分区）或在 instance 配置 partition",
+				topic, len(parts)))
+		}
+		one := *c
+		one.partition, one.partitionSet = parts[0].ID, true
+		cc = &one
+	}
+
+	cfg := readerConfig(cc, topic, group, offset, wait)
 	r := kafka.NewReader(cfg)
 	defer r.Close()
 	// 无组的单分区直读：kafka-go 的 ReaderConfig.StartOffset **只对消费组生效**，
@@ -406,18 +451,38 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 		return nil, types.E(types.ErrBadArgument, "value 必须提供")
 	}
 	key := strParam(params, "key")
-	leader, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, c.partition)
+	msg := kafka.Message{
+		Value: []byte(value),
+		Time:  time.Now(),
+	}
+	// 没给 key 时 Key 必须是 nil，不能是空切片：Kafka 分区器把 nil 当"无 key"
+	// （随机/粘性），把空切片当"有 key 且为空"（固定哈希到同一分区）——
+	// 后者会让所有无 key 消息挤在一个分区里（ADR-069）。
+	if key != "" {
+		msg.Key = []byte(key)
+	}
+	// 分区选择：显式配置了 partition 就定点写；否则交给库的分区器
+	// （Murmur2 = Java 客户端默认分区器，同一个 key 稳定落同一分区——
+	// 这是 Kafka "同 key 有序"的前提，不能在插件里自研哈希，ADR-069）。
+	leaderPart := c.partition
+	if !c.partitionSet {
+		parts, perr := c.readPartitions(ctx, topic)
+		if perr != nil {
+			return nil, perr
+		}
+		ids := make([]int, 0, len(parts))
+		for _, p := range parts {
+			ids = append(ids, p.ID)
+		}
+		leaderPart = pickPartition(msg.Key, ids)
+	}
+	leader, err := c.dialer.DialLeader(ctx, "tcp", c.brokers[0], topic, leaderPart)
 	if err != nil {
 		return nil, fail(types.ErrConnectFailed, err)
 	}
 	defer leader.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = leader.SetWriteDeadline(dl)
-	}
-	msg := kafka.Message{
-		Key:   []byte(key),
-		Value: []byte(value),
-		Time:  time.Now(),
 	}
 	// WriteCompressedMessagesAt 返回真实 (partition, offset)，信封据此可对账
 	_, partition, offset, _, werr := leader.WriteCompressedMessagesAt(kafka.Gzip.Codec(), msg)
@@ -590,27 +655,51 @@ func (i *impl) groups(ctx context.Context, instanceID string, params map[string]
 	topicFilter := c.topicWith(strParam(params, "topic"))
 	rows := []any{}
 	var total int64
-	for topic, parts := range oresp.Topics {
-		if topicFilter != "" && topic != topicFilter {
-			continue
+	// 行集合以 **topic 的真实分区** 为准，不以 OffsetFetch 返回的为准：
+	// 从未提交过的分区不会出现在 OffsetFetch 里，若按它出行，"没提交"就会被
+	// 静默表示成"没有这一行"，agent 看到的是"这个组没积压"而不是"不知道"
+	// （ADR-070）。真实分区清单保证了 committed=-1 / lag=null 这一行一定在。
+	topics := make([]string, 0, len(oresp.Topics))
+	for topic := range oresp.Topics {
+		if topicFilter == "" || topic == topicFilter {
+			topics = append(topics, topic)
 		}
-		for _, p := range parts {
+	}
+	if topicFilter != "" && len(topics) == 0 {
+		// 组在该 topic 上一个分区都没提交过：仍然如实出行（全部 null）。
+		topics = append(topics, topicFilter)
+	}
+	sort.Strings(topics)
+	for _, topic := range topics {
+		committed := map[int]int64{}
+		for _, p := range oresp.Topics[topic] {
 			if p.Error != nil {
 				return nil, fail(types.ErrGeneric, p.Error)
 			}
-			last, lerr := c.lastOffset(ctx, topic, p.Partition)
+			committed[int(p.Partition)] = p.CommittedOffset
+		}
+		parts, perr := c.readPartitions(ctx, topic)
+		if perr != nil {
+			return nil, perr
+		}
+		for _, p := range parts {
+			cur, ok := committed[int(p.ID)]
+			if !ok {
+				cur = -1 // 未提交：位置未知
+			}
+			last, lerr := c.lastOffset(ctx, topic, int(p.ID))
 			if lerr != nil {
 				return nil, lerr
 			}
 			row := map[string]any{
 				"topic":     topic,
-				"partition": p.Partition,
-				"committed": p.CommittedOffset,
+				"partition": int(p.ID),
+				"committed": cur,
 				"last":      last,
 				"lag":       nil,
 			}
-			if p.CommittedOffset >= 0 {
-				lag := last - p.CommittedOffset
+			if cur >= 0 {
+				lag := last - cur
 				if lag < 0 {
 					lag = 0 // 提交位点被保留策略挤到末位置之后
 				}
@@ -714,6 +803,22 @@ func (c *conn) lastOffset(ctx context.Context, topic string, partition int) (int
 		return 0, fail(types.ErrGeneric, xerr)
 	}
 	return last, nil
+}
+
+// probeGroupAccess 向组协调者要一次组状态，用它的错误把"没权限"与"没消息"分开。
+// 非组 Reader 之前的这一步是唯一的额外往返：没有它，JoinGroup 的授权拒绝
+// 会被 kafka-go 在后台重试到窗口结束（ADR-070）。
+func (c *conn) probeGroupAccess(ctx context.Context, group string) error {
+	addr := kafka.TCP(c.brokers...)
+	cl := kafka.Client{Addr: addr, Transport: c.transport()}
+	resp, err := describeGroups(ctx, &cl, addr, group)
+	if err != nil {
+		return err
+	}
+	if len(resp.Groups) > 0 && resp.Groups[0].Error != nil {
+		return fail(types.ErrGeneric, resp.Groups[0].Error)
+	}
+	return nil
 }
 
 // transport 把实例的安全层（TLS/SASL）搬给 kafka.Client（管理类 API 用；Reader/Writer
@@ -851,7 +956,7 @@ func manifestJSON() manifest {
 				"required": ["topic"],
 				"properties": {
 					"topic":        { "type": "string", "description": "topic（应用 instance 的 topic_prefix）" },
-					"group":        { "type": "string", "description": "消费组（给了就按 broker 组位置续读）" },
+					"group":        { "type": "string", "description": "消费组（给了就按 broker 组位置续读，覆盖全部分区）" },
 					"offset":       { "type": "integer", "minimum": 0, "description": "显式起点（省略=由驱动/组位置决定；用返回的 next_offset 续读）" },
 					"max_messages": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10 },
 					"wait":         { "type": "string", "description": "消费等待窗（能力语义时限，ADR-009；如 5s/100ms）" }
@@ -863,7 +968,7 @@ func manifestJSON() manifest {
 				"required": ["topic", "value"],
 				"properties": {
 					"topic": { "type": "string" },
-					"key":   { "type": "string" },
+					"key":   { "type": "string", "description": "分区键（省略=随机分区；给了就按 Murmur2 稳定落同一分区）" },
 					"value": { "type": "string", "description": "消息体（UTF-8，≤1MB，宿主按上限校验）" }
 				},
 				"additionalProperties": false

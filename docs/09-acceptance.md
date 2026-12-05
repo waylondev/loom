@@ -1560,6 +1560,44 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 
 复现资产（`dist/` 已 gitignore）：`kafka-acl.properties`、`kafka-acl-start.sh`、`kafka-acl-setup.sh`、`admin-client.properties`。验证完成后 broker 已恢复原 `kafka-sasl.properties`（无 ACL），并复查 `mq publish` 正常。
 
+## Kafka 分区语义与消费组可观测（ADR-069/070，2026-12-05，v0.2.8）
+
+环境：本机 Kafka **4.4.0 KRaft**（单节点双角色），`SASL_SSL + PLAIN`（`app/app-secret`），broker 级 `StandardAuthorizer` + `allow.everyone.if.no.acl.found=false`，topic `loom-lag` 3 分区 / `loom-one` 1 分区。全部经 `loom` 真实调用，不是单测替身。
+
+### A. 分区选择（修掉"全落 0 号分区"）
+
+| 操作 | 结果 |
+|---|---|
+| 9 条带不同 key 的 `mq publish` | 落在 **p0=2 / p1=5 / p2=2**（修前 8 条全落 p0） |
+| 同 key `order-1` 连发 3 次 | 三次都是 **p1**（同一 key 稳定落同一分区） |
+| 8 条无 key 的 `mq publish` | 分区集合 **{0,1,2}**（`nil` key 走随机，不是固定哈希） |
+| ACL 拒绝的 topic（带 key / 无 key） | `AUTHORIZATION_FAILED`，原文 `[29] Topic Authorization Failed…`，exit 7 |
+
+### B. 无组消费：不再静默只读一个分区
+
+| 操作 | 结果 |
+|---|---|
+| `mq consume --topic loom-lag`（3 分区，无组、无 partition） | `BAD_ARGUMENT`，exit 2，message 点名"给 --group 或配置 partition" |
+| `mq consume --topic loom-one`（1 分区，无组） | `ok:true`，取回 1 条，exit 0（常见用法不变） |
+| `mq consume --group loom-g-2`（已授权组） | `ok:true`，取回 4 条，exit 0 |
+
+### C. 组授权拒绝必须报错，不许伪装成空批
+
+| 操作 | 修前 | 修后 |
+|---|---|---|
+| `mq consume --group loom-g-noacl`（无 group READ 权限，窗口 5s） | `ok:true` + `count:0`（看起来"没积压"） | `AUTHORIZATION_FAILED`，exit 7，原文 `[30] Group Authorization Failed…` |
+| `mq groups --group loom-g-noacl` | 已是 exit 7（对照项） | 不变 |
+
+### D. `mq.groups` 逐分区 lag（含 `lag:null` 可达性）
+
+| 场景 | `offsets` 行 | `total_lag` |
+|---|---|---|
+| 部分提交（`loom-g-2`，只在 p1 提交到 9） | p0 `committed:-1, lag:null, last:14`；p1 `committed:9, lag:3, last:12`；p2 `committed:-1, lag:null, last:7` | `3`（只累加已知） |
+| 从未提交（`loom-lag-group --topic loom-lag`） | 3 行全部 `committed:-1, lag:null` | `0` |
+| 单分区 topic（`--topic loom-one`） | 1 行 `committed:-1, lag:null, last:1` | `0` |
+
+修前第 1 行只输出 p1 单独一行（行集取自 `OffsetFetch`），`lag:null` 在真实 broker 上不可达；修后行集以 `ReadPartitions` 的真实分区为准，三种情形都出满行。
+
 ## HTTP OAuth2 真实验证（ADR-065，2026-12-04）
 
 两侧都用**公网真实服务**：令牌端点是 Duende IdentityServer 演示实例（`https://demo.duendesoftware.com/connect/token`，公开的 `client_credentials` 客户端 `m2m`/`secret`），业务端点用 `https://httpbingo.org`（回显请求头）与 `https://demo.duendesoftware.com`（自带 401/403 语义）。插件 `http:raw` 0.2.0。
@@ -1671,7 +1709,21 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 | `GET /rest/api/content?limit=1` | `200`，`size:1`、取回真实标题 | 0 |
 | `GET /rest/api/content/search?cql=type=page&limit=2` | `200`，`size:2` | 0 |
 
-### E. 仍然没测的（如实留着）
+### E. Jenkins 带参构建与 Nexus 组件分页（2026-12-05，v0.2.8）
+
+| 操作 | 结果 | 退出码 |
+|---|---|---|
+| Jenkins `POST /job/loom-param/buildWithParameters`（`--content-type application/x-www-form-urlencoded`，body `MSG=hello-from-loom&FLAG=true`） | `201` + `Location: /queue/item/2/` | 0 |
+| Jenkins `POST .../buildWithParameters --query '{"MSG":"via-query","FLAG":"false"}'`（参数走查询串） | `201` + `Location: /queue/item/3/` | 0 |
+| Jenkins `GET /queue/item/2/api/json?tree=...executable` 轮询 | 解析到 build `#1` | 0 |
+| Jenkins `GET /job/loom-param/1/api/json?tree=actions[parameters[name,value]]` | `SUCCESS`，参数逐字回读 `MSG=hello-from-loom; FLAG=True`（#2 为 `MSG=via-query; FLAG=False`） | 0 |
+| Nexus `GET /service/rest/v1/components?repository=loom-page`（100 组件/页） | `200`，`items:100` + `continuationToken:e6d5c654` | 0 |
+| Nexus 上一页带 `&continuationToken=` 续读 | `200`，`items:20`，token 空 → 共 120 条、**无重复无遗漏** | 0 |
+| Nexus 伪造 token | `400`（`ok:true`，HTTP 状态就是数据） | 0 |
+
+结论：两条真实客户端的"常用动作"（带参触发构建 + 队列轮询、大仓库翻页）已闭环，`--body` 的表单编码路径与 `path` 查询串解析在两处独立真机上都对得上。分页由调用方按 `continuationToken` 逐页取用，loom 单次调用只发一个请求，不做隐式翻页（无状态）。
+
+### F. 仍然没测的（如实留着）
 
 - **Jira / Confluence 的写路径与凭据形态**：`POST /rest/api/2/issue`、附件上传（Jira 要 `X-Atlassian-Token: no-check`）、Confluence 建页，都需要一个可写站点 + API token；Atlassian Cloud 免费站点要账号，Server 版要 license。属于"需要真实系统接入但无法接入"，按用户口径保持现状。**认证头拼装本身已被覆盖**：`basic`（email:token 只是 basic 的一种取值）、`bearer`（PAT）、`header`（`X-Atlassian-Token`）三条路径在 httpbingo 回显与 Jenkins/Nexus 真机上均已验证生效。
 - Nexus 的 Docker/NPM/NuGet 专用客户端语义（本插件是通用 REST 传输，不做格式专有协议）。
@@ -1685,7 +1737,7 @@ broker 增配 `authorizer.class.name=org.apache.kafka.metadata.authorizer.Standa
 | 能力 | 状态 | 原因 | 现有覆盖 |
 |---|---|---|---|
 | `db:oracle`（`db.query`/`db.write`/`db.schema`） | **仅 CI 容器实测**（2026-12-04 记录，2026-12-05 更正） | 本机无 Oracle（无免费可分发的桌面二进制、也无公网可写实例），按用户口径不再推进本机实测；用内存替身冒充真实客户端违反 04 §4.4 | CI `e2e-oracle` 用真 `gvenzl/oracle-free:23-slim` 跑通读写闭环（run `46425102003`，见 §8.33）；插件单测 + `loom schema` 自省 |
-| `mq:kafka` `mq.groups` 的 `lag:null` 分支 | **未触发**（2026-12-04 记录） | `OffsetFetch` 只返回**有已提交位点**的分区，故行内 `committed:-1` 需要"位点被重置/逐分区未提交却仍出现在组元数据"的场景才出现；本轮未构造出来 | 分支代码 + 注释说明语义（未提交 = 不知道起点，不报 0 也不报全额）；真实 broker 上其余 lag 值已逐条对上 |
+| `mq:kafka` `mq.groups` 的 `lag:null` 分支 | **已触发**（2026-12-05，v0.2.8） | 见 §「Kafka 分区语义与消费组可观测（v0.2.8）」：部分提交的组 `loom-g-2` 在 3 分区 topic 上给出 `p1:lag=3`、`p0/p2:lag=null`；从未提交的组给满 3 行 null。原先"不可达"的根因是行集取自 `OffsetFetch`（只含有提交的分区），已由 ADR-070 改为以真实分区为准 | 真实 broker 上的逐行对账（含 `total_lag` 只累加已知部分） |
 
 其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
 新增驱动时请在此表补一行，并写清"为什么测不了"，而不是把该驱动悄悄留在"已实现"里。

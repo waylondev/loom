@@ -114,8 +114,10 @@ func TestTopicPrefix(t *testing.T) {
 func TestReaderConfigPosition(t *testing.T) {
 	zero := int64(0)
 	n42 := int64(42)
-	grouped := &conn{brokers: []string{"b:9092"}, group: "inst-default", partition: 3}
-	plain := &conn{brokers: []string{"b:9092"}, partition: 3}
+	grouped := &conn{brokers: []string{"b:9092"}, group: "inst-default", partition: 3, partitionSet: true}
+	plain := &conn{brokers: []string{"b:9092"}, partition: 3, partitionSet: true}
+	// 未配置 partition：语义上不是"钉死 0 号分区"（ADR-069）
+	unset := &conn{brokers: []string{"b:9092"}}
 
 	cases := []struct {
 		name        string
@@ -132,6 +134,8 @@ func TestReaderConfigPosition(t *testing.T) {
 		{"instance组无offset", grouped, "", nil, "inst-default", kafka.FirstOffset, false},
 		{"instance组offset42", grouped, "", &n42, "inst-default", 42, false},
 		{"入参组覆盖instance", grouped, "cli-group", nil, "cli-group", kafka.FirstOffset, false},
+		// 未配置 partition 时不得把 0 当成"显式分区"（多分区 topic 会静默只读 0 号）
+		{"未配置分区无组", unset, "", nil, "", kafka.FirstOffset, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,5 +379,46 @@ func assertWireSafe(t *testing.T, v any) {
 		}
 	default:
 		t.Fatalf("结果必须是 map[string]any，收到 %T", v)
+	}
+}
+
+// TestPickPartitionStable 同一个 key 必须稳定落到同一分区（Kafka 同 key 有序的前提）。
+func TestPickPartitionStable(t *testing.T) {
+	ids := []int{0, 1, 2}
+	for _, key := range []string{"order-1", "order-2", "user-42", ""} {
+		first := pickPartition([]byte(key), ids)
+		for n := 0; n < 20; n++ {
+			if got := pickPartition([]byte(key), ids); got != first {
+				t.Fatalf("key %q 分区漂移：%d vs %d", key, got, first)
+			}
+		}
+	}
+}
+
+// TestPickPartitionSpread 有 key 的消息必须真的分散到多个分区；
+// 全落 0 号正是 ADR-069 修掉的缺陷（分区选择被硬编码成 instance 的 partition）。
+func TestPickPartitionSpread(t *testing.T) {
+	ids := []int{0, 1, 2}
+	seen := map[int]bool{}
+	for i := 0; i < 200; i++ {
+		seen[pickPartition([]byte("k"+string(rune('a'+i%26))+string(rune('0'+i%10))), ids)] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("keyed 消息没有分散到多个分区：%v", seen)
+	}
+}
+
+// TestPickPartitionInRange 选出的分区必须来自给定集合（含单分区 topic）。
+func TestPickPartitionInRange(t *testing.T) {
+	for _, ids := range [][]int{{0}, {0, 3}, {2, 5, 7}} {
+		allowed := map[int]bool{}
+		for _, id := range ids {
+			allowed[id] = true
+		}
+		for i := 0; i < 50; i++ {
+			if got := pickPartition([]byte("key-"+string(rune('a'+i%26))), ids); !allowed[got] {
+				t.Fatalf("分区 %d 不在集合 %v 内", got, ids)
+			}
+		}
 	}
 }
