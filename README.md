@@ -229,7 +229,8 @@ instances:
 
 > Redis 连接参数：`tls`（`true`/`false`/`skip-verify`，与 Kafka 同名同义）、`tls_ca`（PEM 路径）、
 > `cluster`（多地址 DSN + `cluster: true`）。集群账号需要 `+cluster` 权限，否则建拓扑时就报
-> `NOPERM`；集群下 `db.scan` 需按 `node`（0..nodes-1）逐分片遍历，`done` 只在最后一个分片结束时为真。
+> `NOPERM`；集群下 `db.scan` 需按 `node`（0..nodes-1）逐分片遍历，`done` 只在最后一个分片结束时为真；
+> `db.schema` 在集群上逐主节点取键、并集后按名字排序（全库口径，与单机一致）。
 
 > `config` 下的键**原样平铺成插件的 `ConnConfig.Params`**，不要写成 `config.params` 再嵌套一层
 > （插件只会看到一个叫 `params` 的 JSON 字符串）。`root` 是例外：它写在**实例级**（`root:` 与

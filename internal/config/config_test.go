@@ -28,7 +28,7 @@ instances:
     root: ""
     config:
       dsn: "env:PROD_PG_DSN"
-      conn_params: { sslmode: "verify-full" }
+      sslmode: "verify-full"
   events-test:
     plugin: mq-kafka
     config:

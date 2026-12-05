@@ -1073,6 +1073,31 @@ instances:
 - **代价**：组消费每次多一次往返（真机 ~30–80ms）；`mq groups --group --topic` 多一次 Metadata。授权被拒时立刻返回 7，比原先「等满窗口再返回空」快得多。
 - **回归**：`mq consume --group <无权限组>` → exit 7 + broker 原文；`mq groups --group` 在「部分提交 / 全未提交 / 单分区」三种情形下都出满行，`lag` 分别为 `数 / null / null`。真机记录见 `docs/09-acceptance.md`「Kafka 分区语义与消费组可观测（v0.2.8）」。
 
+### ADR-071 `Kill()` 先排空 stdout 到 EOF，再关 mux（污染判定不许被时序掩盖）
+
+- **背景**：`TestEchoChaos` 依赖插件往 stdout 写一行非 JSON（`LOOM_ECHO_CHAOS=1`），宿主用 `pluginStdout` 校验器判「污染」。调用顺序是 `Invoke` 成功 → `cl.Kill()` → `cl.StdoutOK()`。而 `Kill()` 里发完 `Control.Quit` 就立刻 `mux.Close()`：**流上还有没被 `io.Copy` 读走的字节时直接把流关掉，那些字节就丢了**。插件已经退出、这行污染还在管道里，于是 `StdoutOK` 看到「干净」——macOS runner 上偶发通过，Linux/Windows 上稳定失败，同一条断言两种结论。
+- **决策**：`Control.Quit` 之后、`mux.Close()` 之前，先等 `c.stdoutDone`（`io.Copy` 结束）关闭，2s 兜底上限。EOF 随插件退出到来，所以等待有界；`StdoutOK` 里原有的等待保留（幂等），让「先 Kill 再判」这类老调用点也不受顺序影响。
+- **为什么不是别的**：
+  - **改测试顺序（先 `StdoutOK` 再 `Kill`）**：只是让这个用例不敏感，真实缺陷是「关流会吃掉 in-flight 字节」，任何依赖 `Kill` 后判定的地方都会中招，靠调用方自觉等于把不变量变成约定。
+  - **加 sleep**：时序竞态用睡眠盖，既不确定又拖慢每次调用。
+- **归属**：流序与生命周期属宿主（§3/I1）；插件零改动，`LOOM_ECHO_CHAOS` 只是测试钩子。
+- **代价**：`Kill()` 多一次有界等待（正常路径是微秒级，插件退出即 EOF）；2s 上限只在插件卡死时生效，那时本来就要走超时路径。
+- **回归**：`go test ./internal/cli -run TestEchoChaos -count=15` 15/15 通过（55s）；macOS runner 由 CI 复跑确认。
+
+### ADR-072 集群主节点枚举必须加锁；`db.schema` 在集群上逐分片取键
+
+- **背景**：真集群（Redis 7.2.5，3 主 0 从，7000/7001/7002）上 `db.scan` 间歇回报 `nodes:2`。三次分片里少一个，等于**少扫一个分片的键**，而且末片还可能提前 `done:true`——agent 会把它当成「扫完了」。根因不在 go-redis，也不在集群：`ClusterClient.ForEachMaster` 给**每个主节点起一个 goroutine** 调回调，`clusterMasters` 在回调里做无锁 `append`，并发 append 丢元素。`go test -race` 直接抓到 DATA RACE，`masters=2` 与 `for=3` 同时出现；修前 60 次扫描中 4 次只拿到 2 个分片（约 7%）。
+- **决策 1**：`clusterMasters` 只做「转发」，收集逻辑抽到 `collectMasters(forEach)`，append 加 `sync.Mutex`，排序在收集完成后做。`-race` 从「报 DATA RACE」变成干净。
+- **背景 2**：同一次实测发现 `db.schema` 在集群上只回 **1 个键**（全库 7 个）。`db.schema` 走 `KEYS *`，而 `KEYS` 是单键命令，`ClusterClient` 只把它发到一个分片——和 `db.scan` 注释里早已写明的「集群没有集群级操作」是同一个坑，只是 `schema` 没照那条边界处理。
+- **决策 2**：`db.schema` 在集群上逐主节点取 `KEYS *` 再并集、按名字排序；单机路径不变（仍是那一个节点的 `KEYS *`）。口径统一为「全库键名」，与 `db.scan` 的「全分片」对齐。
+- **为什么不是别的**：
+  - **`db.schema` 只回分片、文档写清**：那正是 I3/ADR-063 一路在禁的「静默少给」；而 `db.scan` 已经按分片拆了游标，`schema` 却给半份，同一个插件两种口径。
+  - **给 `schema` 也加 `node` 参数让调用方自己拼**：`db.schema` 的契约是「这个实例里有什么」，把拼装责任推给 agent，等于让每个 agent 各自实现一遍集群遍历。
+  - **用 `SCAN` 代替 `KEYS`**：`db.schema` 在任何后端都是「列全集」，单机上的既有语义就是 `KEYS *`；这里只把范围从「一个分片」补成「全部分片」，不顺手改分页语义（`db.scan` 才是分页原语）。
+- **归属**：`ForEachMaster`/`Keys` 属 go-redis；加锁、并集、排序属插件；宿主零改动。
+- **代价**：集群 `db.schema` 多 N-1 次往返（N=分片数），仍是每分片一条 `KEYS`；`KEYS` 本身在大库上的开销与单机一致，没有新增。
+- **回归**：`plugins/db-redis/cluster_test.go` 的 `TestCollectMastersConcurrent`（8 并发 × 200 轮，锁缺失时几乎必然丢元素）与 `TestCollectMastersPropagatesError`；真集群上 60/60 次扫描 `nodes:3`、`db.schema` 稳定 7 键且有序。真机记录见 `docs/09-acceptance.md`「Redis Cluster（v0.2.9）」。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

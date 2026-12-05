@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.4.1"
+	version    = "0.4.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -485,17 +485,61 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 	if err != nil {
 		return nil, err
 	}
-	v, derr := e.do(ctx, "KEYS *")
-	if derr != nil {
-		return nil, derr
-	}
-	tables := []any{}
-	if tv, ok := v.([]any); ok {
-		for _, k := range tv {
-			if ks, ok := k.(string); ok {
-				tables = append(tables, map[string]any{"name": ks, "kind": "key"})
+	// 集群语义：ClusterClient 没有集群级 KEYS（命令只落到一个分片），直接调用
+	// 会只回该分片的键——那是"静默少给结果"（与 db.scan 同一条边界，ADR-062/072）。
+	// 这里逐主节点取 KEYS 再并集、按名字排序：单机与集群的口径都是"全库键名"。
+	names := map[string]struct{}{}
+	if cc, ok := e.cli.(*redis.ClusterClient); ok {
+		masters, merr := clusterMasters(ctx, cc)
+		if merr != nil {
+			return nil, classify(merr)
+		}
+		var mu sync.Mutex
+		var firstErr error
+		var wg sync.WaitGroup
+		for _, m := range masters {
+			wg.Add(1)
+			go func(m *redis.Client) {
+				defer wg.Done()
+				keys, kerr := m.Keys(ctx, "*").Result()
+				mu.Lock()
+				defer mu.Unlock()
+				if kerr != nil {
+					if firstErr == nil {
+						firstErr = kerr
+					}
+					return
+				}
+				for _, k := range keys {
+					names[k] = struct{}{}
+				}
+			}(m)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, classify(firstErr)
+		}
+	} else {
+		v, derr := e.do(ctx, "KEYS *")
+		if derr != nil {
+			return nil, derr
+		}
+		if tv, ok := v.([]any); ok {
+			for _, k := range tv {
+				if ks, ok := k.(string); ok {
+					names[ks] = struct{}{}
+				}
 			}
 		}
+	}
+	sorted := make([]string, 0, len(names))
+	for k := range names {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	tables := make([]any, 0, len(sorted))
+	for _, k := range sorted {
+		tables = append(tables, map[string]any{"name": k, "kind": "key"})
 	}
 	return map[string]any{"tables": tables}, nil
 }
@@ -572,9 +616,26 @@ func (i *impl) scan(ctx context.Context, instanceID string, params map[string]an
 // clusterMasters 取集群全部分片的主节点，按地址排序（ForEachMaster 的遍历顺序是 map 序，
 // 不稳定；跨调用必须可复现，否则 agent 按 node 翻页会漏分片）。
 func clusterMasters(ctx context.Context, cc *redis.ClusterClient) ([]*redis.Client, error) {
-	masters := []*redis.Client{}
-	if err := cc.ForEachMaster(ctx, func(_ context.Context, c *redis.Client) error {
+	return collectMasters(func(fn func(*redis.Client) error) error {
+		return cc.ForEachMaster(ctx, func(_ context.Context, c *redis.Client) error {
+			return fn(c)
+		})
+	})
+}
+
+// collectMasters 把「每个主节点一次回调」收成按地址排序的稳定列表。
+//
+// ForEachMaster 给**每个主节点起一个 goroutine** 调回调（go-redis osscluster.go），
+// 回调是并发进来的：不加锁的 append 会丢元素——3 分片真集群上实测间歇只收到 2 个，
+// 于是 db.scan 少扫一个分片、还可能提前 done:true（静默漏数据，ADR-072）。
+// 锁只保护这一行 append；排序在收集完之后做，跨进程、跨调用都稳定（ADR-062）。
+func collectMasters(forEach func(fn func(*redis.Client) error) error) ([]*redis.Client, error) {
+	var mu sync.Mutex
+	masters := make([]*redis.Client, 0, 8)
+	if err := forEach(func(c *redis.Client) error {
+		mu.Lock()
 		masters = append(masters, c)
+		mu.Unlock()
 		return nil
 	}); err != nil {
 		return nil, err
