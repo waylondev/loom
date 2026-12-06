@@ -1520,7 +1520,7 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 **为什么是独立脚本**：`acceptance-backend.sh` 通篇围绕 `--sql` 与 `columns+rows` 断言，Mongo 没有 SQL，
 塞进去会把每条断言变成 if 分支。`scripts/acceptance-mongo.sh` 沿用同一套 `ok`/`bad`/`skip`、同一套
 `# matrix-backends: mongo` 自述、同一套 `[E<码>:mongo]` 标签，跑在 CI 的同一个 `e2e-backends` job 里
-（`mongo:7` service，`loom` = readWrite、`loom_low` = read，权限仍由 Mongo 角色判定）。
+（`mongo:7`，M7 起为 `docker run` 而非 service，见 §8.56，`loom` = readWrite、`loom_low` = read，权限仍由 Mongo 角色判定）。
 
 | 项 | 值 |
 |---|---|
@@ -1538,6 +1538,7 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 
 **CI 侧（run `47616062694`，14 job 全绿）**：`e2e-backends` 里的 `mongo e2e` 步骤日志是 30 PASS / 0 FAIL / 1 SKIP，
 `2.0` 种子、`4.5.1`（E1）、`4.5.3`（E7）、`4.5.4`（E5）逐条 PASS —— 不是"job 绿"就算过。
+（超时那格在 §8.56 补齐后为 31 / 0 / 0，run `47629409972`。）
 
 **CI 首次跑挂在哪（值得记下来）**：run `47615571723` 的 `mongo e2e` 26 FAIL，全部报
 `unknown command "db" for "loom"`。原因不在插件语义，在脚本的构建名：脚本当时写的是
@@ -1595,10 +1596,11 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 | 为什么不进能力面 | `configureFailPoint` 是管理命令、要 cluster 权限；把它做成 `db.*` 能力等于把测试后门写进产品面（AGENTS §1.1 的反面：这不是"能力"，是测试工具） |
 | 为什么不进独立 module | 驱动依赖已在 `plugins/db-mongo/go.mod`；再开一个 module 只会让同一份依赖出现两次 |
 | 为什么不在脚本里手搓 wire | 那是协议实现（AGENTS §4 Library-First 明令禁止），用驱动跑 adminCommand 即可 |
-| 服务端前提 | `mongod --setParameter enableTestCommands=1`（CI 的 `mongo:7` service `options` 里加了这一项） |
+| 服务端前提 | `mongod --setParameter enableTestCommands=1`。CI 上这条是**容器命令**，所以 mongo 不能用 `services`：services 的 `options` 会被拼进 `docker create` 的参数位，`--setParameter` 被 docker 当自己的 flag 拒掉（exit 125，run `47627981300` 就是这么红的），M7 起改成 `docker run … mongo:7 --setParameter enableTestCommands=1` + 自等就绪 |
 | 账号前提 | `MONGO_ADMIN_DSN`（cluster 权限）。**它不参与任何授权判定**——权限仍在 Mongo 的 role 里，这个账号只用来开 failpoint |
 | 断言 | `db query … --timeout 2s` → `exit 6` + `code:"TIMEOUT"`，且**耗时 ≤ 6s**（既判类别，也判"按契约到点返回"而不是等服务端那 8s） |
 | 本机实测 | `mongod 7.0.14`（`--dbpath` 临时目录、`--auth` + `enableTestCommands=1`）：`PASS [E6:mongo] 4.5.2 超时 → exit 6 TIMEOUT（3s 返回，服务端被拖 8s）`；全套 **31 PASS / 0 FAIL / 0 SKIP** |
+| CI 实测 | run `47629409972`（15 job 全绿）的 `mongo e2e` 日志：`PASS [E6:mongo] 4.5.2 超时 → exit 6 TIMEOUT（2s 返回，服务端被拖 8s）`，汇总 `PASS: 31 / FAIL: 0 / SKIP: 0`。CI 比本机早 1s 返回，是同一条路的抖动（到点 soft cancel），不是两条路 |
 | 实测信封 | `{"ok":false,…,"error":{"code":"TIMEOUT","message":"rpc call Invoke cancelled (soft cancel honoured)"},"metrics":{"duration_ms":2004},"exit_code":6}` —— 走的是**插件侧 soft cancel**（驱动吃 ctx），不是宿主宽限期抢杀；两条路都归 6，但这里如实记是哪条 |
 
 **缺条件不冒充**：没有 `MONGO_ADMIN_DSN`、或服务端没开 `enableTestCommands`（`configureFailPoint` 被拒），
