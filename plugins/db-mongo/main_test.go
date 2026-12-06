@@ -1,0 +1,271 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/waylondev/loom/sdk/types"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+)
+
+// codeOf 取错误的类别（本地工具）：测试只关心"归到哪个码"，不关心文本。
+func codeOf(err error) types.ErrorCode { return types.FromError(err).Code }
+
+// TestBuildClientDSN DSN 缺失/非法 → BAD_ARGUMENT（exit 2），不是"连不上"。
+func TestBuildClientDSN(t *testing.T) {
+	if _, _, err := buildClient(types.ConnConfig{}); err == nil {
+		t.Fatal("空 dsn 必须报错")
+	} else if codeOf(err) != types.ErrBadArgument {
+		t.Fatalf("空 dsn: code=%v want BAD_ARGUMENT", codeOf(err))
+	}
+	// 端口不是数字：调用方拼错了，归 BAD_ARGUMENT（ADR-076 的同一原则）。
+	if _, _, err := buildClient(types.ConnConfig{DSN: "mongodb://127.0.0.1:notaport/db"}); err == nil {
+		t.Fatal("非法 URI 必须报错")
+	} else if codeOf(err) != types.ErrBadArgument {
+		t.Fatalf("非法 URI: code=%v (%v) want BAD_ARGUMENT", codeOf(err), err)
+	}
+}
+
+// TestBuildClientDefaultDatabase DSN 里的库名就是默认库（与其它驱动的 DSN 语义一致），
+// instance.config.database 显式给出时优先。
+func TestBuildClientDefaultDatabase(t *testing.T) {
+	_, db, err := buildClient(types.ConnConfig{DSN: "mongodb://127.0.0.1:27017/loom_ci"})
+	if err != nil {
+		t.Fatalf("buildClient: %v", err)
+	}
+	if db != "loom_ci" {
+		t.Errorf("默认库=%q want loom_ci（URI 的 path）", db)
+	}
+	_, db, err = buildClient(types.ConnConfig{
+		DSN:    "mongodb://127.0.0.1:27017/loom_ci",
+		Params: map[string]string{"database": "override"},
+	})
+	if err != nil {
+		t.Fatalf("buildClient: %v", err)
+	}
+	if db != "override" {
+		t.Errorf("默认库=%q want override（config 优先于 URI）", db)
+	}
+}
+
+// TestToBSONNumberTypes：数字类型按 ExtJSON 规则还原——用户写 1 就落整型，
+// 写 1.5 就落 double。自己把 map[string]any 转 BSON 只能拿到 float64，
+// 那会把每个整数静默存成 double。
+func TestToBSONNumberTypes(t *testing.T) {
+	v, err := toBSON(`{"n":1,"big":2147483648,"f":1.5}`)
+	if err != nil {
+		t.Fatalf("toBSON: %v", err)
+	}
+	d, ok := v.(bson.D)
+	if !ok {
+		t.Fatalf("want bson.D, got %T", v)
+	}
+	typesOf := map[string]string{}
+	values := map[string]any{}
+	for _, e := range d {
+		typesOf[e.Key] = fmt.Sprintf("%T", e.Value)
+		values[e.Key] = e.Value
+	}
+	if typesOf["n"] != "int32" {
+		t.Errorf("n 的类型=%s want int32", typesOf["n"])
+	}
+	if typesOf["big"] != "int64" {
+		t.Errorf("big 的类型=%s want int64", typesOf["big"])
+	}
+	if typesOf["f"] != "float64" {
+		t.Errorf("f 的类型=%s want float64", typesOf["f"])
+	}
+	if values["f"] != 1.5 {
+		t.Errorf("f 的值=%v want 1.5", values["f"])
+	}
+}
+
+// TestToBSONRejectsBrokenJSON：坏 JSON 是调用方写错 → BAD_ARGUMENT，带驱动原文。
+func TestToBSONRejectsBrokenJSON(t *testing.T) {
+	_, err := toBSON(`{"a": }`)
+	if err == nil {
+		t.Fatal("坏 JSON 必须报错")
+	}
+	if codeOf(err) != types.ErrBadArgument {
+		t.Fatalf("code=%v want BAD_ARGUMENT", codeOf(err))
+	}
+}
+
+// TestDocsParamShape pipeline / documents 的元素必须是对象：
+// 给一个标量数组是形状错，不能当成"合法管道"交给服务端。
+func TestDocsParamShape(t *testing.T) {
+	if _, err := docsParam(map[string]any{"pipeline": []any{}}, "pipeline", true); err == nil {
+		t.Error("空 pipeline 必须报错")
+	}
+	if _, err := docsParam(map[string]any{"pipeline": []any{"[1,2]"}}, "pipeline", true); err == nil {
+		t.Error("标量元素必须报错")
+	} else if codeOf(err) != types.ErrBadArgument {
+		t.Errorf("标量元素: code=%v want BAD_ARGUMENT", codeOf(err))
+	}
+	got, err := docsParam(map[string]any{"pipeline": []any{`{"$match":{"a":1}}`, `{"$limit":2}`}}, "pipeline", true)
+	if err != nil {
+		t.Fatalf("合法 pipeline: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("pipeline 段数=%d want 2", len(got))
+	}
+	// 宿主对 array 入参传下来的是字符串元素；map 元素（直连场景）也要能接。
+	got, err = docsParam(map[string]any{"documents": []any{map[string]any{"a": 1}}}, "documents", true)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("map 元素: n=%d err=%v", len(got), err)
+	}
+}
+
+// TestNormBinaryIsBase64：二进制出 base64，不猜文本编码（ADR-037）。
+func TestNormBinaryIsBase64(t *testing.T) {
+	if got := norm(bson.Binary{Subtype: 0, Data: []byte{0x00, 0xFF}}); got != "AP8=" {
+		t.Fatalf("binary=%v want AP8=", got)
+	}
+	id := bson.NewObjectID()
+	mm, ok := norm(bson.M{"_id": id, "t": bson.DateTime(0), "d": bson.D{{Key: "x", Value: int32(1)}}}).(map[string]any)
+	if !ok {
+		t.Fatal("want map")
+	}
+	if mm["_id"] != id.Hex() {
+		t.Errorf("ObjectID=%v want hex %s", mm["_id"], id.Hex())
+	}
+	if _, ok := mm["t"].(string); !ok {
+		t.Errorf("DateTime=%T want string(RFC3339)", mm["t"])
+	}
+	if inner, ok := mm["d"].(map[string]any); !ok || inner["x"] != int32(1) {
+		t.Errorf("嵌套 bson.D=%v", mm["d"])
+	}
+}
+
+// TestClassify 只按驱动类型/错误号定类别（ADR-076）：文本不同不改变类别。
+func TestClassify(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want types.ErrorCode
+	}{
+		{"unauthorized-13", mongo.CommandError{Code: 13, Message: "not authorized on db to execute command"}, types.ErrAuthorizationFailed},
+		{"auth-18", mongo.CommandError{Code: 18, Message: "Authentication failed."}, types.ErrConnectFailed},
+		{"dup-key", mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000, Message: "E11000 duplicate key"}}}, types.ErrGeneric},
+		{"semantic", mongo.CommandError{Code: 2, Message: "unknown top level operator: $bogus"}, types.ErrGeneric},
+		{"ctx", fmt.Errorf("find: %w", context.DeadlineExceeded), types.ErrTimeout},
+		{"plain", errors.New("boom"), types.ErrGeneric},
+	}
+	for _, c := range cases {
+		if got := classify(c.err, false); got != c.want {
+			t.Errorf("%s: code=%v want %v", c.name, got, c.want)
+		}
+	}
+	// 建连阶段的非网络错误归 5：那时"跑没跑起来"才是 agent 要知道的事。
+	if got := classify(errors.New("topology closed"), true); got != types.ErrConnectFailed {
+		t.Errorf("connect phase: %v want CONNECT_FAILED", got)
+	}
+}
+
+// TestSanitize 只抹掉 URI 里的口令，其余原文逐字保留（I4）。
+func TestSanitize(t *testing.T) {
+	in := `server selection error: mongodb://loom:s3cret@127.0.0.1:27017/db?appName=x`
+	got := sanitize(in)
+	if strings.Contains(got, "s3cret") {
+		t.Fatalf("口令未脱敏: %s", got)
+	}
+	if !strings.HasPrefix(got, "server selection error: mongodb://***@") {
+		t.Fatalf("前缀被改动: %s", got)
+	}
+	const plain = "server selection error: context deadline exceeded"
+	if got := sanitize(plain); got != plain {
+		t.Errorf("无凭据时被改写: %s", got)
+	}
+}
+
+// TestManifestCoversInvoke 声明与实现双向对账：
+// 声明的每个能力都自述入参/出参，schema 里没有幽灵能力。
+func TestManifestCoversInvoke(t *testing.T) {
+	m := buildManifest()
+	if len(m.Capabilities) == 0 {
+		t.Fatal("capabilities 为空")
+	}
+	for _, cap := range m.Capabilities {
+		if !strings.HasPrefix(cap, kind+".") || strings.Count(cap, ".") != 1 {
+			t.Errorf("%s: 能力名必须是 %s.<name>（ADR-013）", cap, kind)
+		}
+		if _, ok := m.ConfigSchemas[cap]; !ok {
+			t.Errorf("%s: 缺 config_schemas（agent 只能盲调）", cap)
+		}
+		if _, ok := m.OutputSchemas[cap]; !ok {
+			t.Errorf("%s: 缺 output_schemas（ADR-041 要求自述出参）", cap)
+		}
+	}
+	for cap := range m.ConfigSchemas {
+		if !contains(m.Capabilities, cap) {
+			t.Errorf("config_schemas 声明了 %s 但 capabilities 里没有", cap)
+		}
+	}
+	for cap := range m.OutputSchemas {
+		if !contains(m.Capabilities, cap) {
+			t.Errorf("output_schemas 声明了 %s 但 capabilities 里没有", cap)
+		}
+	}
+	for _, cap := range m.WriteCapabilities {
+		if !contains(m.Capabilities, cap) {
+			t.Errorf("write_capabilities 里的 %s 没在 capabilities 里", cap)
+		}
+	}
+	for name, raw := range m.ConfigSchemas {
+		var probe map[string]any
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			t.Errorf("%s: config_schemas 不是合法 JSON 对象: %v", name, err)
+		}
+	}
+}
+
+// TestInvokeDispatch 每个声明的能力都走得到自己的分支（未实现的分支回 SERVICE_NOT_AVAILABLE）。
+func TestInvokeDispatch(t *testing.T) {
+	i := &impl{conns: map[string]*conn{}}
+	for _, cap := range buildManifest().Capabilities {
+		_, err := i.Invoke(context.Background(), "nope", cap, map[string]any{})
+		if err == nil {
+			t.Fatalf("%s: 期望报错（无连接）", cap)
+		}
+		if codeOf(err) == types.ErrServiceNotAvailable {
+			t.Errorf("%s: 没有实现（分派漏了这个能力）", cap)
+		}
+	}
+	if _, err := i.Invoke(context.Background(), "nope", "db.nosuch", map[string]any{}); codeOf(err) != types.ErrServiceNotAvailable {
+		t.Errorf("未声明能力应回 SERVICE_NOT_AVAILABLE，得到 %v", err)
+	}
+}
+
+// TestWriteRequiresFilter 缺 filter 的写请求必须被拒：这不是策略，是"没有匹配
+// 条件的写"这个请求本身缺参数——要动整个集合就显式写 `{}`，让意图落在参数里。
+func TestWriteRequiresFilter(t *testing.T) {
+	i := &impl{conns: map[string]*conn{}}
+	for _, op := range []string{"update", "delete"} {
+		_, err := i.write(context.Background(), "nope", map[string]any{
+			"collection": "c", "op": op, "database": "d",
+		})
+		if err == nil || codeOf(err) != types.ErrBadArgument {
+			t.Errorf("op=%s 缺 filter: err=%v want BAD_ARGUMENT", op, err)
+		}
+	}
+	_, err := i.write(context.Background(), "nope", map[string]any{
+		"collection": "c", "op": "bogus", "database": "d",
+	})
+	if err == nil || codeOf(err) != types.ErrBadArgument {
+		t.Errorf("未知 op: err=%v want BAD_ARGUMENT", err)
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}

@@ -472,12 +472,29 @@ func addFlag(cmd *cobra.Command, name string, prop map[string]any) {
 	case "boolean":
 		cmd.Flags().Bool(name, false, desc)
 	case "array":
+		if jsonElementArray(prop) {
+			// 元素是 JSON 对象时用 StringArray：pflag 的 StringSlice 按逗号做 CSV 切分，
+			// 而 `{"a":1,"b":2}` 里必有逗号——切完就成了 `{"a":1`，直接解析失败。
+			// 宿主不替调用方切分结构化入参（Mongo filter/pipeline、S3 等）。
+			cmd.Flags().StringArray(name, nil, desc)
+			break
+		}
 		cmd.Flags().StringSlice(name, nil, desc)
 	case "object":
 		cmd.Flags().String(name, "", desc)
 	default: // string / 未声明类型 → 字符串透传
 		cmd.Flags().String(name, "", desc)
 	}
+}
+
+// jsonElementArray 判定数组入参的元素是否是 JSON 对象（`items.type == "object"`）。
+//
+// 判据只看插件自述的 shape，与驱动名无关：这类元素里逗号是数据的一部分，
+// 不能被 flag 层当分隔符吃掉。
+func jsonElementArray(prop map[string]any) bool {
+	items, _ := prop["items"].(map[string]any)
+	t, _ := items["type"].(string)
+	return t == "object"
 }
 
 // enumValues 读 prop 的 enum 声明（[]any 或 []string），非字符串项忽略。
@@ -771,7 +788,12 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 			params[name] = v
 		case "array":
 			if cmd.Flags().Changed(fl) {
-				raw, _ := cmd.Flags().GetStringSlice(fl)
+				var raw []string
+				if jsonElementArray(prop) {
+					raw, _ = cmd.Flags().GetStringArray(fl)
+				} else {
+					raw, _ = cmd.Flags().GetStringSlice(fl)
+				}
 				vs, err := arrayValues(raw, prop)
 				if err != nil {
 					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))

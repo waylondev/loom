@@ -1,0 +1,14 @@
+# loom-plugin-db-mongo 的作者侧工程文件（04 §3.7 / ADR-048）。
+# 这些字段参与安装期对账：与二进制内 manifest 不一致 -> MANIFEST_MISMATCH。
+apiVersion: loom/v1
+kind: db
+driver: mongo
+binary: loom-plugin-db-mongo
+version: 0.1.0
+sdkVersion: 0.2.0
+description: MongoDB（mongo-driver v2；collection+filter 读写、聚合管道原样下发、索引自省）
+capabilities:
+  - db.query
+  - db.aggregate
+  - db.write
+  - db.schema

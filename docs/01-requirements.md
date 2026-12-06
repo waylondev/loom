@@ -21,7 +21,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 ### F1 多数据库支持
 
-**MUST** 通过插件支持 PostgreSQL、MySQL、Oracle、Redis 四类数据库；**MUST** 支持通过第三方插件扩展更多数据库。
+**MUST** 通过插件支持 PostgreSQL、MySQL、Oracle、Redis、MongoDB 五类数据库；**MUST** 支持通过第三方插件扩展更多数据库。
 
 | 验收标准 |
 |---|

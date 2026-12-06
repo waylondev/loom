@@ -19,7 +19,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 8 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 11 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
+| M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 12 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42） |
@@ -88,7 +88,7 @@
 > **本表「真实服务 E2E」列的判定口径**：只写**有记录可查**的闭环——本机实跑（§8 编号）或 CI 实跑（run id）；
 > 代码 + 单测绿≠真实闭环，缺服务的如实标 ⚠️。README 的能力表是本表的指针，由 `TestDocsBackendStatus` 对齐。
 
-插件独立性：10 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
+插件独立性：12 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
 
 ## 6. 协议契约实测
 
@@ -1514,6 +1514,35 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 这条只管"字节对不对"；"解包能不能跑、版本号是不是 tag"由 `release.yml` 自己在原生三档上做（`loom version` == tag）。
 两条加起来才是完整口径：一条证明流水线自洽，一条证明产物可用。
 
+### 8.54 `db:mongo` 的真服务端闭环，与它揪出的一个宿主 bug（2026-12-06）
+
+**为什么是独立脚本**：`acceptance-backend.sh` 通篇围绕 `--sql` 与 `columns+rows` 断言，Mongo 没有 SQL，
+塞进去会把每条断言变成 if 分支。`scripts/acceptance-mongo.sh` 沿用同一套 `ok`/`bad`/`skip`、同一套
+`# matrix-backends: mongo` 自述、同一套 `[E<码>:mongo]` 标签，跑在 CI 的同一个 `e2e-backends` job 里
+（`mongo:7` service，`loom` = readWrite、`loom_low` = read，权限仍由 Mongo 角色判定）。
+
+| 项 | 值 |
+|---|---|
+| 本机服务端 | `mongod 7.0.14`（Windows x86_64，`fastdl.mongodb.org` 官方 zip，非安装包、非容器），`--auth` 起在 `127.0.0.1:27077`，`--dbpath` 在临时目录 |
+| 账号 | 建在 `loom_ci` 库上（所以 DSN 的 `authSource` 默认就是它）：`loom` = `readWrite`、`loom_low` = `read` |
+| 结果 | **30 PASS / 0 FAIL / 1 SKIP**（`4.5.2` 超时那格是"未做断言"，见矩阵） |
+| 覆盖 | 读（filter / 空集 `[]` / `--max-rows` 的 `truncated` / projection / sort / 整数保真）、写（insert 1 与多、update one 与 many 的 `affected` = 命中数、命中 0 不为错、delete）、聚合（`$match`+`$group` 求和、`$sort` 生效）、错误原文（`unknown top level operator`）、错误分类（1 / 5 / 7）、`db.schema`（集合 + `_id_` 索引）、协议契约（`exit_code` 恒等、首键、定位字段、失败信封同样带定位） |
+
+**本轮撞出的宿主 bug（真机才暴露）**：`array` 入参一律绑成 pflag 的 `StringSlice`，而它按逗号做 CSV 解析。
+Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--documents '{"_id":1,"n":1}'`），逗号是数据的一部分，
+于是被切成 `{"_id":1` 并直接 `BAD_ARGUMENT`（`bare " in non-quoted-field`）——声明了却传不进去，
+属于"能力天花板"，不是用法问题。修法：`items.type == "object"` 走 `StringArray`（不切分），
+字符串数组保持 `--k a,b` 的既有约定；判据只看 manifest 自述 shape，不认驱动名。回归由
+`TestArrayFlagJSONElementsSurviveCommas` 钉住（修前必红）。
+
+**一处如实收窄**：`_id_` 索引在 `listIndexes` 的返回里**不带** `unique` 字段，所以 `db.schema` 对它报
+`unique:false`——这是"服务端没给"，不是"插件猜错了"。脚本因此断言 `_id_` 的 `name` + `keys`，
+并在 manifest 的字段描述里写明"_id_ 的唯一性由集合保证"。
+
+**`6`（TIMEOUT）这格为什么空着**：Mongo 没有 `pg_sleep` / `SLEEP` / `BLPOP` 那样"服务端自己可控地慢"的
+原语；`$where` / `$function` 要服务端开 JS 且耗时不确定，拿它当证据等于把不确定性写进断言。
+宿主 6 的路径已由 SFTP（宽限期）与 HTTP（`/slow`）两格作证，这格如实标"未做断言"。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
@@ -2036,13 +2065,13 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **证据矩阵（每个错误码 × 每个后端；"真机"=打过真实服务端，"单测"=只有类型正反例，"CI"=由 acceptance 脚本在 CI 里真跑，"—"=该插件不产生这个码）**：
 
-| 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
-|---|---|---|---|---|---|---|---|---|
-| 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
-| 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
-| 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
-| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | CI（stalling 端口：只 accept 不发 SSH banner + `--timeout 2s` → `did not return in grace window`） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
-| 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | CI（`StandardAuthorizer` + 无 ACL 用户 → `[29] TOPIC_AUTHORIZATION_FAILED`）+ 真机 | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
+| 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP | Mongo |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） | CI（`acceptance-mongo.sh`：读 / 写 / 聚合 / 索引自省） |
+| 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） | CI（`filter {"$bogus":1}` → 服务端 `unknown top level operator`） |
+| 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） | CI（错口令 → 服务端 18 `Authentication failed`） |
+| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | CI（stalling 端口：只 accept 不发 SSH banner + `--timeout 2s` → `did not return in grace window`） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） | 未做断言（Mongo 没有像 `pg_sleep` / `BLPOP` 那样"服务端自己可控地慢"的原语；`$where` / `$function` 要服务端开 JS 且耗时不确定，拿它当证据等于把不确定性写进断言。宿主 6 的路径已由 SFTP / HTTP 两格作证） |
+| 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | CI（`StandardAuthorizer` + 无 ACL 用户 → `[29] TOPIC_AUTHORIZATION_FAILED`）+ 真机 | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） | CI（只读角色写集合 → 服务端 13 `not authorized`） |
 
 **这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 按**后端粒度**双向对账。
 
@@ -2062,7 +2091,10 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 真机是本地记录，CI 无法核实。
 
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里 `CI` 项由 `e2e-backends` /
-`e2e-oracle` / `e2e-mq` / `e2e-file` / `e2e-http` 每次 push 重跑。
+`e2e-oracle` / `e2e-mq` / `e2e-file` / `e2e-http` 每次 push 重跑。**Mongo 列由另一个脚本承载**：
+`acceptance-backend.sh` 通篇是 `--sql` / `columns+rows` 的断言，Mongo 没有 SQL，套进去只会把每条断言变成
+if 分支；`scripts/acceptance-mongo.sh` 用同一套 PASS/FAIL/SKIP 与同一套 `[E<码>:<后端>]` 标签，在同一个
+`e2e-backends` job 内跑（`mongo:7` service）——所以这列同样每次 push 重跑，不靠本地记录。
 
 **能力覆盖是另一张表，同样被机器盯着**：`TestCapabilityCoverage` 遍历每个第一方插件的 `plugin.yaml`，要求声明的**每个能力**都在某个 `scripts/acceptance-*.sh` 里真被调用过一次（形如 `L http send --instance …`），否则红。确实不该出现在脚本里的进豁免表并**写明理由**——目前只有 `cache.get/set/del`（进程内实现，无目标系统，由插件单测覆盖回环与 TTL）与 `echo.echo`（协议骨架，模板产物）。豁免项若不再被任何插件声明（改名/删除后的僵尸豁免）也报错，理由是：没有理由的豁免，半年后没人分得清它是"设计如此"还是"忘了做"。
 
