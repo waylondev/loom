@@ -1592,6 +1592,21 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 修法：`publish` 第一步加 `actions/checkout@v4`、冒烟步骤补 `env: TAG: ${{ github.ref_name }}`；
 该 tag 未产出 release（`GET /releases/tags/v0.5.1` → 404），故删掉该 tag，在加上修复的提交上重打。
 
+**补上能照到装配的那一层：`TestWorkflowJobWiring`**（`internal/cli/workflow_wiring_test.go`，跑在 `build-vet-test`）。
+它把 `.github/workflows/*.yml` 按 YAML 解析后钉两条不变量，都是"只有打 tag 才暴露、而打 tag 本身就是发布"的那种：
+
+| 不变量 | 判据 | 这次的真身 |
+|---|---|---|
+| 引用仓库内脚本 ⇒ 本 job 先 checkout | `run:` 含 `scripts/` 的步骤，所在 job 必须有前置 `actions/checkout` 步骤 | publish 只有 `download-artifact`，`exit 127` |
+| 用 `$TAG` ⇒ 有 TAG 来源 | `run:` 命中 `\$\{?TAG\b` 时，步骤 env 或 job env 必须有 `TAG` | `v="${TAG#v}"` 静默空串 → `loom--linux-amd64.tar.gz` |
+
+**负例逐条验过**（不是"写了就算"）：删掉 publish 的 checkout → 报 `run 引用了仓库内脚本，但 job 里没有 actions/checkout（会 127）`；
+只删 `env: TAG` → 报 `run 用了 $TAG，但步骤与 job 都没有 env.TAG（会静默为空串）`。第一版判据写成字面量 `${TAG}` 时对
+`${TAG#v}` 不命中、负例仍绿——被负例抓出来后改成正则，这条也照实记下：**断言自己也要有负例**。
+
+边界仍如实收窄：这只覆盖"脚本拿不拿得到、变量有没有来源"两类静态装配错误；
+"某个平台跑不起来""release 上传失败"仍只有 tag 流程能证。
+
 ### 8.56 关闭矩阵最后一格：Mongo 的 `6`（TIMEOUT），用服务端 failpoint（2026-12-06）
 
 §8.54 当时把这一格标成"未做断言"，理由是 Mongo 没有 `pg_sleep` / `BLPOP` 那样文档里就有的慢语句，
