@@ -393,17 +393,17 @@ jobs:
       - name: kafka acceptance (publish / consume / partitions / offsets / 错误原文 / 协议)
         env:
           KAFKA_BROKERS: 127.0.0.1:9092
-        run: bash scripts/acceptance-mq.sh kafka
+        run: STRICT=1 bash scripts/acceptance-mq.sh kafka
 
       - name: kafka paging acceptance (next_offset 真翻页, 09 §8.39)
         env:
           KAFKA_BROKERS: 127.0.0.1:9092
-        run: bash scripts/acceptance-mq.sh kafka-paging
+        run: STRICT=1 bash scripts/acceptance-mq.sh kafka-paging
 
       - name: mqtt acceptance (retained publish / consume / 错误原文 / 协议)
         env:
           MQTT_BROKER: tcp://127.0.0.1:1883
-        run: bash scripts/acceptance-mq.sh mqtt
+        run: STRICT=1 bash scripts/acceptance-mq.sh mqtt
 
       - name: mosquitto logs on failure
         if: failure()
@@ -545,7 +545,7 @@ jobs:
           KAFKA_SASL_USER: loom
           KAFKA_SASL_PASSWORD: loompass
           KAFKA_SCRAM_USER: loomscram
-        run: bash scripts/acceptance-mq.sh kafka-sasl
+        run: STRICT=1 bash scripts/acceptance-mq.sh kafka-sasl
 
       - name: mqtt with credentials (password_file, allow_anonymous=false)
         shell: bash
@@ -586,7 +586,7 @@ jobs:
           MQTT_BROKER: tcp://127.0.0.1:1883
           MQTT_USER: loom
           MQTT_PASSWORD: loompass
-        run: bash scripts/acceptance-mq.sh mqtt-auth
+        run: STRICT=1 bash scripts/acceptance-mq.sh mqtt-auth
 
       # 日志要 token 才下得动；失败时把容器日志聚合成一条 annotation（每 check-run 只 10 条配额）。
       - name: container logs on failure (single annotation)
@@ -787,7 +787,9 @@ jobs:
           SFTP_PASS: loompass
           SFTP_ROOT: /upload
           SFTP_DENIED_DIR: secret
-        run: bash scripts/acceptance-file.sh
+        # 与四个 DB 后端同一形状：正向 STRICT=1（条件齐备时一格都不许 SKIP）+ 反向 -u SFTP_DENIED_DIR
+        # （第 5.3 格必须 SKIP 且写明缺哪条）。SKIP 分支不跑一遍，它就只是文件里的字符串。
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-file.sh --unset SFTP_DENIED_DIR --
 
       - name: sftp logs on failure
         if: failure()
@@ -809,9 +811,12 @@ jobs:
 
       # 服务端由脚本自己起（python3 标准库），不需要 service 容器：
       # 被测的是"客户端对真实 HTTP 对端的行为"，对端用什么实现无关。
-      - name: http acceptance (200 / 403 / 404 是数据 / 闭端口 5 / 我方超时 6)
+      # STRICT=1：这条脚本在 Linux 上不该有任何 SKIP（5.2 那格是 N/A —— 设计上不存在，不是没条件验；
+      # 5.1 的"信号早到"改为重试 3 次而不是记 SKIP）。所以能直接当门禁用，不需要反向那一趟：
+      # 没有"条件没给"的格子可缺。
+      - name: http acceptance (200 / 403 / 404 是数据 / 闭端口 5 / 我方超时 6 / 取消 1)
         shell: bash
-        run: bash scripts/acceptance-http.sh
+        run: STRICT=1 bash scripts/acceptance-http.sh
 
   # Windows 之前只跑 build/vet/单测：`.exe` 插件发现、Git-Bash 把 `--path /slow` 改写成
   # `D:/Program Files/Git/slow` 这类问题，只有真跑一遍才会露出来（v0.4.7 就是这么发现的）。

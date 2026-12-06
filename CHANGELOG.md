@@ -2,6 +2,16 @@
 
 ## 未发布
 
+- **断言原语收口到六个脚本 + 结果分四类**：`acceptance-file.sh` / `acceptance-http.sh` /
+  `acceptance-mq.sh` 删掉各自的 `ok/bad/assert/skip`，改 `source scripts/lib-assert.sh`（此前 file 与 http
+  的 `skip()` 连 `STRICT` 都没有，等于那两条的 SKIP 分支既没被执行过、也无法判红）。`lib-assert.sh` 新增
+  第四类结果 `N/A`：**设计上不存在这一格**（如 http 的"语义错 → GENERIC"）与"条件没给"必须分开，
+  否则一开 `STRICT` 就把设计性空缺判成失败。汇总恒打印 `PASS / FAIL / SKIP / N/A` 四数（09 §8.57/§8.58）。
+- **http 的 SIGINT 用例从 `SKIP` 改重试**：信号早于宿主装好 handler 是竞态，不是分类错误——重试最多 3 次，
+  3 次仍早到才 `FAIL`（那说明宿主真没装 handler）。于是 `e2e-http` 可以直接以 `STRICT=1` 当门禁。
+- **`e2e-file` 接入双向自检**（`--unset SFTP_DENIED_DIR`，5.3 目录无权必须 SKIP）；`e2e-mq` /
+  `e2e-mq-security` 的五个 MODE 全部带 `STRICT=1`（它们没有 SKIP 分支，缺凭据是 `${VAR:?}` 硬失败，
+  加 STRICT 是防以后有人补一个 `skip()` 就静默变成"验过"）。
 - **`SKIP` 也要被验（扩到全部后端）**：`PASS/FAIL/SKIP/assert` 收进 `scripts/lib-assert.sh`（三个
   `acceptance-*.sh` 共用一份，`STRICT` 语义与 `!子串` 否定断言不再各写一遍）；新增
   `scripts/acceptance-selfcheck.sh` 跑两个方向——正向 `STRICT=1`（一格都不许 SKIP）、反向
