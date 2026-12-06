@@ -57,7 +57,7 @@ jobs:
           fi
 
   fuzz-smoke:
-    name: fuzz smoke (pathroot 边界不变量, 60s)
+    name: fuzz smoke (四个纯函数不变量, 各 45s)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,11 +67,21 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 目标必须是真实存在的包：internal/guard 已随 ADR-027 删除，
-      # 现在的宿主侧纯函数安全边界是 internal/pathroot（05 §1.1）。
-      - name: fuzz FuzzWithin
+      # 每个目标是一条**纯函数不变量**（不是"跑一遍不崩"）：
+      #   pathroot.Within      —— 判为合法的路径必须仍在 root 内（05 §1.1 声明式边界的兜底）
+      #   types.Canonical      —— 任何 JSON 值都能规整成可序列化、且幂等的线格式
+      #   config.ParsePluginRef—— 不放行空段；成功时 kind 过得了 ValidKind
+      #   registry.Manifest    —— 坏 manifest 只得到错误，不会得到"可用的半个插件"
+      # internal/guard 已随 ADR-027 删除，路径边界现在只在 internal/pathroot。
+      - name: fuzz（宿主 + sdk）
         shell: bash
-        run: go test ./internal/pathroot/ -fuzz=FuzzWithin -fuzztime=60s -parallel=4
+        run: |
+          set -euo pipefail
+          run() { echo "== $1 $2"; go test "$1" -run '^$' -fuzz "$2" -fuzztime=45s -parallel=4; }
+          run ./internal/pathroot/ FuzzWithin
+          run ./internal/config/ FuzzParsePluginRef
+          run ./internal/registry/ FuzzManifestValidate
+          ( cd sdk && go test ./types/ -run '^$' -fuzz FuzzCanonical -fuzztime=45s -parallel=4 )
 
   build-vet-test:
     name: build / vet / test / size / golden
@@ -423,7 +433,15 @@ jobs:
           sasl.enabled.mechanisms=PLAIN,SCRAM-SHA-256
           listener.name.saslssl.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
           listener.name.saslssl.scram-sha-256.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
-          listener.name.saslssl.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass";
+          listener.name.saslssl.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="loom" password="loompass" user_loom="loompass" user_loomnoacl="loompass";
+          # 授权器：让「凭据对、但没有任何 ACL」成为一条**可复现**的路径（错误码 7）。
+          # super.users 里的两个 principal 是基础设施本身：ANONYMOUS 走 PLAINTEXT 管理口
+          # （建 topic / 建 SCRAM 用户 / 灌 ACL），loom 是验收里"能正常干活"的那个用户。
+          # allow.everyone.if.no.acl.found=false 是这条断言的前提：没有 ACL 就是拒绝，
+          # 而不是"默认放行"。
+          authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer
+          allow.everyone.if.no.acl.found=false
+          super.users=User:ANONYMOUS;User:loom
           ssl.keystore.type=PEM
           ssl.keystore.location=/cfg/ssl/broker.pem
           ssl.truststore.type=PEM
@@ -474,6 +492,17 @@ jobs:
           docker exec loom-kafka-sasl /opt/kafka/bin/kafka-topics.sh \
             --bootstrap-server localhost:9092 --create --if-not-exists \
             --topic loom-ci-kafka-sasl-scram --partitions 1 --replication-factor 1
+
+          # SCRAM 用户不在 super.users 里，必须显式授权才通得过授权器；
+          # loomnoacl 故意**不授权**——它就是"凭据对、权限没有"的那个用户。
+          docker exec loom-kafka-sasl /opt/kafka/bin/kafka-acls.sh \
+            --bootstrap-server localhost:9092 --add \
+            --allow-principal User:loomscram --topic loom-ci-kafka-sasl-scram --operation All
+          docker exec loom-kafka-sasl /opt/kafka/bin/kafka-acls.sh \
+            --bootstrap-server localhost:9092 --add \
+            --allow-principal User:loomscram --group '*' --operation All
+          docker exec loom-kafka-sasl /opt/kafka/bin/kafka-acls.sh \
+            --bootstrap-server localhost:9092 --list
 
       - name: kafka SASL_SSL acceptance (tls / plain / scram / 证书与凭据失败)
         env:

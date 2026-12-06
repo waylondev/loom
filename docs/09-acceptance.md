@@ -1469,6 +1469,24 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 **教训**：跳过原因写"构建太重"时，先问它是平台事实还是成本问题。成本该用缓存解决，平台事实才配门控；
 把成本写成门控，等于让 CI 的绿失去覆盖含义。
 
+### 8.52 发版记录：`v0.4.7` / `v0.4.8`（2026-12-06）
+
+两版此前都只合了 main、没打 tag（`v0.4.7` 是能力覆盖门禁 + `http.send`/`mq groups`；`v0.4.8` 是
+`max_rows` 断言 + `e2e-windows` + Kafka `1` 进 CI）。本轮补发，并把"发布产物对不对"重新核一遍。
+
+| 项 | 结果 |
+|---|---|
+| 触发 | push tag（annotated，tag 对象分别指向 `fee22f9` / `a01ff14`）→ `release` |
+| run | `v0.4.7` = `47604704019`、`v0.4.8` = `47604708521`，两轮 `package ×5 + publish` 全 success |
+| 资产 | 各 5 个 tar.gz + `SHA256SUMS.txt`（linux amd64/arm64、darwin amd64/arm64、windows amd64） |
+| 版本注入 | `release.yml` 在原生可执行的三档上解包跑 `loom version` 断言等于 tag；`publish` 再验 linux/amd64 与插件数 ≥10 |
+
+**过程中的一次真实事故（记下来，因为它是一次"看起来成功了"的错误）**：本机 `git push` 到 github.com 反复 `Connection was reset`，
+改用 GitHub API 建 tag 对象 + ref 时，**API 建 ref 不触发 `push` workflow**——release 没有跑。删掉 ref 重推后又出现
+`action-gh-release` 把 tag 重置成 `target_commitish`（`main`）的轻量 tag，使 `v0.4.7` 一度指向 `v0.4.8` 的提交。
+修法是把两个 tag ref 用 API `PATCH` 回各自的 annotated 对象，并用 `GET /git/ref/tags/<t>` → `GET /git/tags/<sha>`
+两级解引用核对"tag → commit"。**教训**：判"发版成功"不能只看 Release 页存在，要看 tag 解引用到哪个 commit。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
@@ -1997,7 +2015,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
 | 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
 | 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
-| 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
+| 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | CI（`StandardAuthorizer` + 无 ACL 用户 → `[29] TOPIC_AUTHORIZATION_FAILED`）+ 真机 | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
 **这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 按**后端粒度**双向对账。
 
@@ -2125,9 +2143,27 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 新增门禁 | `TestCapabilityCoverage`：`plugin.yaml` 的每个能力必须在 `scripts/acceptance-*.sh` 里真被调用；豁免项须写理由（`cache.*` 进程内实现、`echo.echo` 协议骨架），僵尸豁免报错 |
 | 仍然留着的格 | 与 v0.4.6 相同且缩小到三格：Kafka `1`（`[3]` 未知 topic）、Kafka `7`（ACL）、SFTP `6`（`pkg/sftp` 无 ctx）。`groups` 的 `--group` 分支（members/lag）仍只有真机记录——CI 里新组名的协调者状态不稳，故只断言不带 `--group` 的 `ListGroups` |
 
-## v0.4.8 补掉的三格（2026-12-06，**未发版**）
+## v0.4.9 把清单里"能推进的"推完了（2026-12-06，**已发版**）
 
-上一轮留下的清单里，"能修"的三条本轮到齐；发版仍待决定（改的只有脚本、CI 与文档，宿主二进制里唯一变化是版本常量）。
+v0.4.8 之后剩下的清单里，四件不用拍板、也不用账号就能做的，本轮全部落地；只有"永久留着"那几条没动。
+
+| # | 原来是什么 | 现在是什么 | 证据 |
+|---|---|---|---|
+| 1 | `mq groups --group` 的成员 / 逐分区 lag 只有真机记录，脚本里明写"新组名在 CI 里不稳定" | `acceptance-mq.sh` 加 `[E0:kafka] 4.4b`：先用固定组名真消费一批（JoinGroup + 提交位点），再 `groups --group` 断言 `member_count`/`offsets`/`lag`/`total_lag` 四个字段都在 | 本机 Kafka 4.4：16 PASS / 0 FAIL（含 4.4b） |
+| 2 | Kafka 的 `7` 只有真机（本机 StandardAuthorizer 手搓） | `e2e-mq-security` 的 broker 打开 `StandardAuthorizer` + `allow.everyone.if.no.acl.found=false`，`super.users` 只放基础设施（`ANONYMOUS` 管管理口、`loom` 管正常读写），SCRAM 用户显式灌 ACL，另加一个"凭据对、ACL 没有"的 PLAIN 用户；`acceptance-mq.sh` 加 `[E7:kafka] 2.4` | CI `e2e-mq-security`（待本轮 run） |
+| 3 | 插件 module 内没有出参 golden（`docs/10` 自认"部分完成"） | `plugins/db-file/golden_test.go`：`buildManifest()` 抽成唯一构造点，测试对每个能力真 Invoke，**双向**断言 required 键齐全、result 无未声明键、声明件无死成员（`limit` 那类死参数的形状） | 本机 `go test ./plugins/db-file` 绿；变异验证：给 `db.schema` 的 schema 加一个 `views` → 红（"声明了 views，但没有任何用例产出过它"） |
+| 4 | fuzz 只有 `pathroot` 一个目标 60s | 四个纯函数不变量：`pathroot.Within` / `types.Canonical` / `config.ParsePluginRef` / `registry.Manifest.Validate`，各 45s | 本机各跑 10–15s 无失败：Canonical 399k execs、ParsePluginRef 146k、ManifestValidate 277k |
+
+`rowsToResult` 四份重复没有归并，理由是依赖方向（`sdk/types` 不引入 `database/sql`），记在 `docs/02` ADR-080。
+
+**4.4b 的时序真相（值得记，因为它差点被写成"偶发红"）**：全新 broker 上第一次组操作会碰 `__consumer_offsets` 的懒创建，
+在此之前 broker 回 `[16] Not Coordinator For Group` —— 插件如实映射成 `CONNECT_FAILED(5)`（分类正确）。本机实测：
+3 次×2s 的重试窗口**不够**，broker 热了之后一次就过。所以脚本改成 8 次×5s，并在每次失败时打印失败码，
+而不是把断言放松成"允许失败"。这条和 4.5 一样：**断言依赖的环境前提也要写下来，否则下一个红会看起来像随机。**
+
+## v0.4.8 补掉的三格（2026-12-06，已发版 `v0.4.8`）
+
+上一轮留下的清单里，"能修"的三条本轮到齐；发版已在 v0.4.9 之前完成（改的只有脚本、CI 与文档，宿主二进制里唯一变化是版本常量）。
 
 | # | 原来是什么 | 现在是什么 | 证据 |
 |---|---|---|---|

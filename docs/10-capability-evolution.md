@@ -160,8 +160,10 @@ Kafka 用 `next_offset` 游标模拟续读，PG 用 `--timeout` 硬上限。
 
 **第一步（不改架构，只补表达）**
 1. `addFlag` 支持 `array` / `object`（3.1）——**已完成（ADR-043）**
-2. 每个插件加出参契约测试（3.3）——**部分完成**：运行期对账已覆盖全部插件（ADR-044）；
-   插件 module 内的 golden 断言仍缺（`demo` 级离线可构造的驱动可先补）
+2. 每个插件加出参契约测试（3.3）——**离线部分已完成（v0.4.9）**：运行期对账已覆盖全部插件（ADR-044）；
+   插件 module 内的 golden 断言先落在 `plugins/db-file`（`TestOutputSchemasMatchInvoke`，双向断言
+   "required 键齐全 + 无未声明键 + 无死声明"）。需要外部服务的 7 个插件仍只有运行期对账——
+   这不是没做，是**离线造不出结果**：造一个假后端来喂 golden 等于自造一个"永远正确的实现"。
 
 **第二步（一个 ADR，改信封骨架）**
 3. 评估 `result.data` / `result.meta` 公共骨架（3.2）——这是唯一需要 ADR 的改动，

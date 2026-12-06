@@ -369,26 +369,25 @@ CREATE TABLE IF NOT EXISTS users (
 	return nil
 }
 
-func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "validate":
-			m := manifest{
-				Kind:       kind,
-				Driver:     driver,
-				Version:    version,
-				SDKVersion: sdkVersion,
-				Capabilities: []string{
-					"db.query",
-					"db.write",
-					"db.schema",
-				},
-				// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
-				WriteCapabilities: []string{"db.write"},
-				// ADR-016：draft-07 入参 schema（宿主 loom schema <service> 合成用），
-				// 是 Agent 自省契约。
-				ConfigSchemas: map[string]json.RawMessage{
-					"db.query": json.RawMessage(`{
+// buildManifest 是 manifest 的唯一构造点：main 的 `validate` 输出与插件侧
+// golden 测试（golden_test.go）读的是同一份事实，避免"声明的"与"测的"各写一遍。
+func buildManifest() manifest {
+	return manifest{
+		Kind:       kind,
+		Driver:     driver,
+		Version:    version,
+		SDKVersion: sdkVersion,
+		Capabilities: []string{
+			"db.query",
+			"db.write",
+			"db.schema",
+		},
+		// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
+		WriteCapabilities: []string{"db.write"},
+		// ADR-016：draft-07 入参 schema（宿主 loom schema <service> 合成用），
+		// 是 Agent 自省契约。
+		ConfigSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
 						"type": "object",
 						"required": ["sql"],
 						"properties": {
@@ -397,7 +396,7 @@ func main() {
 						},
 						"additionalProperties": false
 					}`),
-					"db.write": json.RawMessage(`{
+			"db.write": json.RawMessage(`{
 						"type": "object",
 						"required": ["sql"],
 						"properties": {
@@ -405,15 +404,15 @@ func main() {
 						},
 						"additionalProperties": false
 					}`),
-					"db.schema": json.RawMessage(`{
+			"db.schema": json.RawMessage(`{
 						"type": "object",
 						"properties": {},
 						"additionalProperties": false
 					}`),
-				},
-				// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
-				OutputSchemas: map[string]json.RawMessage{
-					"db.query": json.RawMessage(`{
+		},
+		// ADR-041：出参 schema（能力签名自述，宿主 loom schema <service> 的 output 取此）。
+		OutputSchemas: map[string]json.RawMessage{
+			"db.query": json.RawMessage(`{
 						"type": "object",
 						"properties": {
 							"columns":   { "type": "array", "items": { "type": "string" } },
@@ -423,23 +422,29 @@ func main() {
 						},
 						"required": ["columns", "rows", "row_count"]
 					}`),
-					"db.write": json.RawMessage(`{
+			"db.write": json.RawMessage(`{
 						"type": "object",
 						"properties": {
 							"affected": { "type": "integer" }
 						},
 						"required": ["affected"]
 					}`),
-					"db.schema": json.RawMessage(`{
+			"db.schema": json.RawMessage(`{
 						"type": "object",
 						"properties": {
 							"tables": { "type": "array" }
 						},
 						"required": ["tables"]
 					}`),
-				},
-			}
-			b, _ := json.Marshal(m)
+		},
+	}
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "validate":
+			b, _ := json.Marshal(buildManifest())
 			fmt.Println(string(b))
 			return
 		case "initdb":
