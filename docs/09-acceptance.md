@@ -1512,6 +1512,7 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 | `v0.4.9` | `47608802071` | 5/5 一致 |
 | `v0.5.0` | `47617609985` | 5/5 一致（`SHA256SUMS.txt` 另核：publish job 里 `loom version` → `"version":"0.5.0"` 与 tag 相等） |
 | `v0.5.1` | `47634028157`（首发 `47633491936` 因 publish 缺 checkout 失败，见 §8.55） | 5/5 一致；publish 里 `release-smoke ok: loom-0.5.1-linux-amd64.tar.gz（linux/amd64, 版本 0.5.1, 宿主 7270562 B, 插件 12 个）` |
+| `v0.5.2` | `47651952678`（6/6：五个 `package` + `publish`） | 5/5 一致；`release-smoke ok: loom-0.5.2-linux-amd64.tar.gz（linux/amd64, 版本 0.5.2, 宿主 7270562 B, 插件 12 个）`；`SHA256SUMS.txt` 五行逐条对上 asset `digest` |
 
 这条只管"字节对不对"；"解包能不能跑、版本号是不是 tag"由 `release.yml` 自己在原生三档上做（`loom version` == tag）。
 两条加起来才是完整口径：一条证明流水线自洽，一条证明产物可用。
