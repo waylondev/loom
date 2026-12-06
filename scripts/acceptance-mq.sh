@@ -282,10 +282,12 @@ if [[ "$MODE" == "kafka-sasl" ]]; then
   # 所以这条通过就等于"机制真的协商到了 SCRAM"。
   assert "2.3 SCRAM-SHA-256 over TLS 发布成功" 0 '"offset":' -- \
     L mq publish --instance scram --topic "$TOPIC-scram" --value "hello-scram"
-  # 2.4 授权拒绝（7）：凭据对、ACL 没有。broker 回 TOPIC_AUTHORIZATION_FAILED，
+  # 2.4 授权拒绝（7）：凭据对、ACL 没有。broker 回 `[29] Topic Authorization Failed`
+  # （kafka-go 侧叫 TOPIC_AUTHORIZATION_FAILED，但 message 是**驱动的原文**，不是 Go 常量名——
+  # 断言写常量名会红在一次"分类完全正确、只是我在猜文案"上，首跑就是这么红的）。
   # 插件把它归成 AUTHORIZATION_FAILED(7) 且 message 原样保留（I4）。
   # 这条的前置是 broker 开着授权器——见 ci.yml 里 StandardAuthorizer 那段注释。
-  assert "[E7:kafka] 2.4 无 ACL 用户发布 → exit 7 + 原文" 7 "TOPIC_AUTHORIZATION_FAILED" -- \
+  assert "[E7:kafka] 2.4 无 ACL 用户发布 → exit 7 + 原文" 7 "Topic Authorization Failed" -- \
     L mq publish --instance noacl --topic "$TOPIC" --value "denied"
 fi
 
