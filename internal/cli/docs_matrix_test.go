@@ -31,6 +31,7 @@ var matrixBackendScript = map[string]string{
 	"mysql":  "acceptance-backend.sh",
 	"oracle": "acceptance-backend.sh",
 	"redis":  "acceptance-backend.sh",
+	"mongo":  "acceptance-mongo.sh",
 	"kafka":  "acceptance-mq.sh",
 	"mqtt":   "acceptance-mq.sh",
 	"sftp":   "acceptance-file.sh",

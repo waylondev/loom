@@ -4,6 +4,7 @@ use (
 	.
 	./plugins/cache-memory
 	./plugins/db-file
+	./plugins/db-mongo
 	./plugins/db-mysql
 	./plugins/db-oracle
 	./plugins/db-postgres

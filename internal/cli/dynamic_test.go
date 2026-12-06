@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/waylondev/loom/internal/registry"
 )
 
@@ -43,6 +44,41 @@ func TestArrayValuesItemTypes(t *testing.T) {
 	strs, err := arrayValues([]string{"a", "b"}, map[string]any{"type": "array"})
 	if err != nil || strs[0].(string) != "a" {
 		t.Fatalf("string 透传: %v %#v", err, strs)
+	}
+}
+
+// TestArrayFlagJSONElementsSurviveCommas 断言"元素是 JSON 对象的数组入参"不被 CSV 切坏。
+//
+// pflag 的 StringSlice 按逗号做 CSV 解析，而 `{"a":1,"b":2}` 里必有逗号：修之前
+// `--documents '{"_id":1,"n":1}'` 直接 BAD_ARGUMENT（`bare " in non-quoted-field`）。
+// 判据只看插件自述的 items.type，与具体驱动无关（Mongo 的 documents/pipeline 是第一个真实用例）。
+func TestArrayFlagJSONElementsSurviveCommas(t *testing.T) {
+	cmd := &cobra.Command{Use: "t"}
+	objArray := map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
+	addFlag(cmd, "documents", objArray)
+	if err := cmd.Flags().Parse([]string{"--documents", `{"_id":1,"n":1}`, "--documents", `{"_id":2,"n":2}`}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, _ := cmd.Flags().GetStringArray("documents")
+	if len(got) != 2 || got[0] != `{"_id":1,"n":1}` {
+		t.Fatalf("JSON 元素被切分: %#v", got)
+	}
+	if !jsonElementArray(objArray) {
+		t.Error("items.type=object 应判定为 JSON 元素数组")
+	}
+
+	// 字符串数组保持原有 CSV 约定（`--k a,b` 与 `--k a --k b` 等价）。
+	cmd2 := &cobra.Command{Use: "t"}
+	strArray := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	addFlag(cmd2, "paths", strArray)
+	if err := cmd2.Flags().Parse([]string{"--paths", "a,b"}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if s, _ := cmd2.Flags().GetStringSlice("paths"); len(s) != 2 || s[1] != "b" {
+		t.Fatalf("字符串数组的 CSV 约定被改坏: %#v", s)
+	}
+	if jsonElementArray(strArray) {
+		t.Error("items.type=string 不应走 StringArray")
 	}
 }
 

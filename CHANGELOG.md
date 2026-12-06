@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.5.0 — 第五个 db 驱动：`db:mongo`（文档库）（2026-12-06）
+
+> 版本：宿主 `0.4.10` → `0.5.0`；新增插件 module `plugins/db-mongo`（`0.1.0`）。
+> **宿主与 SDK 零改动**——这条路径（新驱动 = 新 module + 一份 manifest）正是 ADR-041 元驱动要证的事，
+> 本轮是它的第一次实战：命令树、flag 推导（`object`/`array` 入参）、写审计、出参对账全都没动一行。
+
+- **能力面**：`db.query`（`collection` + `filter`/`projection`/`sort`/`max_rows` → `documents`/`document_count`/`truncated`）、
+  `db.aggregate`（pipeline 逐段原样下发，插件不解释阶段名）、`db.write`（`op` = insert/update/delete，
+  `affected` = `InsertedIDs` / `MatchedCount` / `DeletedCount`）、`db.schema`（集合 + 索引，集合名排序）。
+  形状决策记在 **ADR-081**：能力名是语义位，查询语言归驱动；把 filter 硬塞进 `--sql` 才是撒谎。
+- **类型保真**：入参走 `bson.UnmarshalExtJSON`（`json.Marshal` → ExtJSON），不用 `map[string]any` 直转——
+  后者只能拿到 `float64`，会把每个整数静默存成 double；出参 ObjectID → hex、Decimal128 → 字符串、
+  Binary → base64（不猜文本编码）、DateTime → RFC3339Nano。
+- **错误分类**（ADR-076 的同一套）：只按驱动错误号判——`13` → 7 AUTHORIZATION_FAILED、`18` → 5、
+  `net.Error` → 5、建连阶段默认 5、其余 1；URI 形状错由 `connstring.ParseAndValidate` 在 `Connect` 之前
+  拦成 2（而不是让它在 `Connect` 里以"连不上"的形式冒出来）；message 一律驱动原文，只把 URI 里的口令换成 `***`。
+- **`Connect` 就 ping**：Mongo 的认证失败发生在第一条命令上，不 ping 的话"口令错"会拖到第一次查询才暴露。
+- **验收**：新增 `scripts/acceptance-mongo.sh`（Mongo 没有 SQL，塞进 `acceptance-backend.sh` 会把每条断言
+  变成 if 分支），带 `# matrix-backends: mongo` 自述与 `[E<码>:mongo]` 标签；CI 的 `e2e-backends` 加
+  `mongo:7` service（`loom` = readWrite、`loom_low` = read，权限仍由 Mongo 角色判定）。
+  **`6`（TIMEOUT）这格如实写"未做断言"**：Mongo 没有 `pg_sleep` / `BLPOP` 那样"服务端自己可控地慢"的原语，
+  `$where`/`$function` 要服务端开 JS 且耗时不确定——拿不确定性当证据，比空着更糟。
+- **顺带揪出宿主一个真 bug**：`array` 入参原来一律用 pflag 的 `StringSlice`，它按逗号做 CSV 解析——
+  而"元素是 JSON 对象"的数组（`--documents '{"_id":1,"n":1}'`）里逗号是数据的一部分，切完直接
+  `BAD_ARGUMENT`（`bare " in non-quoted-field`）。现在 `items.type == "object"` 走 `StringArray`
+  （不切分），字符串数组保持原有 `--k a,b` 约定；判据只看 manifest 自述的 shape，与驱动名无关。
+  这条以前没暴露，是因为没有哪个插件声明过"对象元素数组"——Mongo 是第一个真实用例。
+- **单测**：`main_test.go` 覆盖 DSN/默认库取值、ExtJSON 数字类型（1 → int32、2147483648 → int64、1.5 → double）、
+  文档数组形状、`norm` 的 base64/ObjectID/DateTime、`classify` 的 13/18/net/ctx、`sanitize` 只抹口令、
+  manifest ↔ `Invoke` 双向对账（声明不缺 schema、schema 里没有幽灵能力、每个能力都走得到自己的分支）；
+  宿主侧新增 `TestArrayFlagJSONElementsSurviveCommas` 钉住上面那个 CSV 切分 bug（修前必红）。
+
 ## v0.4.10 — `exit 6` 一行补齐（2026-12-06）
 
 > 版本：宿主 `0.4.9` → `0.4.10`（只有版本常量）；插件无改动。改动面是 `acceptance-file.sh` 与文档。

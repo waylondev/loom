@@ -573,7 +573,7 @@ jobs:
           fi
           printf '::error::%s\n' "$(printf '%s' "$agg" | tail -c 1400)"
   e2e-backends:
-    name: e2e real backends (postgres / mysql / redis)
+    name: e2e real backends (postgres / mysql / redis / mongo)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -610,6 +610,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      # Mongo 开了鉴权（--auth 由镜像的 root 账号变量隐含）：错误分类验收需要
+      # "真实只读角色 + 真实错口令"，权限仍由 Mongo 的 role 判定，脚本只断言 exit/code。
+      mongo:
+        image: mongo:7
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: root
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --username root --password root --authenticationDatabase admin --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
+          --health-start-period 20s
     steps:
       - uses: actions/checkout@v4
 
@@ -642,6 +656,15 @@ jobs:
           # ACL 只给读：SET 必被 NOPERM 拒（7），错口令必被 WRONGPASS 拒（5）。
           docker exec "$rd" redis-cli ACL SETUSER redis_low on '>loom' '~*' +get +ping
 
+          mg="$(docker ps -q --filter 'ancestor=mongo:7' | head -1)"
+          if [ -z "$mg" ]; then echo "::error::找不到 mongo 服务容器"; docker ps -a; exit 1; fi
+          # 两个业务账号：loom = readWrite（E0 正常路径），loom_low = read（E7 撞
+          # not authorized）。用户建在 loom_ci 库上，所以 DSN 的 authSource 就是它。
+          docker exec "$mg" mongosh --quiet --username root --password root --authenticationDatabase admin loom_ci --eval '
+            db.createUser({user:"loom", pwd:"loom", roles:[{role:"readWrite", db:"loom_ci"}]});
+            db.createUser({user:"loom_low", pwd:"loom", roles:[{role:"read", db:"loom_ci"}]});
+          '
+
       - name: postgres e2e
         shell: bash
         env:
@@ -665,6 +688,15 @@ jobs:
           REDIS_LOW_DSN: redis://redis_low:loom@127.0.0.1:6379/0
           REDIS_BADAUTH_DSN: redis://redis_low:wrong-pw@127.0.0.1:6379/0
         run: bash scripts/acceptance-backend.sh redis
+
+      # 独立的 mongo 验收：Mongo 没有 SQL，acceptance-backend.sh 的 --sql 断言套不上去。
+      - name: mongo e2e
+        shell: bash
+        env:
+          MONGO_DSN: mongodb://loom:loom@127.0.0.1:27017/loom_ci
+          MONGO_LOW_DSN: mongodb://loom_low:loom@127.0.0.1:27017/loom_ci
+          MONGO_BADAUTH_DSN: mongodb://loom_low:wrong-pw@127.0.0.1:27017/loom_ci
+        run: bash scripts/acceptance-mongo.sh
 
       - name: redis full acceptance (acceptance-db.sh)
         shell: bash

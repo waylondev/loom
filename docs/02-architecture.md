@@ -1237,6 +1237,44 @@ instances:
 - **何时重审**：第五个 db 驱动出现，或 SDK 决定引入 `database/sql`（例如提供"连接池"级能力）时。
   两者都会改变上面的判断。
 
+### ADR-081 `db:mongo` 的读写出参是 `documents` / `affected`，不是 `columns+rows`；能力名是语义位，查询语言归驱动
+
+- **背景**：给 `db` kind 加第五个驱动 MongoDB（`plugins/db-mongo`，`go.mongodb.org/mongo-driver/v2`）。
+  Mongo 没有 SQL：`db.query` 的入参不可能是 `--sql`，结果也不可能天然对齐 `columns+rows`
+  （文档是嵌套结构，`_id` 是 ObjectID，字段类型可以是 BSON 特有的 Int64/Decimal128/Binary/DateTime）。
+  两条路摆在面前：
+  1. 硬套 SQL 形状：把 filter 序列化成"伪 SQL"、把文档拍平成列——**那是撒谎**：驱动根本没有这条查询语言，
+     agent 学到的"loom db query 支持 mongo 方言 SQL"是假的；
+  2. 让同能力在不同驱动上给出不同入参/出参——那命令面就失去唯一性。
+- **决策**：分三层切开，各归各家：
+  - **能力名是语义位**（`db.query` = "读一批记录"、`db.write` = "写并回报变更数"），跨驱动稳定；
+  - **入参/出参形状由插件在 manifest 自述**（ADR-041），所以 `db:mongo` 的 `db.query` 是
+    `collection + filter/projection/sort/max_rows` → `{documents, document_count, truncated}`，
+    `db:redis` 的 `db.scan` 是 `pattern + cursor + count` → `{cursor, keys, count, done}`。
+    宿主只知道"能力名 + schema"，不解释任何一个键的语义；
+  - **查询语言属于驱动**：Mongo 的"原样下发"能力是 `db.aggregate`——`pipeline` 逐段交给服务端，
+    插件不解释阶段名、不改写、不预判（I5）。SQL 驱动的"原样下发"是 `--sql`，两者是**同一件事的
+    两种方言表达**，不是两个不同的能力。
+- **`affected` 取哪个计数**：`insert` = `len(InsertedIDs)`；`update` = `MatchedCount`；`delete` = `DeletedCount`。
+  `update` 不用 `ModifiedCount`：它与 SQL 的 `RowsAffected`（"命中的行数"）同义，`ModifiedCount`
+  是"值真的变了"的数，"写回同样的值"时两者不同。让 `affected` 有两种含义，等于让 agent 无法对账。
+  `ModifiedCount` 想暴露时另开字段，不挤占 `affected`。
+- **无条件写**：`update` / `delete` 的 `filter` 必填。缺参数被拒不是策略（§1.1 管的是"该不该做"），
+  而是"没有匹配条件的写"这个请求本身不完整——要动整个集合就显式写 `{}`，让意图留在参数里。
+  真正的授权边界仍在 Mongo 的 role（`read` / `readWrite` / 自定义）上，插件不做二次授权。
+- **`db.schema`**：文档库没有列，结构自述是**集合 + 索引**（`{collections:[{name, indexes:[{name, keys, unique}]}]}`），
+  集合名排序（信封要可对账，驱动的返回顺序不是契约）。
+- **类型保真**：入参走 `bson.UnmarshalExtJSON`（`json.Marshal` → ExtJSON），不用 `map[string]any` 直转——
+  后者只能拿到 `float64`，会把每个整数静默存成 double；出参 `norm()` 把 ObjectID → hex、
+  Decimal128 → 字符串、Binary → base64（不猜文本编码，同 ADR-037）、DateTime → RFC3339Nano。
+  DSN 里的库名（`mongodb://host/db`）就是默认库，`instance.config.database` 显式给出时优先。
+- **错误分类**（ADR-076 的同一套）：只按驱动类型/错误号 —— `HasErrorCode(13)` → 7、
+  `HasErrorCode(18)` → 5、`net.Error` → 5、建连阶段默认 5、其余 1；URI 形状错由
+  `connstring.ParseAndValidate` 在 `Connect` 之前拦成 2；message 一律驱动原文（口令脱敏）。
+- **代价**：`db` kind 的能力面在"形状"上不再统一（SQL 驱动给 `columns+rows`，文档驱动给 `documents`）。
+  这是**声明化的必然结果**，而不是缺陷：agent 本来就要按 `loom schema <cap>` 的结果解析，
+  而 schema 由插件自述；真正被保证不变的是信封外形、`exit_code` 语义与错误码集合。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
@@ -1263,6 +1301,7 @@ instances:
 | 方向 | 依据 | 改动面 |
 |---|---|---|
 | 新增 db 驱动（sqlite/pg/mysql/oracle 之外，如 OceanBase/TiDB/ClickHouse） | `kind:driver` 能力名机制化校验，宿主不枚举驱动 | 仅新插件 |
+| **`db:mongo`（文档库，非 SQL）** | ADR-081：能力名是语义位（`db.query` = 读一批记录），入参/出参形状由插件自述（`documents` 取代 `columns+rows`），查询语言归驱动（`db.aggregate` 原样下发 pipeline） | 仅新插件；宿主与 SDK 零改动（`addFlag` 的 `object`/`array` 入参早就是一等公民） |
 | 新增 mq 驱动（kafka/mqtt 之外，如 RabbitMQ/Redis Stream） | `mq.consume/publish` 契约已定，offset 是不透明游标（ADR-035） | 仅新插件 |
 | 新增 file 驱动（sftp 之外，如 S3/GCS/本地） | `file.list/open/write/delete` 契约完整，root 边界宿主声明式判定 | 仅新插件 |
 | **db:redis 的第二个 kind** | 同一份 db-redis 实现，`kind` 字段换 `cache` 即可挂成 `cache:redis`（能力名前缀校验不拦） | 仅新插件 |
