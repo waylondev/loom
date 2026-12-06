@@ -1,16 +1,22 @@
 # Changelog
 
-## 未发布
+## v0.5.1 — 把"发版路径"和"最后一格错误码"都变成 CI 事实（2026-12-06）
+
+> 版本：宿主 `0.5.0` → `0.5.1`；插件零改动（12 个 module 版本不变）。
+> 这一版没有新增能力，全部是**把"只有打 tag 那天才验一次"的东西提前到每次 push**。
 
 - **发版路径进 CI**：`release.yml` 里的解包断言抽成 `scripts/release-smoke.sh`（版本注入 == 文件名版本、
   stdout 单行、体积 <10MB、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物相符），
   `release.yml` 与新的 `ci.yml` job `release-dryrun` 调同一份；后者每次 push 打一个 linux/amd64 包并跑断言，
   于是"打包/断言写错"不再等到打 tag 才暴露。边界如实写：它只覆盖 linux/amd64，五平台矩阵仍只在 tag 流程里（09 §8.55）。
 - **错误码矩阵最后一格补上**：`db-mongo` 的 `6`（TIMEOUT）从"未做断言"变成 CI 真断言——服务端
-  `failCommand` failpoint 让 `find` 阻塞 8s，`--timeout 2s` 时 3s 返回 `TIMEOUT`。控制通道是
-  `plugins/db-mongo/cmd/mongofail`（官方驱动跑 `configureFailPoint`），**不进能力面**；CI 的 `mongo:7`
-  service 加 `--setParameter enableTestCommands=1`，账号用 `MONGO_ADMIN_DSN`（只开 failpoint，不参与授权判定）。
-  缺条件时不冒充：`SKIP` 并写明缺的是哪一条（09 §8.56）。
+  `failCommand` failpoint 让 `find` 阻塞 8s，`--timeout 2s` 时 2~3s 返回 `TIMEOUT`。控制通道是
+  `plugins/db-mongo/cmd/mongofail`（官方驱动跑 `configureFailPoint`），**不进能力面**；账号用 `MONGO_ADMIN_DSN`
+  （只开 failpoint，不参与授权判定）。缺条件时不冒充：`SKIP` 并写明缺的是哪一条（09 §8.56）。
+- **`enableTestCommands` 逼出的一条 CI 事实**：service 的 `options` 是给 `docker create` 的**参数**，
+  塞不进容器命令——`--setParameter` 会让 docker 自己报 `exit 125`，容器根本没起（run `47627981300`）。
+  mongo 因此从 `services` 改为 `docker run … mongo:7 --setParameter enableTestCommands=1` + 自等就绪，
+  这条约束写进 07 §3.1 与 09 §8.56，避免下次再往 services 里塞容器命令。
 
 ## v0.5.0 — 第五个 db 驱动：`db:mongo`（文档库）（2026-12-06）
 
