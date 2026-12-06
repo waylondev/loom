@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.10 — `exit 6` 一行补齐（2026-12-06）
+
+> 版本：宿主 `0.4.9` → `0.4.10`（只有版本常量）；插件无改动。改动面是 `acceptance-file.sh` 与文档。
+
+- **错误码矩阵最后一个空格填上**：`file-sftp` 的 `6`（TIMEOUT）此前标"未做断言"，理由是
+  `pkg/sftp`/`x/crypto/ssh` 的握手不吃 `ctx`。那句话没错，但结论下早了——`--timeout` 到点给 6 是
+  **宿主契约**（03 §5），由 SDK 2s 宽限期兜底，所以这条路归验收。`acceptance-file.sh` 5.5 起一个只
+  `accept`、永不发 SSH banner 的 TCP 端口，`--timeout 2s` → `exit 6` + `code:"TIMEOUT"`；
+  5.5b 单独断言信封上那句 `plugin did not return in grace window`，让"这是宽限期兜底、不是插件被打断"
+  写在明处，不会被后来人读成"插件配合了取消"。
+- **无 python3 时 SKIP 并写原因**，不冒充 PASS。
+
 ## v0.4.9 — 清单里能推进的四件（2026-12-06）
 
 > 版本：宿主 `0.4.8` → `0.4.9`（只有版本常量）；插件无改动（`db-file` 只多了一个 golden 测试与一次纯重构）。

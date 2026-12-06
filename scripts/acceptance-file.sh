@@ -20,6 +20,8 @@ SFTP_PORT="${SFTP_PORT:-2222}"
 SFTP_USER="${SFTP_USER:-loom}"
 SFTP_PASS="${SFTP_PASS:-loompass}"
 SFTP_ROOT="${SFTP_ROOT:-/upload}"
+# 5.5 用的 stalling 端口：本机/CI 都可覆盖（默认 2222 + 1000）。
+STALL_PORT="${STALL_PORT:-3222}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -111,6 +113,14 @@ instances:
       port: $SFTP_PORT
       user: "$SFTP_USER"
       password: "definitely-not-the-password"
+      root: "$SFTP_ROOT"
+  stall:
+    plugin: file-sftp
+    config:
+      host: 127.0.0.1
+      port: ${STALL_PORT:-3222}
+      user: "$SFTP_USER"
+      password: "$SFTP_PASS"
       root: "$SFTP_ROOT"
 EOF
 L() { "$BIN" --home "$WORK" "$@"; }
@@ -215,6 +225,58 @@ fi
 assert "[E1:$BACKEND] 5.4 服务端报 no such file → exit 1 GENERIC" 1 '"code":"GENERIC"' -- \
   L file list --instance app --path no_such_dir_loom
 
+# 5.5 命令超时 → 6：起一个"只 accept、一个字节都不发"的 TCP 端口，SSH banner 永远不到来。
+#
+# 这一格此前一直留着，理由是"pkg/sftp / x/crypto/ssh 的握手不吃 ctx，插件侧没有可断言的行为"。
+# 那句话是对的，但它只说明**插件**没得可断言——`--timeout` 到点必须给 6 是**宿主契约**
+# （03 §5），由 SDK 的 2s 宽限期兜底。所以这里断言的是宿主那条兜底路径，不是插件的取消语义：
+# message 里的 "plugin did not return in grace window" 正好把这件事写在了信封上，读的人不会
+# 误以为插件被打断了。
+STALL_PORT="${STALL_PORT:-3222}"
+PY="${PYTHON:-}"
+if [[ -z "$PY" ]]; then
+  for c in python3 python; do command -v "$c" >/dev/null 2>&1 && PY="$c" && break; done
+fi
+STALL_PID=""
+if [[ -n "$PY" ]]; then
+  cat > "$WORK/stall.py" <<'PYEOF'
+import socket, sys, time
+port = int(sys.argv[1])
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', port))
+s.listen(8)
+print('ready', flush=True)
+end = time.time() + 180
+conns = []
+while time.time() < end:
+    s.settimeout(1)
+    try:
+        c, _ = s.accept()
+        conns.append(c)   # 收下连接但什么都不发：永不送 SSH banner
+    except socket.timeout:
+        pass
+PYEOF
+  "$PY" "$WORK/stall.py" "$STALL_PORT" >/dev/null 2>&1 &
+  STALL_PID=$!
+  for _ in $(seq 1 50); do
+    (exec 3<>"/dev/tcp/127.0.0.1/$STALL_PORT") 2>/dev/null && { exec 3>&-; break; }
+    sleep 0.1
+  done
+fi
+if [[ -n "$STALL_PID" ]]; then
+  assert "[E6:$BACKEND] 5.5 握手不到点 + --timeout 2s → exit 6" 6 '"code":"TIMEOUT"' -- \
+    L file list --instance stall --path . --timeout 2s
+  out="$("$BIN" --home "$WORK" file list --instance stall --path . --timeout 2s 2>/dev/null)"
+  if [[ "$out" == *"did not return in grace window"* ]]; then
+    ok "5.5b 6 的出处写在信封上（宽限期兜底，不是插件被打断）"
+  else
+    bad "5.5b 6 的出处写在信封上" "$(printf '%s' "$out" | head -c 400)"
+  fi
+else
+  skip "[E6:$BACKEND] 5.5 握手不到点 → exit 6" "没有 python3（需要起 stalling TCP 端口）"
+fi
+
 # ---------- 6. 协议契约 ----------
 section "6. Agent 协议契约"
 out="$(L file list --instance app --path sub 2>/dev/null)"; code=$?
@@ -233,6 +295,7 @@ fi
 
 # ---------- 7. 清理 ----------
 section "7. 清理"
+[[ -n "$STALL_PID" ]] && kill "$STALL_PID" 2>/dev/null
 assert "7.1 删文件" 0 '' -- L file delete --instance app --path sub/renamed.txt
 out="$(L file list --instance app --path sub 2>/dev/null)"
 if [[ "$out" == *'"entries":[]'* ]]; then ok "7.2 目录已空"; else bad "7.2 目录已空" "$(printf '%s' "$out" | head -c 400)"; fi
