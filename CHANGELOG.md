@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- **`SKIP` 也要被验**：`acceptance-mongo.sh` 加 `STRICT=1`（条件齐备时 SKIP 即 FAIL），CI 的 `mongo e2e`
+  同一步跑两遍——正向 `STRICT=1` 断言 `SKIP: 0`，反向 `env -u MONGO_ADMIN_DSN` 断言"必须 SKIP、写明缺哪条、
+  不得报 PASS、退出码 0"。理由：`SKIP` 是"环境没给"与"能力有缺口"的混口，拼错一个变量名会让某格永远跳过，
+  而汇总照样写"验收通过"（09 §8.57）。
 - **`release-dryrun` 扩到 windows/amd64（原生两档）**：smoke 会**执行**包内宿主跑 `loom version`，
   交叉编译的产物在别的 runner 上跑不了，所以按 goos 分档——`linux/amd64 @ ubuntu`、`windows/amd64 @ windows`
   （`.exe` + Git-bash 分支，与 linux 的 tar 路径不是同一条；v0.5.0 那次正是本地重打 windows 包才发现差异）。

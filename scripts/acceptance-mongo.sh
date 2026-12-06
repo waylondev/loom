@@ -12,7 +12,13 @@
 #   MONGO_BADAUTH_DSN=...   错口令账号（撞 Authentication failed）
 #
 # 退出码：0 全通过；1 有失败。
+#
+# STRICT=1：**SKIP 也算失败**。用途是让 CI 断言"条件齐备时一格都没被跳过"——
+# 否则一个拼错的环境变量会让某个格子永远 SKIP，而汇总仍写"验收通过"。
+# 反向那条（条件缺失时必须 SKIP 并写明原因）由 CI 用 `env -u MONGO_ADMIN_DSN` 跑一遍验证。
 set -uo pipefail
+
+STRICT="${STRICT:-}"
 
 DSN="${MONGO_DSN:?需要 MONGO_DSN，如 mongodb://127.0.0.1:27017/loom_ci}"
 
@@ -33,7 +39,14 @@ bad() {
     printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
   fi
 }
-skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-48s %s\n' "$1" "${2:-}"; }
+# skip：条件不齐时如实标 SKIP 并写明缺哪一条；STRICT=1 下改为 FAIL——
+# 那是"本该提供的条件没到"，不是"环境不支持"，两者不能混。
+skip() {
+  if [[ -n "$STRICT" ]]; then
+    bad "$1" "STRICT：条件齐备时不该 SKIP（${2:-}）"; return
+  fi
+  skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-48s %s\n' "$1" "${2:-}"
+}
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # assert <desc> <want_exit> <want_substr> -- <cmd...>
