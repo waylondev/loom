@@ -17,6 +17,11 @@
   塞不进容器命令——`--setParameter` 会让 docker 自己报 `exit 125`，容器根本没起（run `47627981300`）。
   mongo 因此从 `services` 改为 `docker run … mongo:7 --setParameter enableTestCommands=1` + 自等就绪，
   这条约束写进 07 §3.1 与 09 §8.56，避免下次再往 services 里塞容器命令。
+- **发布 job 缺 checkout（v0.5.1 首发挂在发不出去）**：断言脚本进仓库后，`publish` 只有
+  `download-artifact`、没有 `checkout`，`bash scripts/release-smoke.sh` 直接 `exit 127`
+  （run `47633491936`：五个平台打包全绿，发布 0 产物）。已补 `actions/checkout@v4` 与
+  `env: TAG`。**这也是 `release-dryrun` 结构上照不到的地方**——它验脚本本身，验不了 job 装配，
+  边界写在 09 §8.55。
 
 ## v0.5.0 — 第五个 db 驱动：`db:mongo`（文档库）（2026-12-06）
 
