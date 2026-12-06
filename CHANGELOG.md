@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布
+
+- **`TestWorkflowJobWiring`：把"job 装配"也变成门禁**。v0.5.1 首发失败（publish 缺 checkout → `exit 127`）
+  那类错误 `release-dryrun` 结构上照不到，于是加一条静态契约测试（跑在 `build-vet-test`）：`run:` 引用
+  `scripts/` 的步骤所在 job 必须先 `actions/checkout`；用到 `$TAG`/`${TAG#v}` 的步骤必须有 `env: TAG`。
+  两条都先写了负例验红（删 checkout / 删 env TAG 各报一次），否则第一版把判据写成字面量 `${TAG}`
+  会对着 `${TAG#v}` 空跑成绿（09 §8.55、07 §3）。
+
+
 ## v0.5.1 — 把"发版路径"和"最后一格错误码"都变成 CI 事实（2026-12-06）
 
 > 版本：宿主 `0.5.0` → `0.5.1`；插件零改动（12 个 module 版本不变）。
