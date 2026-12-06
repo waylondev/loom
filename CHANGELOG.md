@@ -31,6 +31,12 @@
   文档数组形状、`norm` 的 base64/ObjectID/DateTime、`classify` 的 13/18/net/ctx、`sanitize` 只抹口令、
   manifest ↔ `Invoke` 双向对账（声明不缺 schema、schema 里没有幽灵能力、每个能力都走得到自己的分支）；
   宿主侧新增 `TestArrayFlagJSONElementsSurviveCommas` 钉住上面那个 CSV 切分 bug（修前必红）。
+- **CI 真绿的口径**：run `47615571723` 第一次跑挂在 `mongo e2e`（26 FAIL，全是 `unknown command "db"`）——
+  脚本"先 build 成 `.exe`、失败再退"的写法在 Linux 上第一句就成功（`go build -o` 不在乎扩展名），
+  于是插件目录里只有 `loom-plugin-db-mongo.exe`，而宿主 `registry.BinaryName` 在 Linux 找的是无后缀名；
+  本机 Windows 恰好命中 `.exe` 分支，所以本机 30 PASS 把这个缺陷盖住了。修法（`48ec798`）：按 `uname`
+  决定名字 + 构建后断言文件存在。修后 run `47616062694` **14 job 全绿**，`mongo e2e` 步骤日志是
+  30 PASS / 0 FAIL / 1 SKIP（逐条 PASS 在日志里，不是"job 绿"就算过，09 §8.54）。
 
 ## v0.4.10 — `exit 6` 一行补齐（2026-12-06）
 

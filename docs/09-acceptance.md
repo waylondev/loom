@@ -1535,6 +1535,17 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 字符串数组保持 `--k a,b` 的既有约定；判据只看 manifest 自述 shape，不认驱动名。回归由
 `TestArrayFlagJSONElementsSurviveCommas` 钉住（修前必红）。
 
+**CI 侧（run `47616062694`，14 job 全绿）**：`e2e-backends` 里的 `mongo e2e` 步骤日志是 30 PASS / 0 FAIL / 1 SKIP，
+`2.0` 种子、`4.5.1`（E1）、`4.5.3`（E7）、`4.5.4`（E5）逐条 PASS —— 不是"job 绿"就算过。
+
+**CI 首次跑挂在哪（值得记下来）**：run `47615571723` 的 `mongo e2e` 26 FAIL，全部报
+`unknown command "db" for "loom"`。原因不在插件语义，在脚本的构建名：脚本当时写的是
+"先 build 成 `loom-plugin-db-mongo.exe`，失败再退到无后缀名"，而 `go build -o` 在 Linux 上给
+`.exe` 一样成功（它不在乎扩展名），于是只留下 `.exe`，宿主 `registry.BinaryName` 在 Linux 找的却是
+无后缀名 —— 插件目录里"有文件但不是它要找的那个名字"。本机 Windows 恰好命中 `.exe` 分支，
+所以 30 PASS 把这个缺陷盖住了：**本机真机绿 ≠ 跨平台绿**。修法（`48ec798`）：按 `uname` 决定名字，
+并在构建后断言该文件存在，名不对立刻失败，不再拖到命令树里表现为"插件不认识"。
+
 **一处如实收窄**：`_id_` 索引在 `listIndexes` 的返回里**不带** `unique` 字段，所以 `db.schema` 对它报
 `unique:false`——这是"服务端没给"，不是"插件猜错了"。脚本因此断言 `_id_` 的 `name` + `keys`，
 并在 manifest 的字段描述里写明"_id_ 的唯一性由集合保证"。
