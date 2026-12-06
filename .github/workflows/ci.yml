@@ -641,6 +641,7 @@ jobs:
           MONGO_INITDB_ROOT_PASSWORD: root
         ports: ["27017:27017"]
         options: >-
+          --setParameter enableTestCommands=1
           --health-cmd "mongosh --quiet --username root --password root --authenticationDatabase admin --eval 'db.runCommand({ping:1}).ok'"
           --health-interval 5s
           --health-timeout 5s
@@ -712,12 +713,15 @@ jobs:
         run: bash scripts/acceptance-backend.sh redis
 
       # 独立的 mongo 验收：Mongo 没有 SQL，acceptance-backend.sh 的 --sql 断言套不上去。
+      # MONGO_ADMIN_DSN 只服务超时那一格（configureFailPoint 要 cluster 权限），
+      # 它不参与任何授权判定——权限仍在 Mongo 的 role 里。
       - name: mongo e2e
         shell: bash
         env:
           MONGO_DSN: mongodb://loom:loom@127.0.0.1:27017/loom_ci
           MONGO_LOW_DSN: mongodb://loom_low:loom@127.0.0.1:27017/loom_ci
           MONGO_BADAUTH_DSN: mongodb://loom_low:wrong-pw@127.0.0.1:27017/loom_ci
+          MONGO_ADMIN_DSN: mongodb://root:root@127.0.0.1:27017/?authSource=admin
         run: bash scripts/acceptance-mongo.sh
 
       - name: redis full acceptance (acceptance-db.sh)

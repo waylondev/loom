@@ -62,12 +62,15 @@ go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; e
 # 判据取 uname 而不是"先试 .exe 失败再退"——go build -o 在 Linux 上给 .exe 也会成功，
 # 只会留下一个宿主永远找不到的文件名（v0.5.0 CI 的第一次失败就是这个）。
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) PLUGNAME="loom-plugin-db-mongo.exe" ;;
-  *)                    PLUGNAME="loom-plugin-db-mongo" ;;
+  MINGW*|MSYS*|CYGWIN*) PLUGNAME="loom-plugin-db-mongo.exe"; exe=".exe" ;;
+  *)                    PLUGNAME="loom-plugin-db-mongo";     exe=""     ;;
 esac
 (cd plugins/db-mongo && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/$PLUGNAME" .) \
   || { echo "db-mongo 构建失败"; exit 1; }
 [[ -f "$PLUGDIR/$PLUGNAME" ]] || { echo "插件二进制名不符：$PLUGDIR/$PLUGNAME 不存在"; exit 1; }
+# 超时那格的控制通道（failCommand failpoint）。管理命令不进插件能力面，见 cmd/mongofail 的注释。
+(cd plugins/db-mongo && GOWORK=off go build -ldflags="-s -w" -o "$WORK/mongofail$exe" ./cmd/mongofail) \
+  || { echo "mongofail 构建失败"; exit 1; }
 ok "0.1 宿主与插件构建" "db-mongo"
 
 # ---------- 1. 配置（无任何策略文件：授权归 Mongo 角色） ----------
@@ -186,10 +189,28 @@ else
   bad "4.5.1 语义错 → exit 1 GENERIC" "exit=$code | $(printf '%s' "$out" | head -c 500)"
 fi
 
-# 4.5.2 超时：Mongo 没有像 pg_sleep / SLEEP / BLPOP 那样"服务端自己可控地慢"的语句
-# （$where 要服务端开 javascript 且耗时不确定，$function 需 4.4+ 与权限），所以这格
-# **不做断言**——不是"验过"，也不冒充。宿主 6 的路径已由 mongo 之外的两格作证。
-skip "4.5.2 超时 → exit 6 TIMEOUT" "Mongo 无可控慢语句（这格不做断言）"
+# 4.5.2 超时 → 6：Mongo 没有 pg_sleep / SLEEP / BLPOP 那样"文档里就有的慢语句"，
+# 但服务端自带 failCommand failpoint（MongoDB 自己测慢路径用的），可以让 find 阻塞固定毫秒。
+# 前提是 mongod 以 `--setParameter enableTestCommands=1` 起、并给一个 cluster 权限账号
+# （MONGO_ADMIN_DSN）。缺任一条件 → SKIP 并写原因，不冒充 PASS。
+if [[ -n "${MONGO_ADMIN_DSN:-}" && -x "$WORK/mongofail$exe" ]]; then
+  if "$WORK/mongofail$exe" -uri "$MONGO_ADMIN_DSN" -command find -block-ms 8000 -times 1 >/dev/null 2>&1; then
+    t0=$(date +%s)
+    out="$(L db query --instance app --collection items --filter '{"_id":1}' --timeout 2s 2>/dev/null)"; code=$?
+    t1=$(date +%s); elapsed=$((t1 - t0))
+    "$WORK/mongofail$exe" -uri "$MONGO_ADMIN_DSN" -off >/dev/null 2>&1 || true
+    # 超时必须在 2s 附近返回，而不是等服务端那 8s：既判类别也判"真的按契约到点返回"
+    if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* && "$elapsed" -le 6 ]]; then
+      ok "[E6:$BACKEND] 4.5.2 超时 → exit 6 TIMEOUT（${elapsed}s 返回，服务端被拖 8s）"
+    else
+      bad "4.5.2 超时 → exit 6 TIMEOUT" "exit=$code elapsed=${elapsed}s | $(printf '%s' "$out" | head -c 400)"
+    fi
+  else
+    skip "4.5.2 超时 → exit 6 TIMEOUT" "failpoint 不可用（服务端未开 enableTestCommands，或 MONGO_ADMIN_DSN 无 cluster 权限）"
+  fi
+else
+  skip "4.5.2 超时 → exit 6 TIMEOUT" "未提供 MONGO_ADMIN_DSN（failpoint 需要管理账号）"
+fi
 
 # 4.5.3 授权拒绝 → 7：只读角色账号撞真实权限检查（服务端 13 = Unauthorized）
 if [[ -n "$LOW_DSN" ]]; then

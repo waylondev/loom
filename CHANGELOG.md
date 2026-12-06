@@ -6,6 +6,11 @@
   stdout 单行、体积 <10MB、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物相符），
   `release.yml` 与新的 `ci.yml` job `release-dryrun` 调同一份；后者每次 push 打一个 linux/amd64 包并跑断言，
   于是"打包/断言写错"不再等到打 tag 才暴露。边界如实写：它只覆盖 linux/amd64，五平台矩阵仍只在 tag 流程里（09 §8.55）。
+- **错误码矩阵最后一格补上**：`db-mongo` 的 `6`（TIMEOUT）从"未做断言"变成 CI 真断言——服务端
+  `failCommand` failpoint 让 `find` 阻塞 8s，`--timeout 2s` 时 3s 返回 `TIMEOUT`。控制通道是
+  `plugins/db-mongo/cmd/mongofail`（官方驱动跑 `configureFailPoint`），**不进能力面**；CI 的 `mongo:7`
+  service 加 `--setParameter enableTestCommands=1`，账号用 `MONGO_ADMIN_DSN`（只开 failpoint，不参与授权判定）。
+  缺条件时不冒充：`SKIP` 并写明缺的是哪一条（09 §8.56）。
 
 ## v0.5.0 — 第五个 db 驱动：`db:mongo`（文档库）（2026-12-06）
 

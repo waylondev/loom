@@ -1526,7 +1526,7 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 |---|---|
 | 本机服务端 | `mongod 7.0.14`（Windows x86_64，`fastdl.mongodb.org` 官方 zip，非安装包、非容器），`--auth` 起在 `127.0.0.1:27077`，`--dbpath` 在临时目录 |
 | 账号 | 建在 `loom_ci` 库上（所以 DSN 的 `authSource` 默认就是它）：`loom` = `readWrite`、`loom_low` = `read` |
-| 结果 | **30 PASS / 0 FAIL / 1 SKIP**（`4.5.2` 超时那格是"未做断言"，见矩阵） |
+| 结果 | **31 PASS / 0 FAIL / 0 SKIP**（先跑出过 30/0/1，超时那格在 §8.56 补上后清零） |
 | 覆盖 | 读（filter / 空集 `[]` / `--max-rows` 的 `truncated` / projection / sort / 整数保真）、写（insert 1 与多、update one 与 many 的 `affected` = 命中数、命中 0 不为错、delete）、聚合（`$match`+`$group` 求和、`$sort` 生效）、错误原文（`unknown top level operator`）、错误分类（1 / 5 / 7）、`db.schema`（集合 + `_id_` 索引）、协议契约（`exit_code` 恒等、首键、定位字段、失败信封同样带定位） |
 
 **本轮撞出的宿主 bug（真机才暴露）**：`array` 入参一律绑成 pflag 的 `StringSlice`，而它按逗号做 CSV 解析。
@@ -1551,9 +1551,9 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 `unique:false`——这是"服务端没给"，不是"插件猜错了"。脚本因此断言 `_id_` 的 `name` + `keys`，
 并在 manifest 的字段描述里写明"_id_ 的唯一性由集合保证"。
 
-**`6`（TIMEOUT）这格为什么空着**：Mongo 没有 `pg_sleep` / `SLEEP` / `BLPOP` 那样"服务端自己可控地慢"的
-原语；`$where` / `$function` 要服务端开 JS 且耗时不确定，拿它当证据等于把不确定性写进断言。
-宿主 6 的路径已由 SFTP（宽限期）与 HTTP（`/slow`）两格作证，这格如实标"未做断言"。
+**`6`（TIMEOUT）这格当初为什么空着**：Mongo 没有 `pg_sleep` / `SLEEP` / `BLPOP` 那样文档里就有的慢语句，
+`$where` / `$function` 要服务端开 JS 且耗时不确定。当时如实标"未做断言"。**这格已在 §8.56 补成真断言**
+（用服务端 `failCommand` failpoint，不是拿不确定性当证据）。
 
 ### 8.55 发版路径进 CI：`release-dryrun`（2026-12-06）
 
@@ -1581,6 +1581,28 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 **负例已验**：把 `loom-0.5.0-windows-amd64.tar.gz` 复制成 `loom-9.9.9-…` 再跑，
 脚本以 `版本注入失败：期望 9.9.9，实际 …0.5.0` 退出 1；正常产物则输出
 `release-smoke ok: …（windows/amd64, 版本 0.5.0, 宿主 7226880 B, 插件 12 个）`。
+
+### 8.56 关闭矩阵最后一格：Mongo 的 `6`（TIMEOUT），用服务端 failpoint（2026-12-06）
+
+§8.54 当时把这一格标成"未做断言"，理由是 Mongo 没有 `pg_sleep` / `BLPOP` 那样文档里就有的慢语句，
+而 `$where` / `$function` 要服务端开 JS、耗时不确定。那句话没错，但**结论下早了**：MongoDB 自己有
+`failCommand` failpoint（它自家测试就用这个模拟慢命令），`enableTestCommands=1` 下可以精确指定
+"接下来 1 次 `find` 阻塞 8000ms"。这是**服务端真实行为**，不是伪造的等待。
+
+| 项 | 值 |
+|---|---|
+| 控制通道 | `plugins/db-mongo/cmd/mongofail`（官方驱动跑一条 `configureFailPoint` adminCommand） |
+| 为什么不进能力面 | `configureFailPoint` 是管理命令、要 cluster 权限；把它做成 `db.*` 能力等于把测试后门写进产品面（AGENTS §1.1 的反面：这不是"能力"，是测试工具） |
+| 为什么不进独立 module | 驱动依赖已在 `plugins/db-mongo/go.mod`；再开一个 module 只会让同一份依赖出现两次 |
+| 为什么不在脚本里手搓 wire | 那是协议实现（AGENTS §4 Library-First 明令禁止），用驱动跑 adminCommand 即可 |
+| 服务端前提 | `mongod --setParameter enableTestCommands=1`（CI 的 `mongo:7` service `options` 里加了这一项） |
+| 账号前提 | `MONGO_ADMIN_DSN`（cluster 权限）。**它不参与任何授权判定**——权限仍在 Mongo 的 role 里，这个账号只用来开 failpoint |
+| 断言 | `db query … --timeout 2s` → `exit 6` + `code:"TIMEOUT"`，且**耗时 ≤ 6s**（既判类别，也判"按契约到点返回"而不是等服务端那 8s） |
+| 本机实测 | `mongod 7.0.14`（`--dbpath` 临时目录、`--auth` + `enableTestCommands=1`）：`PASS [E6:mongo] 4.5.2 超时 → exit 6 TIMEOUT（3s 返回，服务端被拖 8s）`；全套 **31 PASS / 0 FAIL / 0 SKIP** |
+| 实测信封 | `{"ok":false,…,"error":{"code":"TIMEOUT","message":"rpc call Invoke cancelled (soft cancel honoured)"},"metrics":{"duration_ms":2004},"exit_code":6}` —— 走的是**插件侧 soft cancel**（驱动吃 ctx），不是宿主宽限期抢杀；两条路都归 6，但这里如实记是哪条 |
+
+**缺条件不冒充**：没有 `MONGO_ADMIN_DSN`、或服务端没开 `enableTestCommands`（`configureFailPoint` 被拒），
+脚本输出 `SKIP` 并写明是哪一条缺，不会因为"跑不出超时"就记 PASS。
 
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
@@ -2109,7 +2131,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） | CI（`acceptance-mongo.sh`：读 / 写 / 聚合 / 索引自省） |
 | 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） | CI（`filter {"$bogus":1}` → 服务端 `unknown top level operator`） |
 | 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） | CI（错口令 → 服务端 18 `Authentication failed`） |
-| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | CI（stalling 端口：只 accept 不发 SSH banner + `--timeout 2s` → `did not return in grace window`） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） | 未做断言（Mongo 没有像 `pg_sleep` / `BLPOP` 那样"服务端自己可控地慢"的原语；`$where` / `$function` 要服务端开 JS 且耗时不确定，拿它当证据等于把不确定性写进断言。宿主 6 的路径已由 SFTP / HTTP 两格作证） |
+| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | CI（stalling 端口：只 accept 不发 SSH banner + `--timeout 2s` → `did not return in grace window`） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） | CI（`failCommand` failpoint 让 `find` 阻塞 8s + `--timeout 2s` → 3s 返回；服务端需 `--setParameter enableTestCommands=1`，09 §8.56） |
 | 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | CI（`StandardAuthorizer` + 无 ACL 用户 → `[29] TOPIC_AUTHORIZATION_FAILED`）+ 真机 | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） | CI（只读角色写集合 → 服务端 13 `not authorized`） |
 
 **这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 按**后端粒度**双向对账。
