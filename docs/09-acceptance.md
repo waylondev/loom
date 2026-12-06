@@ -2190,7 +2190,9 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 现在是什么 | `acceptance-file.sh` 5.5：起一个只 `accept`、永不发 SSH banner 的 TCP 端口（python 十几行），`--timeout 2s` → `exit 6` + `code:"TIMEOUT"` + `rpc call Connect timed out; plugin did not return in grace window`；5.5b 单独断言那句出处 |
 | 口径更正 | 原来那句话没错，但结论下早了：**断言的对象是 agent 契约，不是插件实现**——3 §5 承诺"到点给 6"，这条路归宿主（2s 宽限期兜底），也就归验收。信封上的 `grace window` 把出处写在明处，所以这条断言不会被读成"插件能被打断" |
 | 本机验证 | 用独立性最强的姿势验了脚本逻辑：`SFTP_PORT=2299`（没有 sshd）跑全脚本，依赖真服务端的项如实 FAIL，`PASS [E6:sftp] 5.5` 与 `PASS 5.5b` 通过——证明这一节不依赖 sshd 也能成立 |
-| 无 python 时 | SKIP 并写原因（`没有 python3（需要起 stalling TCP 端口）`），不冒充 PASS。CI 的 `e2e-file` 在 ubuntu 上自带 python3 |
+| CI | run `47610636889`：十四 job 全绿。`e2e sftp file backend` 真 sshd 上 **33 PASS / 0 FAIL / 0 SKIP**，日志里 `PASS [E6:sftp] 5.5 握手不到点 + --timeout 2s → exit 6`、`PASS 5.5b 6 的出处写在信封上`——不是"job 绿所以算验过" |
+| 发版 | tag `v0.4.10`（annotated，两级解引用 → `c00f8f1`）；release run `47611094986` success，5 tar.gz + `SHA256SUMS.txt`（488 B），SHA256 5/5 与 GitHub 侧 digest 一致（§8.53 的方法） |
+| 无 python3 时 | SKIP 并写原因（`没有 python3（需要起 stalling TCP 端口）`），不冒充 PASS。CI 的 `e2e-file` 在 ubuntu 上自带 python3 |
 
 ## v0.4.9 把清单里"能推进的"推完了（2026-12-06，**已发版**）
 
