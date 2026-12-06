@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.4.7 — 能力覆盖也进机器对账 + 补 http.send / mq groups（2026-12-06）
+
+> 版本：宿主 `0.4.6` → `0.4.7`（只改版本常量）；插件无改动。
+
+- **新增门禁（`TestCapabilityCoverage`）**：遍历每个 `plugin.yaml` 的 `capabilities`，要求每个能力
+  都在某个 `scripts/acceptance-*.sh` 里**真被调用过一次**。不该出现在脚本里的进豁免表并写明理由
+  （目前只有 `cache.get/set/del` 与 `echo.echo`：进程内实现/协议骨架，由插件单测覆盖），
+  能力改名后留下的**僵尸豁免**也会报错。变异验证：把 `mq groups` 改成 `mq groups2` → 红。
+- **补 `http.send`（原来只有单测）**：`acceptance-http.sh` 的服务端加 `do_POST` 回显（方法 + 原文 body），
+  断言 POST 到达、body 逐字透传、`PUT` 不被改写、写方向的 `404` 仍是 `status` 数据（exit 0）。
+- **补 `mq:groups` 的 `ListGroups`**：kafka 段新增 `mq groups --instance app`（不带 `--group`，
+  不碰组协调者，因此不引入 `[15] Coordinator Not Available` 的时序）。带 `--group` 的 members/lag
+  路径仍只有真机记录——新组名在 CI 里不稳定，写在 09 里而不是装成 CI。
+- **文档时效**：`docs/02` ADR-061 里"`db:oracle` 未实测、仅单测"一句加了后续状态（已进 CI 容器实测；
+  `max_rows` 的 Oracle 分支仍无断言），不改写 ADR 原文；07 §3.1 门禁表登记这两个新门禁。
+- **仓库卫生**：`.gitignore` 补 `/plugins/*/*.exe`（Taskfile 的 `<driver>.exe`）与 `/videos/`，
+  否则 `git status` 常年挂着三个未跟踪产物、一次 `git add -A` 就会入库。
+- **脚本本机可跑（原先是谎话）**：三个 acceptance 脚本的插件产物补 `$PLUG_EXT`（Windows 加 `.exe`）。
+  宿主的 `registry.Find` 按 `<binary>.exe` 查找，无扩展名的文件被当作非二进制跳过，症状是
+  `unknown command "mq"`——脚本头部写着"也可本机跑"，那就得真能跑。本轮 `acceptance-http.sh`（Ubuntu）
+  与 `acceptance-mq.sh kafka`（本机 59092 的 Kafka 4.4）都跑通了，新断言 `4.4 groups 列组可达` 实测 PASS。
+
 ## v0.4.6 — 矩阵证据细化到后端 + 补上两个"1"（2026-12-06）
 
 > 版本：宿主 `0.4.5` → `0.4.6`（只改版本常量）；插件无改动。

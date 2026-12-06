@@ -25,6 +25,12 @@ WORK="$ROOT/dist/acceptance-http"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
 
+# Windows 上 Go 产出的插件必须带 .exe：宿主的 registry.Find 按 <binary>.exe 找，
+# 没有扩展名的文件会被当成非二进制跳过（症状是 `unknown command "mq"`）。CI 是 Linux，
+# 本机跑要照顾这一条——脚本头部写着"也可本机跑"，那就得真能跑。
+PLUG_EXT=""
+[[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
+
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
 # bad 同时在 Actions 上发 annotation：失败原因不必翻日志就能看见（job 日志需要登录）。
@@ -63,7 +69,7 @@ assert() {
 section "0. 构建（宿主 + http:raw）"
 rm -rf "$WORK"; mkdir -p "$PLUGDIR"
 go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; exit 1; }
-(cd plugins/http && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-http-raw" .) \
+(cd plugins/http && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" .) \
   || { echo "http:raw 构建失败"; exit 1; }
 ok "0.1 宿主与插件构建" "http:raw"
 
@@ -95,6 +101,23 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def do_POST(self):
+        # 回显方法 + 请求体：证明 http.send 真的把"任意方法"和"原文 body"发出去了，
+        # 而不是被客户端改写/丢弃（ADR-059：方法不是白名单）。
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        if self.path == "/echo":
+            body = json.dumps({"marker": "loom-http-echo", "method": self.command,
+                               "body": raw.decode("utf-8", "replace")}).encode()
+            self.send_response(200)
+        else:
+            body = b"?"
+            self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_PUT = do_POST
     def log_message(self, *a):
         pass
 
@@ -133,6 +156,17 @@ assert "[E0:$BACKEND] 2.1 GET /ok → exit 0 / status 200" 0 '"status":200' -- L
 assert "2.2 body 原文可读" 0 'loom-http-ok' -- L http get --instance app --path /ok
 assert "2.3 GET /forbidden → exit 0 / status 403" 0 '"status":403' -- L http get --instance app --path /forbidden
 assert "2.4 GET /missing → exit 0 / status 404" 0 '"status":404' -- L http get --instance app --path /missing
+
+# 2.5+ 写方向：`http.send` 是第二条能力，不是 `get` 的别名——方法任意、body 原样、
+# 状态码仍是数据。单测能证参数映射，证不了"真的发出去了"，所以让服务端回显。
+assert "[E0:$BACKEND] 2.5 http.send POST → exit 0 / 服务端收到 POST" 0 '"marker":"loom-http-echo"' -- \
+  L http send --instance app --method POST --path /echo --body 'loom-body-raw'
+assert "2.6 请求体逐字透传（不重新编码）" 0 '"body":"loom-body-raw"' -- \
+  L http send --instance app --method POST --path /echo --body 'loom-body-raw'
+assert "2.7 方法不被改写（PUT 原样到达）" 0 '"method":"PUT"' -- \
+  L http send --instance app --method PUT --path /echo --body x
+assert "2.8 写方向的状态码同样是数据（404 不变成错误）" 0 '"status":404' -- \
+  L http send --instance app --method POST --path /nowhere --body x
 
 # ---------- 3. 连不上 → 5（原文透传） ----------
 section "3. 连不上 → CONNECT_FAILED(5)"

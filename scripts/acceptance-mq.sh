@@ -50,6 +50,12 @@ export CGO_ENABLED=0
 WORK="$ROOT/dist/acceptance-mq-$MODE"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
+
+# Windows 上 Go 产出的插件必须带 .exe：宿主的 registry.Find 按 <binary>.exe 找，
+# 没有扩展名的文件会被当成非二进制跳过（症状是 `unknown command "mq"`）。CI 是 Linux，
+# 本机跑要照顾这一条——脚本头部写着"也可本机跑"，那就得真能跑。
+PLUG_EXT=""
+[[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
 TOPIC="loom-ci-$MODE"
 # 翻页验收要一条"只有自己发的 6 条"的 topic：混进别步发的消息，offset 0 就不再是第一条，
 # 断言会变成在验别的步骤有没有污染（首跑就是这样红的）。topic 由 CI 预建。
@@ -88,7 +94,7 @@ assert() {
 section "0. 构建（宿主 + mq-$DRIVER）"
 rm -rf "$WORK"; mkdir -p "$PLUGDIR"
 go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; exit 1; }
-(cd "plugins/mq-$DRIVER" && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-mq-$DRIVER" .) \
+(cd "plugins/mq-$DRIVER" && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-mq-$DRIVER$PLUG_EXT" .) \
   || { echo "mq-$DRIVER 构建失败"; exit 1; }
 ok "0.1 宿主与插件构建" "$DRIVER"
 
@@ -332,6 +338,11 @@ if [[ "$DRIVER" == "kafka" ]]; then
   else
     ok "4.3 offsets 可用条数非零"
   fi
+  # 4.4 组面：不带 --group 走 ListGroups，不碰组协调者，因此不会引入上一条注释里
+  # 说的 `[15] Group Coordinator Not Available` 时序。带 --group 的详情/lag 路径由
+  # 09 §「Kafka 分区语义与消费组可观测」的真机记录覆盖（新组名在 CI 里不稳定）。
+  assert "[E0:kafka] 4.4 groups 列组可达（ListGroups）" 0 '"groups":' -- \
+    L mq groups --instance app
 fi
 
 # ---------- 5. 错误原文保真（N16） ----------

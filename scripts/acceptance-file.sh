@@ -30,6 +30,12 @@ WORK="$ROOT/dist/acceptance-file"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
 
+# Windows 上 Go 产出的插件必须带 .exe：宿主的 registry.Find 按 <binary>.exe 找，
+# 没有扩展名的文件会被当成非二进制跳过（症状是 `unknown command "mq"`）。CI 是 Linux，
+# 本机跑要照顾这一条——脚本头部写着"也可本机跑"，那就得真能跑。
+PLUG_EXT=""
+[[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
+
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
 # bad 同时在 Actions 上发 annotation：失败原因不必翻日志就能看见（job 日志需要登录）。
@@ -74,7 +80,7 @@ assert() {
 section "0. 构建（宿主 + file-sftp）"
 rm -rf "$WORK"; mkdir -p "$PLUGDIR"
 go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; exit 1; }
-(cd plugins/file-sftp && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-file-sftp" .) \
+(cd plugins/file-sftp && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-file-sftp$PLUG_EXT" .) \
   || { echo "file-sftp 构建失败"; exit 1; }
 ok "0.1 宿主与插件构建" "file-sftp"
 
