@@ -2113,6 +2113,18 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 资产核对（**首次做成**） | 前三轮 `objects.githubusercontent.com` 连接被重置，每轮只能记"未做"。本轮通了：五个 tar.gz 逐个下载后与 `SHA256SUMS.txt` 比对，**五条全 OK**；`windows/amd64` 解包执行 `loom version` → `{"go":"go1.26.11","version":"0.4.6"}`、exit 0，包内 `plugins/`（十个第一方插件）与 `INSTALL.txt` 齐全。此后发版按此口径执行，"release 绿"不再当作"资产验过" |
 | 内容口径 | 只有宿主版本常量变化（`0.4.5` → `0.4.6`）；插件包与 v0.4.5 完全相同。改动是**证据本身**：acceptance 标签细化到后端、`TestErrorCodeMatrix` 按后端双向对账、补上 `http` 与 `file-sftp` 的 `1` |
 | 仍然留着的一格 | `file-sftp` 的 `6`：`pkg/sftp` 无 ctx 语义，插件打断不了在途读写，6 完全由宿主 2s 宽限期兜底，插件侧没有可断言的行为 |
+## v0.4.7 验证记录（**未发版**，2026-12-06）
+
+| 项 | 值 |
+|---|---|
+| commit | `7e08b9e`（`main`，parent `78b660f`）；**没有**打 tag、**没有**发 release——本轮除宿主版本常量外无二进制行为变化，是否发版留待决定 |
+| CI | run `47594191675`：十三 job 全绿 |
+| 新断言首次进 CI | `PASS [E0:http] 2.5 http.send POST → exit 0 / 服务端收到 POST`，以及 2.6（body 逐字）/ 2.7（PUT 不被改写）/ 2.8（写方向 404 是数据）；http job 仍是 `PASS 14 / FAIL 0 / SKIP 1`（SKIP 是 5.2 的设计性空缺） |
+| `mq groups` 首次进 CI | `PASS [E0:kafka] 4.4 groups 列组可达（ListGroups）`，在 `e2e real brokers` 与 `e2e mq security`（sasl_ssl）两个 job 里各跑一次都 PASS |
+| 本机补跑 | Ubuntu 上 `acceptance-http.sh` = 14 PASS / 0 FAIL / 1 SKIP；Windows 上 `KAFKA_BROKERS=127.0.0.1:59092 acceptance-mq.sh kafka` = 12 PASS / 2 FAIL，两条 FAIL 是本机 topic 三分区导致的 fixture 差异（4.1 断言 `count:1`、4.3 断言无 `available:0`），CI 的单分区 topic 上是绿的，**不是缺陷** |
+| 新增门禁 | `TestCapabilityCoverage`：`plugin.yaml` 的每个能力必须在 `scripts/acceptance-*.sh` 里真被调用；豁免项须写理由（`cache.*` 进程内实现、`echo.echo` 协议骨架），僵尸豁免报错 |
+| 仍然留着的格 | 与 v0.4.6 相同且缩小到三格：Kafka `1`（`[3]` 未知 topic）、Kafka `7`（ACL）、SFTP `6`（`pkg/sftp` 无 ctx）。`groups` 的 `--group` 分支（members/lag）仍只有真机记录——CI 里新组名的协调者状态不稳，故只断言不带 `--group` 的 `ListGroups` |
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
