@@ -157,6 +157,13 @@ if [[ "$MODE" != "redis" ]]; then
   assert "C4 db.schema 返回 tables" 0 '"tables"' -- L db schema --instance app
   assert "C4b db.schema 含列定义（ADR-036）" 0 '"name":"id"' -- L db schema --instance app
   assert "C5 DROP 后查询 → GENERIC(1) 原文" 1 "no such table" -- L db query --instance app --sql "SELECT * FROM notes"
+  # C6–C7 行数上限（ADR-061）：显式上限 → 读满即停 + 如实标注 truncated；不给上限 → 不截断。
+  # 这一格此前只有 db-file 的单测，CLI 面一条断言都没有，等于"声明了但没人验过"。
+  L db write --instance app --sql "CREATE TABLE many (id INTEGER PRIMARY KEY)" >/dev/null 2>&1
+  L db write --instance app --sql "INSERT INTO many (id) VALUES (1), (2), (3)" >/dev/null 2>&1
+  assert "C6 db.query --max-rows 2 → truncated=true" 0 '"truncated":true' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id" --max-rows 2
+  assert "C6b --max-rows 2 → row_count=2（不是 3）" 0 '"row_count":2' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id" --max-rows 2
+  assert "C7 未给上限 → truncated=false（默认不截断）" 0 '"truncated":false' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id"
 fi
 
 # ---------- D 错误原文保真（N16） ----------

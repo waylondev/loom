@@ -21,7 +21,11 @@ cd "$ROOT" || exit 1
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 export CGO_ENABLED=0
 
-WORK="$ROOT/dist/acceptance-http"
+# Windows（Git Bash）下 Go/python 需要 D:/... 形式路径；WORK 用 winpath 之后，
+# `--home` 这类真实路径参数不再依赖 MSYS 的自动转换，可以放心全局关掉转换。
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+
+WORK="$(winpath "$ROOT/dist/acceptance-http")"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
 
@@ -30,6 +34,24 @@ PLUGDIR="$WORK/plugins"
 # 本机跑要照顾这一条——脚本头部写着"也可本机跑"，那就得真能跑。
 PLUG_EXT=""
 [[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
+
+# Git-Bash/MSYS 会把以 `/` 开头的参数当 Windows 路径改写（`/slow` → `D:/Program Files/Git/slow`），
+# 而这些参数是 URL path 语义，必须原样交给插件。两个变量是 MSYS 的既定开关，
+# 关掉转换即可；Linux 上它们不存在，设了也没有副作用。
+export MSYS2_ARG_CONV_EXCL='*'
+export MSYS_NO_PATHCONV=1
+
+# Python 解释器名不是跨平台常量：ubuntu 上是 python3，windows runner 上通常只有 python。
+# 写死 python3 会让这个脚本在 Windows 上"看起来能跑"但一启动服务端就 127。
+PY="${PYTHON:-}"
+if [[ -z "$PY" ]]; then
+  for c in python3 python; do
+    if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
+  done
+fi
+if [[ -z "$PY" ]]; then
+  echo "需要 python3（或 python）来起本地 HTTP 服务端"; exit 1
+fi
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
@@ -74,7 +96,7 @@ go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; e
 ok "0.1 宿主与插件构建" "http:raw"
 
 # ---------- 1. 服务端与配置 ----------
-section "1. 服务端（python3）+ 配置（正常 / 闭端口）"
+section "1. 服务端（$PY）+ 配置（正常 / 闭端口）"
 # 服务端只是"对端"，不是被测对象：任何标准 HTTP 实现都行，所以不引第三方包。
 cat > "$WORK/server.py" <<'PY'
 import http.server, json, time, sys
@@ -123,7 +145,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
-python3 "$WORK/server.py" "$HTTP_PORT" >"$WORK/server.log" 2>&1 &
+"$PY" "$WORK/server.py" "$HTTP_PORT" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null' EXIT
 for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$HTTP_PORT") 2>/dev/null && break; sleep 0.1; done
@@ -201,6 +223,12 @@ section "5. 错误面（http 不产生 GENERIC）"
 # signal.NotifyContext），走软取消路径，插件把在途请求 abort。
 # 稳定性：信号可能先于 loom 装好 handler 到达（进程按默认动作退出，没有信封）。
 # 那是时序问题，记 SKIP；但"有信封却不是 1"必须 FAIL —— 那才是分类错了。
+# Windows 上这条用例无法复现：MSYS 的 `kill -INT` 打到原生 Windows 进程不是 CTRL_C_EVENT，
+# 进程直接被终止（exit 130、没有信封），宿主装没装 signal.NotifyContext 都一样。
+# 记 SKIP 而不是 FAIL——判的是"平台没这条信号语义"，不是"分类错了"；ubuntu job 覆盖这条。
+if [[ "${OS:-}" == "Windows_NT" ]]; then
+  skip "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "Windows 无 CTRL_C 可达路径（MSYS kill -INT 不是控制台事件），由 ubuntu job 覆盖"
+else
 cancel_out="$WORK/cancel.json"
 "$BIN" --home "$WORK" http get --instance app --path /slow >"$cancel_out" 2>/dev/null &
 cancel_pid=$!
@@ -214,6 +242,7 @@ elif [[ -z "$out" ]]; then
   skip "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "信号先于 handler 到达（exit=$code，无信封），时序问题"
 else
   bad "5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+fi
 fi
 
 # 5.2 http 没有"语义错 → GENERIC"这一格：它没有命令语义可以错，403/401/404/500

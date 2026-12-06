@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.8 — 把"声明了没人验"的三格补成断言（2026-12-06）
+
+> 版本：宿主 `0.4.7` → `0.4.8`（只有版本常量）；插件无改动。改动面是脚本、CI 与文档。
+
+- **`max_rows` 补齐验收断言**：四个 db 驱动都实现了 `--max-rows`，此前只有 `db-file` 一个单测，
+  任何 acceptance 脚本里一次都没出现过——`docs/02` ADR-061 只承认"Oracle 分支无断言"，
+  实际 pg/mysql/oracle 三条都没验。现在 `acceptance-db.sh sqlite` 有 `C6/C6b/C7`，
+  `acceptance-backend.sh` 给 pg/mysql/oracle 各加 `2.3/2.4`（`truncated=true` 且 `row_count` 相符，
+  以及"不给上限就不截断"）。本机 sqlite：34 PASS / 0 FAIL。
+- **新增 CI job `e2e-windows`**：windows/macos 此前只跑 build/vet/单测，acceptance 一条不跑。
+  新 job 在 `windows-latest` 上跑 `acceptance-db.sh sqlite` 与 `acceptance-http.sh`。
+  为让它真能跑，脚本侧补了三处平台差异：插件产物 `$PLUG_EXT`、`WORK` 走 `cygpath -m`
+  （否则 `--home /d/...` 与 `--path /slow` 被 MSYS 双向改写）、`PY` 由 `PYTHON`/`python3`/`python` 解析。
+- **Kafka 的 `1` 进 CI**：`mq partitions` 查未知 topic → `[3] Unknown Topic Or Partition` → exit 1 + 原文。
+  前提是 broker 关掉 `auto.create.topics.enable`：开着的话元数据请求会顺手把 topic 建出来，
+  这条路径永远走不到（实测 `consume` 退化成"窗口内没有消息"的 `ok:true`）。CI 两个 kafka 服务端都加了该配置，
+  本机 Kafka 4.4 也按同一形状（单分区 + 关自动建 topic）重建，`kafka` 15 PASS / 0 FAIL、`kafka-paging` 19 PASS / 0 FAIL。
+- **平台差异记 SKIP 不记 FAIL**：`5.1 请求飞行中 SIGINT` 在 Windows 上无法复现——MSYS 的 `kill -INT`
+  打到原生进程不是控制台 `CTRL_C_EVENT`，进程直接终止（exit 130、无信封）。判的是"平台没有这条语义"，
+  不是"分类错了"，由 ubuntu job 覆盖。
+- **文档**：07 §3.1 登记 `e2e-windows` 与门禁清单；09 新增 v0.4.8 段（三格的"原来/现在/证据"）；
+  09 矩阵 Kafka `1` 从"真机"改为"CI + 真机"；02 ADR-061 的后续状态同步为"四个驱动都有断言"。
+
 ## v0.4.7 — 能力覆盖也进机器对账 + 补 http.send / mq groups（2026-12-06）
 
 > 版本：宿主 `0.4.6` → `0.4.7`（只改版本常量）；插件无改动。

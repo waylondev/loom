@@ -937,7 +937,9 @@ instances:
 - **顺带修掉测试基建的容量假设**：信封变大后，`internal/cli` 的 `TestSchemaEmptyInstance` 在本机**永久阻塞**（等 600s 超时）。根因不在产品代码：`runCLI` 先 `Run` 再 `ReadFrom`，而 Windows 管道容量实测约 4KB，4.1KB 的信封写满缓冲区后写端阻塞、读端还没开始读——**测试自身死锁**。改为 Run 期间并发读。这也解释了一个更危险的事实：Linux 管道 64KB，CI 一直绿，本机才暴露；"信封多大都行"从来不是测试基建的约定，只是碰巧没越线。
 - **未实测**：`db:oracle` 同一实现与同一 schema，但无可用真实后端（见 09 §未实测能力），仅单测覆盖声明形状。
   （**后续状态**：本条只描述 ADR-061 当时的**本机**实测范围。`db:oracle` 此后已进 CI 容器实测——
-  见 09「未实测能力清单」与 `e2e-oracle`；`max_rows` 的 Oracle 分支仍无断言，别再拿这句话当全局结论。）
+  见 09「未实测能力清单」与 `e2e-oracle`。`max_rows` 的断言缺口也在 v0.4.8 补齐：当初只有
+  `db-file` 的单测，pg/mysql/oracle 三个驱动上一条断言都没有；现在 `acceptance-db.sh sqlite`
+  与 `acceptance-backend.sh` 四个驱动各有 `--max-rows` 的 `truncated` 断言（09 §v0.4.8）。）
 
 ### ADR-062 db:redis 连接面补齐 TLS 参数与 Cluster（`tls` / `tls_ca` / `cluster`）
 

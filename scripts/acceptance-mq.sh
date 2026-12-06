@@ -343,6 +343,12 @@ if [[ "$DRIVER" == "kafka" ]]; then
   # 09 §「Kafka 分区语义与消费组可观测」的真机记录覆盖（新组名在 CI 里不稳定）。
   assert "[E0:kafka] 4.4 groups 列组可达（ListGroups）" 0 '"groups":' -- \
     L mq groups --instance app
+  # 4.5 未知 topic：`[3]` 是**服务端语义**，插件只做原样透传 → GENERIC(1)。
+  # 前提是 broker 关掉 `auto.create.topics.enable`：开着的话元数据请求会顺手把 topic
+  # 建出来，这条路径永远走不到（实测 consume 会退回"窗口内没有消息"，ok:true）。
+  # 用 `partitions` 而不是 `consume` 断言，是因为元数据命令不做窗口等待，失败即报。
+  assert "[E1:kafka] 4.5 未知 topic → exit 1 + [3] 原文" 1 "Unknown Topic Or Partition" -- \
+    L mq partitions --instance app --topic loom-no-such-topic
 fi
 
 # ---------- 5. 错误原文保真（N16） ----------
