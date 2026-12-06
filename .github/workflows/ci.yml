@@ -713,7 +713,7 @@ jobs:
           PG_DSN: postgres://loom:loom@127.0.0.1:5432/loom?sslmode=disable
           PG_LOW_DSN: postgres://loom_low:loom@127.0.0.1:5432/loom?sslmode=disable
           PG_BADAUTH_DSN: postgres://loom_low:wrong-pw@127.0.0.1:5432/loom?sslmode=disable
-        run: bash scripts/acceptance-backend.sh postgres
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-backend.sh --unset PG_LOW_DSN PG_BADAUTH_DSN -- postgres
 
       - name: mysql e2e
         shell: bash
@@ -721,7 +721,7 @@ jobs:
           MYSQL_DSN: "loom:loom@tcp(127.0.0.1:3306)/loom?parseTime=true"
           MYSQL_LOW_DSN: "mysql_low:loom@tcp(127.0.0.1:3306)/loom?parseTime=true"
           MYSQL_BADAUTH_DSN: "mysql_low:wrong-pw@tcp(127.0.0.1:3306)/loom?parseTime=true"
-        run: bash scripts/acceptance-backend.sh mysql
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-backend.sh --unset MYSQL_LOW_DSN MYSQL_BADAUTH_DSN -- mysql
 
       - name: redis e2e
         shell: bash
@@ -729,7 +729,7 @@ jobs:
           REDIS_DSN: redis://127.0.0.1:6379/0
           REDIS_LOW_DSN: redis://redis_low:loom@127.0.0.1:6379/0
           REDIS_BADAUTH_DSN: redis://redis_low:wrong-pw@127.0.0.1:6379/0
-        run: bash scripts/acceptance-backend.sh redis
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-backend.sh --unset REDIS_LOW_DSN REDIS_BADAUTH_DSN -- redis
 
       # 独立的 mongo 验收：Mongo 没有 SQL，acceptance-backend.sh 的 --sql 断言套不上去。
       # MONGO_ADMIN_DSN 只服务超时那一格（configureFailPoint 要 cluster 权限），
@@ -741,37 +741,9 @@ jobs:
           MONGO_LOW_DSN: mongodb://loom_low:loom@127.0.0.1:27017/loom_ci
           MONGO_BADAUTH_DSN: mongodb://loom_low:wrong-pw@127.0.0.1:27017/loom_ci
           MONGO_ADMIN_DSN: mongodb://root:root@127.0.0.1:27017/?authSource=admin
-        # 同一条命令跑两遍，两个方向都要成立，缺一边就等于没验：
-        #   正向 STRICT=1：条件齐备时一格都不许 SKIP（拼错一个变量名不会静默通过）
-        #   反向 -u MONGO_ADMIN_DSN：条件缺失时必须 SKIP 并写明缺哪条，且不能是 PASS
-        run: |
-          set -euo pipefail
-          # 断言用的日志去掉 ANSI 颜色（PASS 前后有转义序列，直接 grep 'PASS [E6...]' 会漏）
-          plain() { sed -e 's/\x1b\[[0-9;]*m//g' "$1" > "$1.plain"; }
-
-          STRICT=1 bash scripts/acceptance-mongo.sh | tee /tmp/mongo-strict.log
-          plain /tmp/mongo-strict.log
-          grep -q 'SKIP: 0' /tmp/mongo-strict.log || { echo "::error::STRICT 下仍出现 SKIP"; exit 1; }
-          grep -q 'FAIL: 0' /tmp/mongo-strict.log || { echo "::error::有 FAIL"; exit 1; }
-          # 不写"PASS 应等于 31"这种魔法数：那是同一事实在两处表达，加一条断言就要改 CI。
-          # 改为按语义核三个错误码格的标签都在，且确实是 PASS 行。
-          for tag in 'E6:mongo' 'E7:mongo' 'E5:mongo'; do
-            grep -q "PASS \[$tag\]" /tmp/mongo-strict.log.plain || { echo "::error::$tag 没 PASS"; exit 1; }
-          done
-
-          set +e
-          env -u MONGO_ADMIN_DSN bash scripts/acceptance-mongo.sh >/tmp/mongo-skip.log 2>&1
-          code=$?
-          set -e
-          [ "$code" = 0 ] || { echo "::error::缺条件那次退出码 $code（应为 0，SKIP 不是失败）"; tail -n 30 /tmp/mongo-skip.log; exit 1; }
-          plain /tmp/mongo-skip.log
-          grep -q 'SKIP.*4.5.2' /tmp/mongo-skip.log.plain || { echo "::error::缺 MONGO_ADMIN_DSN 时没有 SKIP 4.5.2"; tail -n 30 /tmp/mongo-skip.log; exit 1; }
-          grep -q '未提供 MONGO_ADMIN_DSN' /tmp/mongo-skip.log.plain || { echo "::error::SKIP 没写明缺哪一条"; exit 1; }
-          if grep -q 'PASS \[E6:mongo\]' /tmp/mongo-skip.log.plain; then
-            echo "::error::缺条件时仍报了 PASS —— SKIP 分支被绕过"; exit 1
-          fi
-          grep -q 'SKIP: 1' /tmp/mongo-skip.log || { echo "::error::SKIP 计数不是 1（说明还有别的格被顺带跳过）"; exit 1; }
-          echo "skip 分支自检 ok：缺 MONGO_ADMIN_DSN → SKIP 4.5.2 且写明原因，无 PASS"
+        # 两个方向各跑一遍（脚本本体是 scripts/acceptance-selfcheck.sh，逻辑只有一处）：
+        #   正向 STRICT=1：条件齐备时一格都不许 SKIP；反向 -u MONGO_ADMIN_DSN：必须 SKIP 且写清缺哪条
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-mongo.sh --unset MONGO_ADMIN_DSN --
 
       - name: redis full acceptance (acceptance-db.sh)
         shell: bash
@@ -926,7 +898,7 @@ jobs:
           ORA_DSN: oracle://system:loompass@127.0.0.1:1521/FREEPDB1
           ORA_LOW_DSN: oracle://ora_probe:loom@127.0.0.1:1521/FREEPDB1
           ORA_BADAUTH_DSN: oracle://system:wrong-pw@127.0.0.1:1521/FREEPDB1
-        run: bash scripts/acceptance-backend.sh oracle
+        run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-backend.sh --unset ORA_LOW_DSN ORA_BADAUTH_DSN -- oracle
 
       - name: oracle logs on failure
         if: failure()

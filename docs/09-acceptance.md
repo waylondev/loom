@@ -1634,29 +1634,49 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 
 ### 8.57 `SKIP` 本身也要被验：`STRICT=1` + 缺条件反向跑（2026-12-06）
 
-**问题**：验收脚本里 `SKIP` 是"环境没给"和"能力有缺口"的混口——脚本不打 SKIP 就 PASS 不了，但
+**问题**：验收脚本里 `SKIP` 是"环境没给"和"能力有缺口"的混口——不打 SKIP 就 PASS 不了，但
 **SKIP 分支本身从没被执行过**。一个拼错的环境变量（`MONGO_ADMIN_DSN` 写成 `MONGO_ADMIN`）会让某格
 永远 SKIP，而汇总照样打印"验收通过"，报告里再被抄成"已验证"。这类错误骗不了 CI，但骗得过读日志的人。
 
-**改法（两条腿，缺一条等于没验）**：
+**一处实现，三处共用**：`PASS / FAIL / SKIP / section / assert` 收进 `scripts/lib-assert.sh`，
+`acceptance-mongo.sh`、`acceptance-backend.sh`、`acceptance-db.sh` 各自 `source` 它。
+之前三个脚本各有一份几乎相同的 `ok/bad/assert`，而 `STRICT` 只写在家里那份里——改一处另两处不跟。
+`assert` 的 `!子串` 否定语义（`acceptance-db.sh` 原有、另两个没有）也一并收口到同一份。
+
+**两个方向由 `scripts/acceptance-selfcheck.sh` 跑，缺一条等于没验**：
 
 | 方向 | 做法 | 断言 |
 |---|---|---|
-| 正向 | `STRICT=1 bash scripts/acceptance-mongo.sh` | 条件齐备时 `SKIP: 0`；`skip()` 在 STRICT 下改为 **FAIL**（并写明缺哪一条），所以"该跑的被跳过"必然红 |
-| 反向 | `env -u MONGO_ADMIN_DSN` 再跑一遍 | 必须出现 `SKIP 4.5.2`、原因含 `未提供 MONGO_ADMIN_DSN`、`SKIP: 1`、退出码 0（SKIP 不是失败），且**不得**出现 `PASS [E6:mongo]` |
+| 正向 | `STRICT=1 bash <脚本>` | 条件齐备时 `SKIP: 0`；`skip()` 在 STRICT 下改为 **FAIL**（并写明缺哪一条），所以"该跑的被跳过"必然红 |
+| 反向 | `env -u <VAR>... bash <脚本>` | 缺条件时退出码仍是 0（SKIP 不是失败）、`FAIL: 0`，且 `SKIP: N`（N == 缺的条件数） |
 
-两条都在 `e2e-backends` 的同一个 `mongo e2e` 步骤里跑（一次 push 两遍脚本，代价约 60s）。
-没有写"`PASS` 应等于 31"这种魔法数：那是同一事实在两处表达，加一条断言就要改 CI；
-改为按语义核 `E6/E7/E5` 三个标签都是 PASS 行（日志先去掉 ANSI 转义，否则 `PASS [E6` 会因颜色码漏匹配）。
+反向那条不靠"SKIP 数字对得上"就算完，还核一条**结构不变量**：
 
-**四条行为本机各跑过一遍**（不是只跑正向）：全条件 `STRICT=1` → `31 / 0 / 0` 通过；
-去掉 `MONGO_ADMIN_DSN` → `30 / 0 / 1`、退出 0、原因写明缺哪条；
-`STRICT=1` 同时去掉 `MONGO_ADMIN_DSN` → `FAIL: 1`、退出 1（证明 STRICT 不是摆设）；
-`STRICT=1` 下 `skip()` 输出的确实是 `FAIL ... STRICT：条件齐备时不该 SKIP（…）`。
+> 反向 PASS 数 + SKIP 数 == 正向 PASS 数
 
-**边界**：目前只有 `acceptance-mongo.sh` 有 `STRICT`。`acceptance-backend.sh` / `acceptance-db.sh` 的
-SKIP 分支仍是"写了但没被执行过"，这条同样值得抄过去，但那是另一轮的改动（同一套 `skip()` 语义、逐后端反向跑）。
+即"全部断言都还在，只是该跳的那几格从 PASS 挪到了 SKIP"。少一条断言、或多出一处静默跳过，这个等式都会破——
+比逐个 grep 标签更难过期，也不用把"PASS 应等于 31"这种魔法数写进 CI（那是同一事实两处表达，加一条断言就得改 CI）。
 
+**CI 覆盖**（都在现成 job 里，没有新增 job）：
+
+| 步骤 | 正向 | 反向 unset |
+|---|---|---|
+| `postgres e2e` | `acceptance-backend.sh postgres` | `PG_LOW_DSN PG_BADAUTH_DSN` |
+| `mysql e2e` / `redis e2e` | 同上 | `MYSQL_*` / `REDIS_*` 同名两个 |
+| `mongo e2e` | `acceptance-mongo.sh` | `MONGO_ADMIN_DSN` |
+| `oracle` | `acceptance-backend.sh oracle` | `ORA_LOW_DSN ORA_BADAUTH_DSN` |
+
+`acceptance-db.sh` 没有 SKIP 分支（它的 `SKIP` 恒为 0，靠结构而不是靠断言保证），所以不套自检——
+这条边界写在下面，不假装它也被验了。
+
+**本机实测**（Windows + 本地 `mongod 7.0.14`；`acceptance-db.sh sqlite` 零依赖可跑）：
+自检包装输出 `acceptance-selfcheck ok: scripts/acceptance-mongo.sh｜正向 31 PASS / 0 SKIP；反向 30 PASS + 1 SKIP = 31`；
+`acceptance-db.sh sqlite` 走完 34 项 `PASS / 0 FAIL / SKIP: 0`（重构后行为不变，汇总多出 SKIP 列）。
+负例三条都红得住：`STRICT=1` 但缺 `MONGO_LOW_DSN` → 正向直接 `FAIL`（证明 STRICT 不是摆设）；
+`--unset` 一个不触发 SKIP 的变量 → `反向 SKIP 数 0 ≠ 缺的条件数 1`；反向把 SKIP 当失败写错 → 退出码非 0 被抓。
+
+**边界**：pg / mysql / redis / oracle 四条反向跑只在 CI 上有真后端，本机没有 docker，所以那四条是
+"CI 纪元"下的证据（§8.57 的断言逻辑本身由 mongo 与 sqlite 两例在本机验过）。
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
