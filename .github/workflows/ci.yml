@@ -634,19 +634,9 @@ jobs:
           --health-retries 12
       # Mongo 开了鉴权（--auth 由镜像的 root 账号变量隐含）：错误分类验收需要
       # "真实只读角色 + 真实错口令"，权限仍由 Mongo 的 role 判定，脚本只断言 exit/code。
-      mongo:
-        image: mongo:7
-        env:
-          MONGO_INITDB_ROOT_USERNAME: root
-          MONGO_INITDB_ROOT_PASSWORD: root
-        ports: ["27017:27017"]
-        options: >-
-          --setParameter enableTestCommands=1
-          --health-cmd "mongosh --quiet --username root --password root --authenticationDatabase admin --eval 'db.runCommand({ping:1}).ok'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 24
-          --health-start-period 20s
+      # 注意：mongo 不是 service 而是下面用 `docker run` 起的——services 的 options 只当
+      # `docker create` 的**参数**，塞不进容器命令（`--setParameter` 会被 docker 自己拒掉，
+      # exit 125）。超时那格要的正是这条容器命令（09 §8.56）。
     steps:
       - uses: actions/checkout@v4
 
@@ -657,6 +647,23 @@ jobs:
 
       # 错误分类验收（ADR-076）需要"真实低权限账号 + 真实错口令"：
       # 账号建在临时容器里，权限仍由目标系统判定，脚本只断言 exit 码与 code。
+      - name: "start mongo (docker run, --auth + enableTestCommands)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name loom-mongo -p 27017:27017 \
+            -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=root \
+            mongo:7 --setParameter enableTestCommands=1
+          # services 的 health-cmd 在这里不存在了，就绪自己等：ping 通了才算可查询
+          for i in $(seq 1 60); do
+            if docker exec loom-mongo mongosh --quiet --username root --password root \
+                 --authenticationDatabase admin --eval 'db.runCommand({ping:1}).ok' 2>/dev/null | grep -q 1; then
+              echo "mongo ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::mongo 未就绪（120s）"; docker logs loom-mongo | tail -n 40; exit 1
+
       - name: create restricted users (CI only, 供错误分类验收)
         shell: bash
         run: |
