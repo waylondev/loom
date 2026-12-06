@@ -58,9 +58,16 @@ assert() {
 section "0. 构建（宿主 + db-mongo）"
 rm -rf "$WORK"; mkdir -p "$PLUGDIR"
 go build -ldflags="-s -w" -o "$BIN" ./cmd/loom || { echo "宿主构建失败"; exit 1; }
-(cd plugins/db-mongo && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-db-mongo.exe" .) \
-  || (cd plugins/db-mongo && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/loom-plugin-db-mongo" .) \
+# 二进制名必须与宿主 Find 的候选名逐字一致（06 §3：Windows 才加 .exe）。
+# 判据取 uname 而不是"先试 .exe 失败再退"——go build -o 在 Linux 上给 .exe 也会成功，
+# 只会留下一个宿主永远找不到的文件名（v0.5.0 CI 的第一次失败就是这个）。
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) PLUGNAME="loom-plugin-db-mongo.exe" ;;
+  *)                    PLUGNAME="loom-plugin-db-mongo" ;;
+esac
+(cd plugins/db-mongo && GOWORK=off go build -ldflags="-s -w" -o "$PLUGDIR/$PLUGNAME" .) \
   || { echo "db-mongo 构建失败"; exit 1; }
+[[ -f "$PLUGDIR/$PLUGNAME" ]] || { echo "插件二进制名不符：$PLUGDIR/$PLUGNAME 不存在"; exit 1; }
 ok "0.1 宿主与插件构建" "db-mongo"
 
 # ---------- 1. 配置（无任何策略文件：授权归 Mongo 角色） ----------
