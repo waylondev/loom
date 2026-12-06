@@ -169,11 +169,16 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	// 绑定参数（ADR-082）：契约问题先判完再连库。
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx, sqlText)
+	rows, err := e.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -287,18 +292,26 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
 
 	// 优先走 Raw：拿 mysql.Result.AllRowsAffected()（逐条语句的真实变更行数之和）。
-	if affected, ok := i.rawAffected(ctx, e, sqlText); ok {
-		return map[string]any{"affected": int(affected)}, nil
+	// 带 params 时必须跳过 Raw：driver.Execer 这条通道只收语句串，参数无处安放——
+	// 走了它等于把 params 静默丢掉（§2.1）。绑定路径按单条语句的 RowsAffected 报。
+	if len(args) == 0 {
+		if affected, ok := i.rawAffected(ctx, e, sqlText); ok {
+			return map[string]any{"affected": int(affected)}, nil
+		}
 	}
 
 	// 退化路径：Raw 不可用时按驱动口径（末条语句）。
-	result, err := e.db.ExecContext(ctx, sqlText)
+	result, err := e.db.ExecContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -426,7 +439,8 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）" },
-						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" }
+						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（MySQL 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -434,7 +448,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" }
+					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 ?；省略=不绑定。只接受标量 string/number/boolean/null。带参数时按单条语句报 affected（多语句请不带 params）（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),

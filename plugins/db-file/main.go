@@ -197,11 +197,17 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	// 绑定参数（ADR-082）：先把契约问题（坏 JSON / 嵌套值）判完再连库——
+	// 参数错跟目标系统没关系，不该等连接成败才报。
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx, sqlText)
+	rows, err := e.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
@@ -288,6 +294,11 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	// 绑定参数（ADR-082）：与 db.query 同一份解析（types.BindArgs），只在结果形态上分叉。
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
@@ -305,7 +316,7 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	defer func() { _ = c.Close() }()
 
 	before, haveBefore := totalChanges(ctx, c)
-	r, err := c.ExecContext(ctx, sqlText)
+	r, err := c.ExecContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
@@ -392,7 +403,8 @@ func buildManifest() manifest {
 						"required": ["sql"],
 						"properties": {
 							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
-								"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" }
+								"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" },
+							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 						},
 						"additionalProperties": false
 					}`),
@@ -400,7 +412,8 @@ func buildManifest() manifest {
 						"type": "object",
 						"required": ["sql"],
 						"properties": {
-							"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" }
+							"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
+							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 						},
 						"additionalProperties": false
 					}`),

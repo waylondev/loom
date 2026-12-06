@@ -151,11 +151,16 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	// 绑定参数（ADR-082）：契约问题先判完再连库。
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx, sqlText)
+	rows, err := e.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -268,11 +273,15 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	e, err := i.connFor(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	result, err := e.db.ExecContext(ctx, sqlText)
+	result, err := e.db.ExecContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -358,7 +367,8 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，Oracle 方言）" },
-						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" }
+						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（Oracle 用 :1,:2…）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -366,7 +376,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL/PL-SQL 块（返回 affected 形态：DML/DDL/DCL 均可）" }
+					"sql": { "type": "string", "description": "SQL/PL-SQL 块（返回 affected 形态：DML/DDL/DCL 均可）" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 :1,:2…；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),

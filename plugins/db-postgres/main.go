@@ -160,11 +160,16 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	// 绑定参数（ADR-082）：契约问题先判完再连库。
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.c.Query(ctx, sqlText)
+	rows, err := c.c.Query(ctx, sqlText, args...)
 	if err != nil {
 		return nil, queryErr("query", err)
 	}
@@ -290,9 +295,24 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if sqlText == "" {
 		return nil, types.E(types.ErrBadArgument, "sql 必须提供非空语句")
 	}
+	args, pErr := types.BindArgs(params[types.ParamName])
+	if pErr != nil {
+		return nil, pErr
+	}
 	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
+	}
+	// 绑定参数时只能走 extended 协议：simple 协议没有参数位，extended 协议只装**一条**
+	// 语句。"可绑定"与"多语句"在 PG 协议层是互斥的（ADR-082），这里不替调用方取舍：
+	// 真把多语句塞进带参数的调用，由服务端原文报出（"cannot insert multiple commands
+	// into a prepared statement"），插件不做预判。
+	if len(args) > 0 {
+		tag, werr := c.c.Exec(ctx, sqlText, args...)
+		if werr != nil {
+			return nil, queryErr("write", werr)
+		}
+		return map[string]any{"affected": int(tag.RowsAffected())}, nil
 	}
 	// 整串一次交给服务端（不切分、不改写、不包事务）。
 	//
@@ -469,7 +489,8 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
-					"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true，不会静默截断" }
+					"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true，不会静默截断" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（PostgreSQL 用 $1,$2…）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -477,7 +498,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" }
+					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 $1,$2…；省略=不绑定。只接受标量 string/number/boolean/null。绑定走 extended 协议，因此语句须单条（多语句请不带 params）（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),
