@@ -1709,7 +1709,6 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 
 **CI 实测**：run `47646012950`（五后端：pg 19/0、mysql 19/0、redis 20/0、mongo 31/0、oracle 21/0，反向各少 1~2 格
 且等式全成立）。file / http / mq 三处接入后的 run 号见 §8.58。
-
 **边界**：pg / mysql / redis / oracle / file 五条反向跑要真后端（本机没有 docker、也没有可控 sshd），所以那五条是
 "CI 纪元"下的证据——自检包装本身的逻辑由 mongo 一例在本机逐条验过。
 
@@ -1719,11 +1718,13 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 `acceptance-mq.sh` 仍各自带一份实现，**file 与 http 的 `skip()` 连 STRICT 都没有**，也就是说那两条的
 SKIP 分支既没被执行过、也无法被判红。本轮补齐：
 
-| 脚本 | 改了什么 | 本机证据 | CI 证据 |
+| 脚本 | 改了什么 | 本机证据 | CI 证据（run `47650942898`，16 job 全绿） |
 |---|---|---|---|
-| `acceptance-file.sh` | 删本地 5 个原语，`source` lib；汇总改 `lib_summary` | 语法检查 / 结构不变（无 sshd 不跑） | `e2e-file` 走 selfcheck，正向 `SKIP: 0`、反向 `SKIP: 1` 且等式成立 |
-| `acceptance-http.sh` | 同上；5.2 由 `skip` 改 `na`；5.1 由 `skip` 改重试 3 次 | `PASS 13 / SKIP 1 / N/A 1`；`STRICT=1` 下平台 SKIP → `FAIL` | `e2e-http` 直接 `STRICT=1`，无反向 |
-| `acceptance-mq.sh` | 删本地 4 个原语，`source` lib；汇总补 SKIP / N/A 两列 | 语法检查（无 broker 不跑） | 五个 MODE 全加 `STRICT=1` |
+| `acceptance-file.sh` | 删本地 5 个原语，`source` lib；汇总改 `lib_summary` | 语法检查 / 结构不变（本机无 sshd 不跑） | `e2e-file`：正向 `PASS: 33 / SKIP: 0`，反向 `PASS: 32 + SKIP: 1 = 33`，`acceptance-selfcheck ok` |
+| `acceptance-http.sh` | 同上；5.2 由 `skip` 改 `na`；5.1 由 `skip` 改重试 3 次 | `PASS 13 / SKIP 1 / N/A 1`；`STRICT=1` 下平台 SKIP → `FAIL` 且退出 1 | `e2e-http`（直接 `STRICT=1`）：`PASS: 14 / SKIP: 0 / N/A: 1`，SIGINT 那条 `第 1 次` 即中 |
+| `acceptance-mq.sh` | 删本地 4 个原语，`source` lib；汇总补 SKIP / N/A 两列 | 语法检查（本机无 broker 不跑） | `e2e-mq`：kafka 16、kafka-paging 19、mqtt 10，均 `SKIP: 0 / N/A: 0`；`e2e-mq-security`：kafka-sasl 18、mqtt-auth 10，同 |
+
+http 的 `PASS` 从本机 13 涨到 CI 14，是因为本机那格（Windows 平台分支）在 ubuntu 上真跑了。
 
 **为什么 file 能自检、http 与 mq 只有正向**：见 §8.57 的覆盖表及其后三条理由——"没有可缺的条件"和
 "缺条件走硬失败"都不是"验过了"，写清楚比补一个假开关诚实。
