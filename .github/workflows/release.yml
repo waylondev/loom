@@ -77,21 +77,13 @@ jobs:
           cat *.sha256 | sort > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: 冒烟：linux/amd64 产物能跑、版本等于 tag
+      - name: 冒烟：linux/amd64 产物能跑、版本等于 tag、插件一个不差
         shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
+        # 断言本体在 scripts/release-smoke.sh：同一份代码由 ci.yml 的 release-dryrun 在
+        # 每次 push 上跑，所以这里不是"发布当天第一次执行"的代码（07 §3.2）。
         run: |
           v="${TAG#v}"
-          tmp="$(mktemp -d)"
-          tar -C "$tmp" -xzf "dist/release/loom-$v-linux-amd64.tar.gz"
-          "$tmp/loom" version
-          # 插件齐不齐按 plugins/*/ 的真实数量对账，不用魔法数字：`-ge 10` 在 11 个 module 时
-          # 会放过"少打一个插件"的产物（新驱动加进来时尤其容易漏），而这里一个不差才算齐。
-          want="$(ls -d plugins/*/ | wc -l | tr -d ' ')"
-          got="$(ls "$tmp/plugins" | wc -l | tr -d ' ')"
-          test "$got" = "$want" || { echo "::error::插件不齐：产物 $got 个，仓库 $want 个"; exit 1; }
-          "$tmp/loom" version | grep -q "\"version\":\"$v\"" || { echo "::error::版本不符"; exit 1; }
+          bash scripts/release-smoke.sh "dist/release/loom-$v-linux-amd64.tar.gz"
 
       - uses: softprops/action-gh-release@v2
         with:

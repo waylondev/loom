@@ -1555,6 +1555,33 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 原语；`$where` / `$function` 要服务端开 JS 且耗时不确定，拿它当证据等于把不确定性写进断言。
 宿主 6 的路径已由 SFTP（宽限期）与 HTTP（`/slow`）两格作证，这格如实标"未做断言"。
 
+### 8.55 发版路径进 CI：`release-dryrun`（2026-12-06）
+
+**问题**：`release.yml` 是 tag 触发，于是它里面那几行"解包 + `loom version` + 插件数量"的断言，
+**只在打 tag 那天第一次执行**。这不是假想的风险：同一轮的 `v0.5.0` 里，CI 首跑挂在验收脚本的
+`.exe` 命名（§8.54），而发布侧的断言当时还是 `-ge 10` —— 仓库已有 12 个插件 module 时，
+它连"少打一个插件"都放行。两处都属于"写错也发现不了，直到发布"。
+
+**改法**：断言从 YAML 抽成 `scripts/release-smoke.sh`，`release.yml` 与新的 `ci.yml` job
+`release-dryrun` 调**同一个文件**（一份事实一处表达）：
+
+| 断言 | 判据 |
+|---|---|
+| 文件名可解析 | `loom-<version>-<goos>-<goarch>.tar.gz`，从右往左剥（版本号带点/横线也不会被贪婪吞掉） |
+| 版本注入 | 包内 `loom version` 的 `result.version` == 文件名里的版本 |
+| 信封纪律 | stdout **单行**且 `ok:true`（I1） |
+| 体积 | 宿主 < 10 MB（I9） |
+| 插件齐不齐 | 产物 `plugins/` 个数 == 仓库 `plugins/*/` 目录数（不用魔法数字），且每个文件名都是 `loom-plugin-*` |
+| 哈希自身 | 同目录 `.sha256` 的第一列 == 实测 sha256（"清单与产物对不上"同样要拦） |
+
+**覆盖边界（如实写）**：`release-dryrun` 只打 linux/amd64 一档，验的是"脚本与断言链本身"；
+五平台矩阵、交叉编译、各平台原生跑 `loom version` 仍在 `release.yml` 的 tag 流程里。
+所以它拦得住"断言写错/脚本坏了"，拦不住"某个平台的产物跑不起来"——后者只有 tag 才能证。
+
+**负例已验**：把 `loom-0.5.0-windows-amd64.tar.gz` 复制成 `loom-9.9.9-…` 再跑，
+脚本以 `版本注入失败：期望 9.9.9，实际 …0.5.0` 退出 1；正常产物则输出
+`release-smoke ok: …（windows/amd64, 版本 0.5.0, 宿主 7226880 B, 插件 12 个）`。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
