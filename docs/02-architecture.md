@@ -746,7 +746,7 @@ instances:
   | SDK | `github.com/loom-cli/loom-sdk` | `github.com/waylondev/loom/sdk` |
   | 第一方插件 | `github.com/loom-cli/loom-plugin-<kind>-<driver>` | `github.com/waylondev/loom/plugins/<dir>` |
   - SDK 随仓库打 `sdk/vX.Y.Z` tag（本次 `sdk/v0.3.0`，上一枚 `sdk/v0.2.0` 作废，因为它的 module 声明是旧路径），外部作者可以 `require github.com/waylondev/loom/sdk v0.3.0`，无需 replace。
-  - 仓库内（宿主、10 个插件、`plugin init` 骨架）继续用 `require v0.0.0` + `replace => ./sdk` / `../../sdk`：**单一事实源留在工作树里**，本地与 CI 都不依赖"是否已经有个可用的 tag"，也让 monorepo 内的改动不需要先发版才能被自己引用。
+  - 仓库内（宿主、12 个插件、`plugin init` 骨架）继续用 `require v0.0.0` + `replace => ./sdk` / `../../sdk`：**单一事实源留在工作树里**，本地与 CI 都不依赖"是否已经有个可用的 tag"，也让 monorepo 内的改动不需要先发版才能被自己引用。
   - 插件仍以**二进制**分发（`loom-plugin-<kind>-<driver>`），module 路径只是构建期身份，不承诺 `go get`；宿主同理（用户拿归档，不 `go install`）。
   - 契约面零变化：信封字段、退出码、能力名、错误码、manifest `sdk_version`（协议版本仍是 `0.2.0`）**都不动**。协议版本 ≠ module 版本。
 - **为什么不是别的**：
@@ -771,7 +771,7 @@ instances:
   | | module 版本（`sdk/vX.Y.Z`） | 协议版本（`types.SDKVersion`） |
   |---|---|---|
   | 何时 +1 | SDK 源码**任何**变化（含注释、内部 helper、文档修正），因为它只在分发层面标识"你拿到的是哪份代码" | 仅当**跨进程可见面**变化：信封字段集、能力名、错误码集合、`sdk/types` 中跨 wire 的类型或 `Canonical` 语义、握手字段 |
-  | 谁需要跟进 | 没人。仓库内仍 `require v0.0.0` + `replace`（ADR-056），外部作者按需升级 | 宿主 + **全部 10 个插件**一起发版，`plugin adopt/check` 会拒绝不匹配者 |
+  | 谁需要跟进 | 没人。仓库内仍 `require v0.0.0` + `replace`（ADR-056），外部作者按需升级 | 宿主 + **全部 12 个插件**一起发版，`plugin adopt/check` 会拒绝不匹配者 |
   | 变更门槛 | 与普通代码提交相同 | 必须先有 ADR（AGENTS §8"改不变量/对外行为"），且**批量攒着一次改** |
   | 现状 | `sdk/v0.3.0` | `0.2.0`（ADR-056 明确"契约面零变化"，故改名不发协议版本） |
 
