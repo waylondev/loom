@@ -329,8 +329,53 @@ if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"db-$DRIVER\""* 
 out="$(L db write --instance app --sql "$BAD_SQL" 2>/dev/null)"
 if [[ "$out" == *'"instance":"app"'* ]]; then ok "6.4 失败信封同样带定位"; else bad "6.4 失败信封定位" "$(printf '%s' "$out" | head -c 600)"; fi
 
-# ---------- 7. 清理 ----------
-section "7. 清理"
+# ---------- 7. 参数绑定（ADR-082） ----------
+# 只看一件事：值真的走了**驱动的绑定通道**，不是被拼进 SQL 文本。
+# 两个必然分叉的观察点：① 带单引号的值往返逐字一致（拼接实现下直接语法错）；
+# ② 占位符数与 params 数不符时报出的是**驱动自己的**错误（我们不预检、不改写）。
+if [[ "$DRIVER" != "redis" ]]; then
+  section "7. 参数绑定（ADR-082）"
+  case "$DRIVER" in
+    postgres) PH1='$1'; PH2='$2'; SELECT_BIND='SELECT $1 AS a, $2 AS b' ;;
+    mysql)    PH1='?';  PH2='?';  SELECT_BIND='SELECT ? AS a, ? AS b' ;;
+    oracle)   PH1=':1'; PH2=':2'; SELECT_BIND='SELECT :1 AS a, :2 AS b FROM DUAL' ;;
+  esac
+  # 值里带单引号：拼接实现下 SQL 必然语法错；绑定实现下逐字往返。
+  # JSON 参数用变量拼，免得在 shell 里绕引号转义（转义写错就验不到真东西）。
+  TVAL="a'b"
+  TJSON="$(printf '[1,"%s"]' "$TVAL")"
+  out="$(L db query --instance app --sql "$SELECT_BIND" --params "$TJSON" 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *"$TVAL"* ]]; then
+    ok "7.1 绑定标量：带引号的值原样往返（占位符 $PH1/$PH2）"
+  else
+    bad "7.1 绑定标量（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+  fi
+  out="$(L db query --instance app --sql "$SELECT_BIND" --params '[1]' 2>/dev/null)"; code=$?
+  if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* ]]; then
+    ok "7.2 参数个数不符 → exit 1（驱动原文，不预检）" "$(printf '%s' "$out" | head -c 120)"
+  else
+    bad "7.2 参数个数不符" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+  fi
+  assert "7.3 嵌套值 → BAD_ARGUMENT(2)" 2 "只绑定标量" -- \
+    L db query --instance app --sql "$SELECT_BIND" --params '[[1]]'
+  # 写路径同样绑定：值里带单引号，拼接实现下这条 INSERT 会语法错。
+  WVAL="O'Brien"
+  WJSON="$(printf '[1,"%s"]' "$WVAL")"
+  L db write --instance app --sql "DROP TABLE loom_bind" >/dev/null 2>&1 || true
+  assert "7.4 CREATE TABLE 绑定载体" 0 '"ok":true' -- \
+    L db write --instance app --sql "CREATE TABLE loom_bind (id INTEGER, body VARCHAR(100))"
+  assert "7.5 INSERT 绑定带引号的值 → affected:1" 0 '"affected":1' -- \
+    L db write --instance app --sql "INSERT INTO loom_bind (id, body) VALUES ($PH1, $PH2)" --params "$WJSON"
+  out="$(L db query --instance app --sql "SELECT body FROM loom_bind WHERE id = $PH1" --params '[1]' 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *"$WVAL"* ]]; then
+    ok "7.6 读回逐字一致"
+  else
+    bad "7.6 读回逐字一致" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+  fi
+fi
+
+# ---------- 8. 清理 ----------
+section "8. 清理"
 if [[ "$DRIVER" == "redis" ]]; then
   L db write --instance app --sql "DEL lo:ci
 DEL lo:a
@@ -338,9 +383,11 @@ DEL lo:x
 DEL lo:y" >/dev/null 2>&1 || true
   ok "7.1 清理测试键"
 elif [[ "$DRIVER" == "oracle" ]]; then
-  assert "7.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE loom_ci"
+  assert "8.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE loom_ci"
+  L db write --instance app --sql "DROP TABLE loom_bind" >/dev/null 2>&1 || true
 else
-  assert "7.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
+  assert "8.1 DROP TABLE" 0 '"ok":true' -- L db write --instance app --sql "DROP TABLE IF EXISTS loom_ci"
+  L db write --instance app --sql "DROP TABLE IF EXISTS loom_bind" >/dev/null 2>&1 || true
 fi
 
 # ---------- 汇总 ----------

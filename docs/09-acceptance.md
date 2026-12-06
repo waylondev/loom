@@ -1733,7 +1733,42 @@ http 的 `PASS` 从本机 13 涨到 CI 14，是因为本机那格（Windows 平�
 **顺带修掉的一处失真**：`acceptance-mq.sh` 的汇总此前只打印 `PASS / FAIL` 两个数，SKIP 无处可看；
 现在六个脚本的汇总形状一致（`PASS / FAIL / SKIP / N/A`），任何一份日志都能用同一条 grep 对账。
 
+### 8.59 参数绑定：`db.query` / `db.write` 的 `params`（ADR-082，2026-12-07）
+
+**缺口是什么**：四个 SQL 驱动的 `--sql` 一直"原样下发"，但**从不传 args**——`database/sql` 的绑定通道在
+loom 里没有入口。agent 要传一个值只能拼进 SQL 文本，值里带单引号或换行，拼出来的语句就不再是它想要的语句。
+这是 F7「驱动支持的一切语法通过」缺的那一半：语法过了，参数没过。
+
+**改了什么**（纯插件增量，宿主一行没动）：
+
+| 位置 | 改动 |
+|---|---|
+| `sdk/types/bind.go` | `BindArgs`：JSON 数组文本 → `[]any`（`json.Number` 区分 int64/float64；嵌套值与尾部多余内容 `BAD_ARGUMENT`） |
+| `plugins/db-file` | `query` / `write` 传 `args...`；manifest 两个能力各加 `params` |
+| `plugins/db-postgres` | `Query` 传 args；`write` 带 params 时走 extended（服务端拒绝多语句，原文透传）；manifest 同 |
+| `plugins/db-mysql` | `QueryContext` / `ExecContext` 传 args；带 params 时**跳过** Raw 通道（否则参数被静默丢掉）；manifest 同 |
+| `plugins/db-oracle` | `QueryContext` / `ExecContext` 传 args；manifest 同 |
+
+**本机实测（`acceptance-db.sh sqlite`，一次跑完）**：
+
+| 断言 | 结果 |
+|---|---|
+| G1 四类标量各自保型（`[1,"it's",null,true]`） | PASS `rows:[[1,"it's",null,1]]` |
+| G2/G3 写入含引号+换行的值并读回 | PASS 逐字一致 |
+| G4 占位符 2 个、参数 1 个 | PASS exit 1 + 驱动原文 `missing argument with index 2`（不预检） |
+| G5 嵌套值 `[[1]]` | PASS `BAD_ARGUMENT(2)` + 给出做法 |
+| G6 坏 JSON `[1,` | PASS `BAD_ARGUMENT(2)` |
+| G7 `9223372036854775807` | PASS 精确（没有变成 9.223372036854776e+18） |
+| G8 不带 `--params` 的老用法 | PASS 不变 |
+
+**汇总**：`PASS: 42 / FAIL: 0 / SKIP: 0 / N/A: 0`（原 34 + 新增 8）。
+
+**pg / mysql / oracle 的 7.1–7.6**（带引号的值往返、参数个数不符的驱动原文、嵌套拒绝、写路径绑定）在
+`acceptance-backend.sh` 里，本机无这三个服务端，由 CI `e2e-backends` / `e2e-oracle` 跑——**未跑过的不算验过**，
+CI 数字见下方；`db:redis` 那一支加的是负向断言（未声明 `params` → 宿主 fail-closed `BAD_ARGUMENT`）。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
+
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
 

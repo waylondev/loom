@@ -167,6 +167,38 @@ if [[ "$out" == *'"instance":"app"'* && "$out" == *'"plugin":'*'"'* ]]; then ok 
 out="$(L db write --instance app --force --sql "SELECT 1" 2>/dev/null)"
 if [[ "$out" == *'"command":"db.write"'* ]]; then ok "F3 cobra 兜底错误信封 command 正确"; else bad "F3 兜底信封 command" "$(printf '%s' "$out" | head -c 150)"; fi
 
+# ---------- G 参数绑定（ADR-082） ----------
+# 断言的是"参数真的走了驱动的绑定通道"，不是"我们把它拼进了字符串"：
+# 值里带引号与换行，往返必须逐字一致；占位符与参数个数不符必须是**驱动原文**。
+section "G. 参数绑定（ADR-082）"
+if [[ "$MODE" != "redis" ]]; then
+  assert "G1 四类标量各自保型" 0 '"rows":[[1,"it'"'"'s",null,1]]' -- \
+    L db query --instance app --sql "SELECT ? AS i, ? AS s, ? AS n, ? AS b" --params '[1,"it'"'"'s",null,true]'
+  L db write --instance app --sql "CREATE TABLE bound (id INTEGER PRIMARY KEY, body TEXT)" >/dev/null 2>&1
+  assert "G2 写入含引号+换行的值（绑定而非拼接）" 0 '"affected":1' -- \
+    L db write --instance app --sql "INSERT INTO bound (body) VALUES (?)" --params '["a'"'"'b\nc"]'
+  assert "G3 读回逐字一致（引号与换行都在）" 0 '"a'"'"'b\nc"' -- \
+    L db query --instance app --sql "SELECT body FROM bound WHERE id = ?" --params '[1]'
+  # 拼接实现下这条会是"SQL 语法错"；绑定实现下是驱动自己的"少给了参数"。
+  out="$(L db query --instance app --sql "SELECT ?, ?" --params '[1]' 2>/dev/null)"; code=$?
+  if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* && "$out" == *"missing argument with index 2"* ]]; then
+    ok "G4 参数个数不符 → 驱动原文（不预检、不改写）"
+  else
+    bad "G4 参数个数不符 → 驱动原文" "exit=$code | $(printf '%s' "$out" | head -c 200)"
+  fi
+  assert "G5 嵌套值 → BAD_ARGUMENT(2) 且给出做法" 2 "只绑定标量" -- \
+    L db query --instance app --sql "SELECT ?" --params '[[1]]'
+  assert "G6 坏 JSON → BAD_ARGUMENT(2)" 2 "不是合法 JSON 数组" -- \
+    L db query --instance app --sql "SELECT ?" --params '[1,'
+  assert "G7 大整数不丢精度（int64 上限）" 0 '9223372036854775807' -- \
+    L db query --instance app --sql "SELECT ?" --params '[9223372036854775807]'
+  assert "G8 不带 params 的老用法不变" 0 '"rows":[[42]]' -- L db query --instance app --sql "SELECT 42"
+else
+  # Redis 没有可绑定的位置位，插件不声明 params → 宿主 fail-closed（不静默丢输入）。
+  assert "G1 redis 不声明 params → BAD_ARGUMENT(2)" 2 "未由插件 db-redis 声明" -- \
+    L db query --instance app --sql "GET k" --params '["v"]'
+fi
+
 # ---------- 汇总 ----------
 # 汇总也走共享 lib：三个数字一起打（本脚本没有 SKIP 分支，但"没验"要能被看见，
 # 不能因为"这个脚本用不到"就把那一列省掉——读报告的人看不出是 0 还是没有）。

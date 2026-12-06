@@ -2,6 +2,27 @@
 
 ## 未发布
 
+### `db.query` / `db.write` 支持参数绑定（ADR-082，2026-12-07）
+
+> 宿主一行没动（命令树的 `--params` 由既有 manifest schema 推导自动长出）；改动全在插件与 SDK。
+
+- **补上"驱动支持、loom 没入口"的最后一种 SQL 语法**：四个 SQL 驱动一直把 `--sql` 原样交给
+  `QueryContext/ExecContext`，但**从不传 args**——`database/sql` 的绑定通道在 loom 里不存在。
+  agent 要传值只能拼进 SQL 文本，值里带单引号/换行就崩或注入。现在 `--params '[1,"a",null,true]'`
+  按占位符顺序绑定，`$1`（PG）/`?`（MySQL/SQLite）/`:1`（Oracle）原样交给驱动（不翻译占位符）。
+- **解析只有一份**：`sdk/types.BindArgs`（`json.Number` 区分 int64/float64，19 位整数不丢精度；
+  嵌套值与尾部多余内容 `BAD_ARGUMENT` 并给出做法；参数个数不预检，由驱动原文报出）。
+- **两处协议互斥，如实写进 ADR 而不是偷偷让步**：PG 的绑定只能走 extended（单条语句），多语句是
+  simple 协议的专属能力，两者互斥时由服务端原文报；MySQL 带 `params` 时必须跳过 Raw 通道
+  （那条只收语句串，走了等于把参数静默丢掉），`affected` 按单条语句报。
+- **`db:redis` / `db:mongo` 不声明 `params`**（没有可绑定的位置位）；给它们传 `--params` 会被宿主
+  fail-closed 拒成 `BAD_ARGUMENT`，不静默忽略。
+- **实测**：`acceptance-db.sh sqlite` `PASS: 42 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 G1–G8，含
+  「带引号+换行的值逐字往返」「占位符数与参数数不符 → `missing argument with index 2` 原文 + exit 1」
+  「嵌套/坏 JSON → 2」「`9223372036854775807` 精确」）；`acceptance-backend.sh` 增 7.1–7.6 给
+  pg/mysql/oracle（本机无服务端，由 CI `e2e-backends` / `e2e-oracle` 跑，见 09 §8.59）。
+
+
 ## v0.5.2 — 断言原语收成一份，验收结果分四类（2026-12-06）
 
 > 版本：宿主 `0.5.1` → `0.5.2`；插件零改动（12 个 module 版本不变）。

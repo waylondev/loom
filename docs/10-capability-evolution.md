@@ -171,6 +171,10 @@ Kafka 用 `next_offset` 游标模拟续读，PG 用 `--timeout` 硬上限。
 
 **第三步（纯插件增量，宿主零改动）**
 4. 补协议深度——**已完成（09 §8.28）**：`file.mkdir/rename/stat/chmod`、`mq.offsets/partitions`、`db.scan/pipeline`；`db.*` 其余仍保持文本透传
+4b. **参数绑定（ADR-082）**：`db.query` / `db.write` 的 `params`（JSON 数组文本）补上了
+   "驱动支持、loom 没入口"的最后一种 SQL 语法——占位符绑定（`?` / `$1` / `:1`）。
+   这是**纯插件增量**：解析只有一份（`sdk/types.BindArgs`），宿主命令树由既有 schema 推导
+   自动长出 `--params`，宿主零改动；Redis/Mongo 不声明该入参（没有可绑定的位置位）。
 5. 新协议族按需接入（S3 / Mongo / MQTT 增强 / 向量库），每个 = 一个独立 module + manifest
 
 **不做**（会削弱优势）：宿主侧的能力白名单、结果截断、连接池、会话保持、流式通道。

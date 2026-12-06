@@ -1275,6 +1275,45 @@ instances:
   这是**声明化的必然结果**，而不是缺陷：agent 本来就要按 `loom schema <cap>` 的结果解析，
   而 schema 由插件自述；真正被保证不变的是信封外形、`exit_code` 语义与错误码集合。
 
+### ADR-082 `db.query` / `db.write` 增加 `params`（JSON 数组文本）——绑定由 SQL 驱动完成，插件只做类型还原
+
+- **背景**：四个 SQL 驱动一直把 `--sql` 原样交给 `QueryContext/ExecContext`，但**从不传 args**。
+  `database/sql` 的绑定能力（`?` / `$1` / `:1`）在 loom 里因此没有任何入口：agent 想传一个值，
+  只能把它拼进 SQL 文本。而值一旦含引号、换行、反斜杠，拼出来的语句就不再是它想要的语句
+  （轻则语法错，重则注入）——这属于 F7「驱动支持的一切语法通过」缺的那一半：语法过了，参数没过。
+- **决策**：
+  1. `db.query` / `db.write` 增加入参 `params`：**JSON 数组文本**（`--params '[1,"a",null]'`），
+     顺序即占位符出现顺序；省略、空串、`[]` 都等于"不绑定"。
+  2. **为什么是 JSON 文本而不是重复 flag 或结构化数组**：宿主的 `array` 入参按 `items.type`
+     逐元素还原，只能单类型——绑定需要**混合类型**，且 `65` 不能变成 `"65"`（类型一变，PG 那边
+     就是 `text` 与 `integer` 的比较错）。JSON 文本让类型由值自己说，也与 `db:mongo` 的
+     `filter/projection/sort` 承载 ExtJSON 是同一条先例。数值用 `json.Number` 区分整数/浮点，
+     整数走 `int64`、其余走 `float64`（默认解码把一切压成 `float64`，19 位整数直接丢精度）。
+  3. **只绑标量**（string/number/boolean/null）。嵌套数组/对象一律 `BAD_ARGUMENT` 并给出做法
+     （自己序列化成字符串，让 SQL 侧转换）：各驱动对 array/jsonb 字面量的绑定语义并不一致，
+     插件替它猜就是撒谎。
+  4. **占位符语法不翻译**：`$1`（PG）、`?`（MySQL/SQLite）、`:1`（Oracle）原样交给驱动，
+     与"SQL 原样下发"同一条原则（§2.4 借驱动的语义）。
+  5. **参数个数不做预检**：个数与占位符不符由驱动/服务端原文报出（I4 零加工）。
+     预检需要解析方言，做一半的预检只会误伤合法语句。
+  6. 解析只有一份：`sdk/types.BindArgs`（与 ADR-079 的 `CtxCode` 同理——同一事实一处表达，
+     四处各写必漂移；纯函数、只依赖标准库，不违反 §3 对 `types` 的约束）。
+  7. **Redis / Mongo 不声明 `params`**：它们的"参数"是命令串与 ExtJSON 过滤文档，没有可绑定的
+     位置位。显式传 `--params` 给这两类实例会被宿主 fail-closed 拒掉（兄弟插件未声明，§2.1）。
+- **代价（协议本身的边界，不是实现偷懒）**：
+  - **PG**：绑定只能走 extended 协议，而 extended 协议**只装一条语句**；多语句是 simple 协议的
+    专属能力（ADR-029 的 affected 累加就靠它）。两者在协议层互斥，插件不替调用方取舍：
+    带 `params` 时走 extended，真把多语句塞进去由服务端原文报
+    （`cannot insert multiple commands into a prepared statement`）。
+  - **MySQL**：无参数时优先走 `driver.Execer` 的 Raw 通道（拿 `AllRowsAffected()` 的多语句总和），
+    带 `params` 时**必须跳过**该通道——它只收语句串，走了等于把参数静默丢掉（§2.1）。
+    于是带参数的写按单条语句的 `RowsAffected` 报 `affected`；单条语句下两种口径完全一致。
+  - **Oracle / SQLite**：`database/sql` 原生支持，无额外取舍。
+- **验证**：`sdk/types` 的 `TestBindArgs` 钉住类型化、大整数精度、嵌套与尾部多余内容拒收；
+  本机 `db-file`（sqlite）真跑 8 项（四类标量、含引号与换行的值逐字往返、占位符数不符时
+  `missing argument with index 2` 原文 + exit 1、嵌套/坏 JSON → `BAD_ARGUMENT(2)`、无 params
+  的老用法不变、`9223372036854775807` 精确）；pg/mysql/oracle 的绑定用例进各自的 CI 验收。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
