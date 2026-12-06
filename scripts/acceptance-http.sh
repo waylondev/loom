@@ -53,39 +53,8 @@ if [[ -z "$PY" ]]; then
   echo "需要 python3（或 python）来起本地 HTTP 服务端"; exit 1
 fi
 
-pass=0; fail=0
-ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
-# bad 同时在 Actions 上发 annotation：失败原因不必翻日志就能看见（job 日志需要登录）。
-bad() {
-  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
-  fi
-}
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-# skip：没有条件验的项，与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
-skipped=0
-skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
-
-# assert <desc> <want_exit> <want_substr> -- <cmd...>
-# 额外断言 stdout 只有一行（I1：信封之外一个字节都不许有）。
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3
-  [[ "${1:-}" == "--" ]] && shift
-  local out code lines
-  out="$("$@" 2>"$WORK/last.err")"; code=$?
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600) | stderr: $(head -c 300 "$WORK/last.err")"; return
-  fi
-  if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
-}
+# 断言原语只有一份（scripts/lib-assert.sh）：ok / bad / skip / na / section / assert。
+source "$ROOT/scripts/lib-assert.sh"
 
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + http:raw）"
@@ -222,7 +191,10 @@ section "5. 错误面（http 不产生 GENERIC）"
 # 用真信号打：/slow 要睡 5s，请求在飞行中；SIGINT 由宿主接（internal/cli/root.go 的
 # signal.NotifyContext），走软取消路径，插件把在途请求 abort。
 # 稳定性：信号可能先于 loom 装好 handler 到达（进程按默认动作退出，没有信封）。
-# 那是时序问题，记 SKIP；但"有信封却不是 1"必须 FAIL —— 那才是分类错了。
+# 那是纯粹的竞态，不是分类问题 —— 所以**重试**（最多 3 次）而不是记 SKIP：
+# 一个能在重试里稳定复现的断言，才配在 STRICT 下当门禁；把"信号早到"记成 SKIP 会让这条
+# 用例永远不算验过，而重试 3 次仍早到，说明宿主真的没装 handler —— 那时按 FAIL 报才诚实。
+# 但"有信封却不是 1"必须立刻 FAIL —— 那才是分类错了。
 # Windows 上这条用例无法复现：MSYS 的 `kill -INT` 打到原生 Windows 进程不是 CTRL_C_EVENT，
 # 进程直接被终止（exit 130、没有信封），宿主装没装 signal.NotifyContext 都一样。
 # 记 SKIP 而不是 FAIL——判的是"平台没这条信号语义"，不是"分类错了"；ubuntu job 覆盖这条。
@@ -230,26 +202,35 @@ if [[ "${OS:-}" == "Windows_NT" ]]; then
   skip "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "Windows 无 CTRL_C 可达路径（MSYS kill -INT 不是控制台事件），由 ubuntu job 覆盖"
 else
 cancel_out="$WORK/cancel.json"
-"$BIN" --home "$WORK" http get --instance app --path /slow >"$cancel_out" 2>/dev/null &
-cancel_pid=$!
-sleep 1.2
-kill -INT "$cancel_pid" 2>/dev/null
-wait "$cancel_pid"; code=$?
-out="$(cat "$cancel_out" 2>/dev/null)"
-if [[ "$code" == "1" && "$out" == *'"code":"CANCELLED"'* ]]; then
-  ok "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED"
-elif [[ -z "$out" ]]; then
-  skip "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "信号先于 handler 到达（exit=$code，无信封），时序问题"
-else
+cancel_verdict="retry"
+for attempt in 1 2 3; do
+  "$BIN" --home "$WORK" http get --instance app --path /slow >"$cancel_out" 2>/dev/null &
+  cancel_pid=$!
+  sleep 1.2
+  kill -INT "$cancel_pid" 2>/dev/null
+  wait "$cancel_pid"; code=$?
+  out="$(cat "$cancel_out" 2>/dev/null)"
+  if [[ "$code" == "1" && "$out" == *'"code":"CANCELLED"'* ]]; then
+    cancel_verdict="ok"; break
+  elif [[ -z "$out" ]]; then
+    cancel_verdict="retry";    # 信号早于 handler：竞态，重试
+  else
+    cancel_verdict="bad"; break
+  fi
+done
+if [[ "$cancel_verdict" == "ok" ]]; then
+  ok "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "第 $attempt 次"
+elif [[ "$cancel_verdict" == "bad" ]]; then
   bad "5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+else
+  bad "[E1:$BACKEND] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED" "重试 3 次都是 exit=$code 且无信封：信号一直早于 handler 到达"
 fi
 fi
 
 # 5.2 http 没有"语义错 → GENERIC"这一格：它没有命令语义可以错，403/401/404/500
-# 全是 status 字段里的数据（2.3/2.4 已证）。这是设计，不是漏测。
-skip "5.2 语义错 → 1 GENERIC" "http 无命令语义；status 是数据（见 2.3/2.4）"
+# 全是 status 字段里的数据（2.3/2.4 已证）。这是设计，不是漏测 —— 所以记 N/A 而不是 SKIP：
+# SKIP 的意思是"条件没到"，在 STRICT 下必须变红；这一格永远不会有条件可给。
+na "5.2 语义错 → 1 GENERIC" "http 无命令语义；status 是数据（见 2.3/2.4）"
 
 # ---------- 汇总 ----------
-printf '\n\033[1m汇总\033[0m\n'
-printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
-[[ "$fail" == "0" ]] || exit 1
+lib_summary "http:raw" "验收通过：http:raw 与真实 HTTP 对端闭环"

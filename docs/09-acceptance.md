@@ -1632,16 +1632,36 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 **缺条件不冒充**：没有 `MONGO_ADMIN_DSN`、或服务端没开 `enableTestCommands`（`configureFailPoint` 被拒），
 脚本输出 `SKIP` 并写明是哪一条缺，不会因为"跑不出超时"就记 PASS。
 
-### 8.57 `SKIP` 本身也要被验：`STRICT=1` + 缺条件反向跑（2026-12-06）
+### 8.57 `SKIP` 本身也要被验：四类结果 + `STRICT=1` + 缺条件反向跑（2026-12-06）
 
 **问题**：验收脚本里 `SKIP` 是"环境没给"和"能力有缺口"的混口——不打 SKIP 就 PASS 不了，但
 **SKIP 分支本身从没被执行过**。一个拼错的环境变量（`MONGO_ADMIN_DSN` 写成 `MONGO_ADMIN`）会让某格
 永远 SKIP，而汇总照样打印"验收通过"，报告里再被抄成"已验证"。这类错误骗不了 CI，但骗得过读日志的人。
 
-**一处实现，三处共用**：`PASS / FAIL / SKIP / section / assert` 收进 `scripts/lib-assert.sh`，
-`acceptance-mongo.sh`、`acceptance-backend.sh`、`acceptance-db.sh` 各自 `source` 它。
-之前三个脚本各有一份几乎相同的 `ok/bad/assert`，而 `STRICT` 只写在家里那份里——改一处另两处不跟。
-`assert` 的 `!子串` 否定语义（`acceptance-db.sh` 原有、另两个没有）也一并收口到同一份。
+**四类结果必须分开计数**（`PASS` / `FAIL` / `SKIP` / `N/A`）：
+
+| 结果 | 含义 | `STRICT=1` 下 |
+|---|---|---|
+| `PASS` | 真跑过且断言成立 | 不变 |
+| `FAIL` | 跑过但不成立 | 不变 |
+| `SKIP` | **条件没到**（少一个环境变量 / 少一个低权限账号 / 缺 python3） | **改判 FAIL**，并写明缺哪一条 |
+| `N/A` | **设计上不存在这一格**（矩阵里对应 `—`） | 不变 |
+
+为什么非要有 `N/A`：http 没有"命令语义错 → `GENERIC`"这一格——403/404/500 都是 `status` 字段里的
+数据（§8.23，AGENTS §1.1）。它原先记 `SKIP`，于是给 http 一开 STRICT 就必然红：**把"设计性空缺"
+和"条件没给"混进一个类，两边都验不成**。分开之后，`SKIP: 0` 才能真正当作"一格没漏"的门禁。
+
+**一处实现，六处共用**：`PASS / FAIL / SKIP / N/A / section / assert / summary` 收进
+`scripts/lib-assert.sh`，`acceptance-mongo.sh`、`acceptance-backend.sh`、`acceptance-db.sh`、
+`acceptance-file.sh`、`acceptance-http.sh`、`acceptance-mq.sh` 各自 `source` 它。此前六个脚本各有
+一份几乎相同的 `ok/bad/assert`（`skip()` 更只有部分脚本才有、且都没有 STRICT），而 `STRICT` 只写在
+其中一个里——改一处另几处不跟。`assert` 的三条语义也一并收口：`!子串` 否定、stderr 进失败诊断
+（**不参与匹配**：目标系统原文必须在信封里）、stdout 必须单行。汇总恒打印四个数字，读日志的人
+不必猜这次有几种结果。
+
+**http 的 5.1 从 `SKIP` 改成重试**：SIGINT 有可能早于宿主装好 handler 到达（进程按默认动作退出、
+没有信封）。那是竞态，不是分类错误，所以重试最多 3 次；3 次仍早到才 `FAIL`——"重试里稳定复现的
+断言"才配在 STRICT 下当门禁，而"永远 SKIP"等于这条用例永远不算验过。
 
 **两个方向由 `scripts/acceptance-selfcheck.sh` 跑，缺一条等于没验**：
 
@@ -1665,18 +1685,52 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 | `mysql e2e` / `redis e2e` | 同上 | `MYSQL_*` / `REDIS_*` 同名两个 |
 | `mongo e2e` | `acceptance-mongo.sh` | `MONGO_ADMIN_DSN` |
 | `oracle` | `acceptance-backend.sh oracle` | `ORA_LOW_DSN ORA_BADAUTH_DSN` |
+| `e2e-file` | `acceptance-file.sh` | `SFTP_DENIED_DIR`（5.3 目录无权） |
+| `e2e-http` | `acceptance-http.sh`，**只有正向** | 无（见下） |
+| `e2e-mq` / `e2e-mq-security` | `acceptance-mq.sh` 五个 MODE，**只有正向** | 无（见下） |
 
-`acceptance-db.sh` 没有 SKIP 分支（它的 `SKIP` 恒为 0，靠结构而不是靠断言保证），所以不套自检——
-这条边界写在下面，不假装它也被验了。
+三条"只有正向"的理由各不同，都不假装它们有反向：
 
-**本机实测**（Windows + 本地 `mongod 7.0.14`；`acceptance-db.sh sqlite` 零依赖可跑）：
-自检包装输出 `acceptance-selfcheck ok: scripts/acceptance-mongo.sh｜正向 31 PASS / 0 SKIP；反向 30 PASS + 1 SKIP = 31`；
-`acceptance-db.sh sqlite` 走完 34 项 `PASS / 0 FAIL / SKIP: 0`（重构后行为不变，汇总多出 SKIP 列）。
-负例三条都红得住：`STRICT=1` 但缺 `MONGO_LOW_DSN` → 正向直接 `FAIL`（证明 STRICT 不是摆设）；
-`--unset` 一个不触发 SKIP 的变量 → `反向 SKIP 数 0 ≠ 缺的条件数 1`；反向把 SKIP 当失败写错 → 退出码非 0 被抓。
+- **http**：Linux 上它没有"条件没给"的格子——唯一固定空缺是 `N/A`（5.2），5.1 由重试兜住。没有可缺的条件，
+  反向那一趟无从构造（硬造一个假开关等于给脚本加测试后门）。
+- **mq**：缺凭据走 `${KAFKA_BROKERS:?}` / `${KAFKA_CA:?}` **硬失败**（退出 2），不是 SKIP——它没有 SKIP 分支。
+  加 `STRICT=1` 不是为了当下有格子被跳，而是防止以后有人补一个 `skip()` 就静默变成"验过"。
+- **`acceptance-db.sh`**：没有 SKIP 分支（`SKIP` 恒为 0，靠结构而不是靠断言保证），不套自检。
 
-**边界**：pg / mysql / redis / oracle 四条反向跑只在 CI 上有真后端，本机没有 docker，所以那四条是
-"CI 纪元"下的证据（§8.57 的断言逻辑本身由 mongo 与 sqlite 两例在本机验过）。
+**本机实测**（Windows + 本地 `mongod 7.0.14`；`acceptance-db.sh sqlite` 与 `acceptance-http.sh` 零依赖可跑）：
+
+- `acceptance-selfcheck ok: scripts/acceptance-mongo.sh｜正向 31 PASS / 0 SKIP；反向 30 PASS + 1 SKIP = 31`
+- `acceptance-db.sh sqlite`：`PASS: 34 / FAIL: 0 / SKIP: 0 / N/A: 0`（重构前后一致）
+- `acceptance-http.sh`（Windows）：`PASS: 13 / FAIL: 0 / SKIP: 1 / N/A: 1`——SKIP 是 5.1 的平台分支（Windows 无
+  `CTRL_C_EVENT` 可达路径），`N/A: 1` 是 5.2
+- 负例三条都红得住：`STRICT=1` 但缺 `MONGO_LOW_DSN` → 正向直接 `FAIL`（证明 STRICT 不是摆设）；
+  `STRICT=1 bash scripts/acceptance-http.sh` 在 Windows 上把平台 SKIP 判成 `FAIL: 1 / SKIP: 0` 并退出 1；
+  `--unset` 一个不触发 SKIP 的变量 → `反向 SKIP 数 0 ≠ 缺的条件数 1`；反向把 SKIP 当失败写错 → 退出码非 0 被抓。
+
+**CI 实测**：run `47646012950`（五后端：pg 19/0、mysql 19/0、redis 20/0、mongo 31/0、oracle 21/0，反向各少 1~2 格
+且等式全成立）。file / http / mq 三处接入后的 run 号见 §8.58。
+
+**边界**：pg / mysql / redis / oracle / file 五条反向跑要真后端（本机没有 docker、也没有可控 sshd），所以那五条是
+"CI 纪元"下的证据——自检包装本身的逻辑由 mongo 一例在本机逐条验过。
+
+### 8.58 断言原语收口到六个脚本（2026-12-06）
+
+§8.57 只把 `lib-assert.sh` 接进了三个 DB 脚本；`acceptance-file.sh` / `acceptance-http.sh` /
+`acceptance-mq.sh` 仍各自带一份实现，**file 与 http 的 `skip()` 连 STRICT 都没有**，也就是说那两条的
+SKIP 分支既没被执行过、也无法被判红。本轮补齐：
+
+| 脚本 | 改了什么 | 本机证据 | CI 证据 |
+|---|---|---|---|
+| `acceptance-file.sh` | 删本地 5 个原语，`source` lib；汇总改 `lib_summary` | 语法检查 / 结构不变（无 sshd 不跑） | `e2e-file` 走 selfcheck，正向 `SKIP: 0`、反向 `SKIP: 1` 且等式成立 |
+| `acceptance-http.sh` | 同上；5.2 由 `skip` 改 `na`；5.1 由 `skip` 改重试 3 次 | `PASS 13 / SKIP 1 / N/A 1`；`STRICT=1` 下平台 SKIP → `FAIL` | `e2e-http` 直接 `STRICT=1`，无反向 |
+| `acceptance-mq.sh` | 删本地 4 个原语，`source` lib；汇总补 SKIP / N/A 两列 | 语法检查（无 broker 不跑） | 五个 MODE 全加 `STRICT=1` |
+
+**为什么 file 能自检、http 与 mq 只有正向**：见 §8.57 的覆盖表及其后三条理由——"没有可缺的条件"和
+"缺条件走硬失败"都不是"验过了"，写清楚比补一个假开关诚实。
+
+**顺带修掉的一处失真**：`acceptance-mq.sh` 的汇总此前只打印 `PASS / FAIL` 两个数，SKIP 无处可看；
+现在六个脚本的汇总形状一致（`PASS / FAIL / SKIP / N/A`），任何一份日志都能用同一条 grep 对账。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：

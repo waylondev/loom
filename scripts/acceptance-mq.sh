@@ -66,34 +66,8 @@ TOPIC="loom-ci-$MODE"
 # 断言会变成在验别的步骤有没有污染（首跑就是这样红的）。topic 由 CI 预建。
 [[ "$MODE" == "kafka-paging" ]] && TOPIC="loom-ci-kafka-paging"
 
-pass=0; fail=0
-ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
-bad() {
-  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
-  fi
-}
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-
-# assert <desc> <want_exit> <want_substr> -- <cmd...>
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
-  local out code lines diag
-  out="$("$@" 2>"$WORK/last.err")"; code=$?
-  diag="$(tr '\n' ' ' < "$WORK/last.err" 2>/dev/null | head -c 300)"
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600) | stderr: $diag"; return
-  fi
-  if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600) | stderr: $diag"; return
-  fi
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
-}
+# 断言原语只有一份（scripts/lib-assert.sh）：ok / bad / skip / na / section / assert。
+source "$ROOT/scripts/lib-assert.sh"
 
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + mq-$DRIVER）"
@@ -452,7 +426,4 @@ if [[ "$out" == '{"envelope_version":1,'* ]]; then ok "6.2 信封首键 envelope
 if [[ "$out" == *'"instance":"app"'* && "$out" == *"\"plugin\":\"mq-$DRIVER\""* ]]; then ok "6.3 instance/plugin 定位"; else bad "6.3 定位字段" "$(printf '%s' "$out" | head -c 600)"; fi
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$MODE"
-printf '  PASS: %d\n  FAIL: %d\n' "$pass" "$fail"
-if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
-printf '\n\033[32m验收通过：mq-%s 与真实后端闭环（%s）\033[0m\n' "$DRIVER" "$MODE"
+lib_summary "$MODE" "验收通过：mq-$DRIVER 与真实后端闭环（$MODE）"

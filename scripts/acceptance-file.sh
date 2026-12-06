@@ -38,45 +38,8 @@ PLUGDIR="$WORK/plugins"
 PLUG_EXT=""
 [[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
 
-pass=0; fail=0
-ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
-# bad 同时在 Actions 上发 annotation：失败原因不必翻日志就能看见（job 日志需要登录）。
-bad() {
-  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
-  fi
-}
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-# skip：没有条件验的项，与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
-skipped=0
-skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
-
-# assert <desc> <want_exit> <want_substr> [<want_stderr_substr>] -- <cmd...>
-# 失败时把 stderr 一起带进 annotation —— 真后端失败的原因几乎总是写在 stderr。
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3
-  local wantserr=""
-  if [[ "${1:-}" != "--" ]]; then wantserr="$1"; shift; fi
-  [[ "${1:-}" == "--" ]] && shift
-  local out code lines err
-  out="$("$@" 2>"$WORK/last.err")"; code=$?
-  err="$(head -c 400 "$WORK/last.err" 2>/dev/null)"
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600) | stderr: $err"; return
-  fi
-  if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ -n "$wantserr" && "$err" != *"$wantserr"* ]]; then
-    bad "$desc" "stderr 缺少 '$wantserr' | stderr: $err"; return
-  fi
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
-}
+# 断言原语只有一份（scripts/lib-assert.sh）：ok / bad / skip / na / section / assert。
+source "$ROOT/scripts/lib-assert.sh"
 
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + file-sftp）"
@@ -301,7 +264,4 @@ out="$(L file list --instance app --path sub 2>/dev/null)"
 if [[ "$out" == *'"entries":[]'* ]]; then ok "7.2 目录已空"; else bad "7.2 目录已空" "$(printf '%s' "$out" | head -c 400)"; fi
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果（file-sftp）======\033[0m\n'
-printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
-if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
-printf '\n\033[32m验收通过：file-sftp 与真实 sshd 闭环\033[0m\n'
+lib_summary "file-sftp" "验收通过：file-sftp 与真实 sshd 闭环"
