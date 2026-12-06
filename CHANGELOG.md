@@ -2,6 +2,11 @@
 
 ## 未发布
 
+## v0.5.2 — 断言原语收成一份，验收结果分四类（2026-12-06）
+
+> 版本：宿主 `0.5.1` → `0.5.2`；插件零改动（12 个 module 版本不变）。
+> 没有新增能力，全部是**让"验过"这件事本身可被验证**。
+
 - **断言原语收口到六个脚本 + 结果分四类**：`acceptance-file.sh` / `acceptance-http.sh` /
   `acceptance-mq.sh` 删掉各自的 `ok/bad/assert/skip`，改 `source scripts/lib-assert.sh`（此前 file 与 http
   的 `skip()` 连 `STRICT` 都没有，等于那两条的 SKIP 分支既没被执行过、也无法判红）。`lib-assert.sh` 新增
@@ -27,6 +32,9 @@
   `scripts/` 的步骤所在 job 必须先 `actions/checkout`；用到 `$TAG`/`${TAG#v}` 的步骤必须有 `env: TAG`。
   两条都先写了负例验红（删 checkout / 删 env TAG 各报一次），否则第一版把判据写成字面量 `${TAG}`
   会对着 `${TAG#v}` 空跑成绿（09 §8.55、07 §3）。
+- **CI 实测**：run `47650942898` 16 job 全绿。`e2e-file` `acceptance-selfcheck ok`（正向 33 PASS / 0 SKIP；
+  反向 32 + 1 = 33）；`e2e-http` 以 `STRICT=1` 跑出 `PASS: 14 / SKIP: 0 / N/A: 1`，SIGINT 那条第 1 次即中；
+  `e2e-mq`（kafka 16 / paging 19 / mqtt 10）与 `e2e-mq-security`（kafka-sasl 18 / mqtt-auth 10）全部 `SKIP: 0`。
 
 
 ## v0.5.1 — 把"发版路径"和"最后一格错误码"都变成 CI 事实（2026-12-06）
