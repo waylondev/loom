@@ -13,6 +13,9 @@
   新 job 在 `windows-latest` 上跑 `acceptance-db.sh sqlite` 与 `acceptance-http.sh`。
   为让它真能跑，脚本侧补了三处平台差异：插件产物 `$PLUG_EXT`、`WORK` 走 `cygpath -m`
   （否则 `--home /d/...` 与 `--path /slow` 被 MSYS 双向改写）、`PY` 由 `PYTHON`/`python3`/`python` 解析。
+- **首跑红在 CI 自己的配置上**：`47601411683` 十三绿一红，`e2e real brokers` 的 4.5 拿到 `count:1`、
+  exit 0 —— CI 的 services kafka 与 `e2e-mq-security` 手写的 `server.properties` 都还开着自动建 topic
+  （只改了本机 fixture）。补上 `auto.create.topics.enable=false` 后 `9625f52` / `47602135298` 十四 job 全绿。
 - **Kafka 的 `1` 进 CI**：`mq partitions` 查未知 topic → `[3] Unknown Topic Or Partition` → exit 1 + 原文。
   前提是 broker 关掉 `auto.create.topics.enable`：开着的话元数据请求会顺手把 topic 建出来，
   这条路径永远走不到（实测 `consume` 退化成"窗口内没有消息"的 `ok:true`）。CI 两个 kafka 服务端都加了该配置，
