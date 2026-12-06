@@ -2150,7 +2150,7 @@ v0.4.8 之后剩下的清单里，四件不用拍板、也不用账号就能做�
 | # | 原来是什么 | 现在是什么 | 证据 |
 |---|---|---|---|
 | 1 | `mq groups --group` 的成员 / 逐分区 lag 只有真机记录，脚本里明写"新组名在 CI 里不稳定" | `acceptance-mq.sh` 加 `[E0:kafka] 4.4b`：先用固定组名真消费一批（JoinGroup + 提交位点），再 `groups --group` 断言 `member_count`/`offsets`/`lag`/`total_lag` 四个字段都在 | 本机 Kafka 4.4：16 PASS / 0 FAIL（含 4.4b） |
-| 2 | Kafka 的 `7` 只有真机（本机 StandardAuthorizer 手搓） | `e2e-mq-security` 的 broker 打开 `StandardAuthorizer` + `allow.everyone.if.no.acl.found=false`，`super.users` 只放基础设施（`ANONYMOUS` 管管理口、`loom` 管正常读写），SCRAM 用户显式灌 ACL，另加一个"凭据对、ACL 没有"的 PLAIN 用户；`acceptance-mq.sh` 加 `[E7:kafka] 2.4` | CI `e2e-mq-security`（待本轮 run） |
+| 2 | Kafka 的 `7` 只有真机（本机 StandardAuthorizer 手搓） | `e2e-mq-security` 的 broker 打开 `StandardAuthorizer` + `allow.everyone.if.no.acl.found=false`，`super.users` 只放基础设施（`ANONYMOUS` 管管理口、`loom` 管正常读写），SCRAM 用户显式灌 ACL，另加一个"凭据对、ACL 没有"的 PLAIN 用户；`acceptance-mq.sh` 加 `[E7:kafka] 2.4` | CI `47608266870` 的 `e2e-mq-security`：2.4 PASS（exit 7 + `[29] Topic Authorization Failed` 原文），18 PASS / 0 FAIL |
 | 3 | 插件 module 内没有出参 golden（`docs/10` 自认"部分完成"） | `plugins/db-file/golden_test.go`：`buildManifest()` 抽成唯一构造点，测试对每个能力真 Invoke，**双向**断言 required 键齐全、result 无未声明键、声明件无死成员（`limit` 那类死参数的形状） | 本机 `go test ./plugins/db-file` 绿；变异验证：给 `db.schema` 的 schema 加一个 `views` → 红（"声明了 views，但没有任何用例产出过它"） |
 | 4 | fuzz 只有 `pathroot` 一个目标 60s | 四个纯函数不变量：`pathroot.Within` / `types.Canonical` / `config.ParsePluginRef` / `registry.Manifest.Validate`，各 45s | 本机各跑 10–15s 无失败：Canonical 399k execs、ParsePluginRef 146k、ManifestValidate 277k |
 
@@ -2160,6 +2160,12 @@ v0.4.8 之后剩下的清单里，四件不用拍板、也不用账号就能做�
 在此之前 broker 回 `[16] Not Coordinator For Group` —— 插件如实映射成 `CONNECT_FAILED(5)`（分类正确）。本机实测：
 3 次×2s 的重试窗口**不够**，broker 热了之后一次就过。所以脚本改成 8 次×5s，并在每次失败时打印失败码，
 而不是把断言放松成"允许失败"。这条和 4.5 一样：**断言依赖的环境前提也要写下来，否则下一个红会看起来像随机。**
+
+CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
+`（4.4b 预热第 1 次：exit=5 "[15] Group Coordinator Not Available"）`，第 2 次起 PASS。
+没有这段重试，同一条断言会在 CI 上随机红，而"随机红"最后一定会被改成"允许失败"——那就等于没有这条断言。
+同 run：`e2e real brokers` 的 kafka 段 16 PASS、kafka-paging 19 PASS，`e2e-mq-security` 18 + 10 PASS，
+`fuzz smoke` 四个目标各 45s 全 ok。
 
 ## v0.4.8 补掉的三格（2026-12-06，已发版 `v0.4.8`）
 
