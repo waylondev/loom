@@ -1632,6 +1632,31 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 **缺条件不冒充**：没有 `MONGO_ADMIN_DSN`、或服务端没开 `enableTestCommands`（`configureFailPoint` 被拒），
 脚本输出 `SKIP` 并写明是哪一条缺，不会因为"跑不出超时"就记 PASS。
 
+### 8.57 `SKIP` 本身也要被验：`STRICT=1` + 缺条件反向跑（2026-12-06）
+
+**问题**：验收脚本里 `SKIP` 是"环境没给"和"能力有缺口"的混口——脚本不打 SKIP 就 PASS 不了，但
+**SKIP 分支本身从没被执行过**。一个拼错的环境变量（`MONGO_ADMIN_DSN` 写成 `MONGO_ADMIN`）会让某格
+永远 SKIP，而汇总照样打印"验收通过"，报告里再被抄成"已验证"。这类错误骗不了 CI，但骗得过读日志的人。
+
+**改法（两条腿，缺一条等于没验）**：
+
+| 方向 | 做法 | 断言 |
+|---|---|---|
+| 正向 | `STRICT=1 bash scripts/acceptance-mongo.sh` | 条件齐备时 `SKIP: 0`；`skip()` 在 STRICT 下改为 **FAIL**（并写明缺哪一条），所以"该跑的被跳过"必然红 |
+| 反向 | `env -u MONGO_ADMIN_DSN` 再跑一遍 | 必须出现 `SKIP 4.5.2`、原因含 `未提供 MONGO_ADMIN_DSN`、`SKIP: 1`、退出码 0（SKIP 不是失败），且**不得**出现 `PASS [E6:mongo]` |
+
+两条都在 `e2e-backends` 的同一个 `mongo e2e` 步骤里跑（一次 push 两遍脚本，代价约 60s）。
+没有写"`PASS` 应等于 31"这种魔法数：那是同一事实在两处表达，加一条断言就要改 CI；
+改为按语义核 `E6/E7/E5` 三个标签都是 PASS 行（日志先去掉 ANSI 转义，否则 `PASS [E6` 会因颜色码漏匹配）。
+
+**四条行为本机各跑过一遍**（不是只跑正向）：全条件 `STRICT=1` → `31 / 0 / 0` 通过；
+去掉 `MONGO_ADMIN_DSN` → `30 / 0 / 1`、退出 0、原因写明缺哪条；
+`STRICT=1` 同时去掉 `MONGO_ADMIN_DSN` → `FAIL: 1`、退出 1（证明 STRICT 不是摆设）；
+`STRICT=1` 下 `skip()` 输出的确实是 `FAIL ... STRICT：条件齐备时不该 SKIP（…）`。
+
+**边界**：目前只有 `acceptance-mongo.sh` 有 `STRICT`。`acceptance-backend.sh` / `acceptance-db.sh` 的
+SKIP 分支仍是"写了但没被执行过"，这条同样值得抄过去，但那是另一轮的改动（同一套 `skip()` 语义、逐后端反向跑）。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
