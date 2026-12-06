@@ -2,10 +2,12 @@
 
 ## 未发布
 
-- **`SKIP` 也要被验**：`acceptance-mongo.sh` 加 `STRICT=1`（条件齐备时 SKIP 即 FAIL），CI 的 `mongo e2e`
-  同一步跑两遍——正向 `STRICT=1` 断言 `SKIP: 0`，反向 `env -u MONGO_ADMIN_DSN` 断言"必须 SKIP、写明缺哪条、
-  不得报 PASS、退出码 0"。理由：`SKIP` 是"环境没给"与"能力有缺口"的混口，拼错一个变量名会让某格永远跳过，
-  而汇总照样写"验收通过"（09 §8.57）。
+- **`SKIP` 也要被验（扩到全部后端）**：`PASS/FAIL/SKIP/assert` 收进 `scripts/lib-assert.sh`（三个
+  `acceptance-*.sh` 共用一份，`STRICT` 语义与 `!子串` 否定断言不再各写一遍）；新增
+  `scripts/acceptance-selfcheck.sh` 跑两个方向——正向 `STRICT=1`（一格都不许 SKIP）、反向
+  `--unset <VAR>`（必须 SKIP、退出码仍 0），并核结构不变量 `反向 PASS+SKIP == 正向 PASS`
+  （比"PASS 应等于 31"这种魔法数更难过期）。CI 里 pg / mysql / redis / mongo / oracle 五个后端
+  的步骤全部改走它，都在现成 job 内，没有新增 job。`acceptance-db.sh` 无 SKIP 分支，不套自检（09 §8.57）。
 - **`release-dryrun` 扩到 windows/amd64（原生两档）**：smoke 会**执行**包内宿主跑 `loom version`，
   交叉编译的产物在别的 runner 上跑不了，所以按 goos 分档——`linux/amd64 @ ubuntu`、`windows/amd64 @ windows`
   （`.exe` + Git-bash 分支，与 linux 的 tar 路径不是同一条；v0.5.0 那次正是本地重打 windows 包才发现差异）。

@@ -13,59 +13,23 @@
 #
 # 退出码：0 全通过；1 有失败。
 #
-# STRICT=1：**SKIP 也算失败**。用途是让 CI 断言"条件齐备时一格都没被跳过"——
-# 否则一个拼错的环境变量会让某个格子永远 SKIP，而汇总仍写"验收通过"。
-# 反向那条（条件缺失时必须 SKIP 并写明原因）由 CI 用 `env -u MONGO_ADMIN_DSN` 跑一遍验证。
+# STRICT=1：**SKIP 也算失败**（语义与实现同在 scripts/lib-assert.sh，三个验收脚本共用）。
+# 用途是让 CI 断言"条件齐备时一格都没被跳过"——否则一个拼错的环境变量会让某格永远 SKIP，
+# 而汇总仍写"验收通过"。反向那条（条件缺失时必须 SKIP 并写明原因）由 CI 用
+# `env -u MONGO_ADMIN_DSN` 跑一遍验证（09 §8.57）。
 set -uo pipefail
-
-STRICT="${STRICT:-}"
 
 DSN="${MONGO_DSN:?需要 MONGO_DSN，如 mongodb://127.0.0.1:27017/loom_ci}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
+source "$ROOT/scripts/lib-assert.sh"
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 export CGO_ENABLED=0
 
 WORK="$ROOT/dist/acceptance-mongo"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
-
-pass=0; fail=0; skipped=0
-ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-48s %s\n' "$1" "${2:-}"; }
-bad() {
-  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-48s %s\n' "$1" "$2"
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
-  fi
-}
-# skip：条件不齐时如实标 SKIP 并写明缺哪一条；STRICT=1 下改为 FAIL——
-# 那是"本该提供的条件没到"，不是"环境不支持"，两者不能混。
-skip() {
-  if [[ -n "$STRICT" ]]; then
-    bad "$1" "STRICT：条件齐备时不该 SKIP（${2:-}）"; return
-  fi
-  skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-48s %s\n' "$1" "${2:-}"
-}
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-
-# assert <desc> <want_exit> <want_substr> -- <cmd...>
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
-  local out code lines
-  out="$("$@" 2>/dev/null)"; code=$?
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
-}
 
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + db-mongo）"
@@ -279,7 +243,4 @@ assert "7.1 清空集合（显式 filter {}）" 0 '"affected":3' -- \
   L db write --instance app --collection items --op delete --many --filter '{}'
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$BACKEND"
-printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
-if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
-printf '\n\033[32m验收通过：db-mongo 与真实 MongoDB 闭环\033[0m\n'
+lib_summary "$BACKEND" "验收通过：db-mongo 与真实 MongoDB 闭环"

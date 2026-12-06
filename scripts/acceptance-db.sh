@@ -32,40 +32,9 @@ BIN="$WORK/loom$EXE"
 PLUGDIR="$WORK/plugins"
 DBFILE="$WORK/app.db"
 
-pass=0; fail=0
-ok()   { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-50s %s\n' "$1" "${2:-}"; }
-bad()  { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-50s %s\n' "$1" "$2"
-         # CI 下同时发 check-run annotation：job 日志下载要 token，annotation 匿名可读
-         [[ -n "${GITHUB_ACTIONS:-}" ]] && printf '::error::%s | %s\n' "$1" "$2"
-         return 0; }
-
-# assert <desc> <want_exit> <want_substr> -- <cmd...>
-# want_substr 以 '!' 开头表示"必须不含该子串"
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
-  local out code lines
-  out="$("$@" 2>/dev/null)"; code=$?
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 150)"; return
-  fi
-  if [[ -n "$want" ]]; then
-    if [[ "$want" == !* ]]; then
-      if [[ "$out" == *"${want#!}"* ]]; then
-        bad "$desc" "must NOT contain '${want#!}' | $(printf '%s' "$out" | head -c 150)"; return
-      fi
-    elif [[ "$out" != *"$want"* ]]; then
-      bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 150)"; return
-    fi
-  fi
-  # 协议：stdout 必须是单行 JSON（wc -l 为 0 表示无换行结尾，即单行）
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 74)"
-}
-
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+# PASS/FAIL/SKIP/section/assert 统一在 scripts/lib-assert.sh（三个验收脚本共用一份）：
+# assert 的 `!子串` 否定语义也随之一份——本脚本原有这条，另两个脚本没有，合并后三处一致。
+source "$ROOT/scripts/lib-assert.sh"
 
 # ---------- 准备 ----------
 section "0. 构建（宿主 + 插件）"
@@ -199,9 +168,6 @@ out="$(L db write --instance app --force --sql "SELECT 1" 2>/dev/null)"
 if [[ "$out" == *'"command":"db.write"'* ]]; then ok "F3 cobra 兜底错误信封 command 正确"; else bad "F3 兜底信封 command" "$(printf '%s' "$out" | head -c 150)"; fi
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果 ======\033[0m\n'
-printf '  PASS: %d\n  FAIL: %d\n' "$pass" "$fail"
-if [[ "$fail" -gt 0 ]]; then
-  printf '\n\033[31m验收未通过\033[0m\n'; exit 1
-fi
-printf '\n\033[32m验收通过：loom 可作为完整 DB 客户端（模式 %s）\033[0m\n' "$MODE"
+# 汇总也走共享 lib：三个数字一起打（本脚本没有 SKIP 分支，但"没验"要能被看见，
+# 不能因为"这个脚本用不到"就把那一列省掉——读报告的人看不出是 0 还是没有）。
+lib_summary "$MODE" "验收通过：loom 可作为完整 DB 客户端（模式 $MODE）"

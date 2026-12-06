@@ -26,6 +26,7 @@ esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
+source "$ROOT/scripts/lib-assert.sh"
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 export CGO_ENABLED=0
 
@@ -33,38 +34,7 @@ WORK="$ROOT/dist/acceptance-$DRIVER"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
 
-pass=0; fail=0
-ok()  { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %-46s %s\n' "$1" "${2:-}"; }
-# bad 同时在 GitHub Actions 上发一条 annotation：CI 里失败原因不必翻日志就能看见
-# （Actions 只对 ::error:: 行做标注，普通 stdout 要登录后才能读）。
-bad() {
-  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-46s %s\n' "$1" "$2"
-  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    printf '::error title=%s::%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\n' ' ' | head -c 1000)"
-  fi
-}
-# skip：没有条件验的项。与 PASS/FAIL 分开计数——"没验"不许冒充"验过"。
-skipped=0
-skip() { skipped=$((skipped+1)); printf '  \033[33mSKIP\033[0m %-46s %s\n' "$1" "${2:-}"; }
-section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
-
-# assert <desc> <want_exit> <want_substr> -- <cmd...>
-assert() {
-  local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
-  local out code lines
-  out="$("$@" 2>/dev/null)"; code=$?
-  lines="$(printf '%s' "$out" | wc -l | tr -d ' ')"
-  if [[ "$code" != "$want_exit" ]]; then
-    bad "$desc" "exit=$code want=$want_exit | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ -n "$want" && "$out" != *"$want"* ]]; then
-    bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 600)"; return
-  fi
-  if [[ "$lines" != "0" ]]; then
-    bad "$desc" "stdout 非单行（$lines 行）"; return
-  fi
-  ok "$desc" "$(printf '%s' "$out" | head -c 70)"
-}
+# PASS/FAIL/SKIP/assert 与 STRICT 语义统一在 scripts/lib-assert.sh（三个验收脚本共用一份）。
 
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + db-$DRIVER）"
@@ -374,7 +344,4 @@ else
 fi
 
 # ---------- 汇总 ----------
-printf '\n\033[1m====== 结果（%s）======\033[0m\n' "$DRIVER"
-printf '  PASS: %d\n  FAIL: %d\n  SKIP: %d\n' "$pass" "$fail" "$skipped"
-if [[ "$fail" -gt 0 ]]; then printf '\n\033[31m验收未通过\033[0m\n'; exit 1; fi
-printf '\n\033[32m验收通过：db-%s 与真实后端闭环\033[0m\n' "$DRIVER"
+lib_summary "$DRIVER" "验收通过：db-$DRIVER 与真实后端闭环"
