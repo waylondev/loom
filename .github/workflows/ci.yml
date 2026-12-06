@@ -294,8 +294,19 @@ jobs:
   #   release-package.sh（宿主 + 全部插件同包）→ release-smoke.sh（解包、版本注入、体积、插件齐不齐、哈希）
   # 断言本体只有一份（scripts/release-smoke.sh），release.yml 调的是同一个文件。
   release-dryrun:
-    name: release dryrun (package + smoke)
-    runs-on: ubuntu-latest
+    name: release dryrun (${{ matrix.goos }}/${{ matrix.goarch }})
+    strategy:
+      fail-fast: false
+      # 为什么给 windows 单独一档：`release-smoke.sh` 会**执行**包内宿主跑 `loom version`，
+      # 交叉编译出来的 darwin/windows 二进制在 ubuntu 上跑不了，所以"原生跑得起来"只能在
+      # 对应 runner 上证。linux 走 tar 的常规路径，windows 走的是 `.exe` + Git-bash 的分支
+      # （v0.5.0 那次正是本地重打 windows 包才发现差异）。darwin 交叉档在这里做不到，
+      # 仍只在 tag 流程的原生 macos runner 上验——这条边界写进 09 §8.55。
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest }
+          - { goos: windows, goarch: amd64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -304,12 +315,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: package (linux/amd64) → smoke
+      - name: package (${{ matrix.goos }}/${{ matrix.goarch }}) → smoke
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/release-package.sh 0.0.0-dryrun linux amd64 dist/dryrun
-          bash scripts/release-smoke.sh dist/dryrun/loom-0.0.0-dryrun-linux-amd64.tar.gz
+          out="dist/dryrun/${{ matrix.goos }}-${{ matrix.goarch }}"
+          bash scripts/release-package.sh 0.0.0-dryrun "${{ matrix.goos }}" "${{ matrix.goarch }}" "$out"
+          bash scripts/release-smoke.sh "$out/loom-0.0.0-dryrun-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz"
 
   # 真实消息后端：Kafka（KRaft 单节点容器）+ MQTT（匿名 mosquitto 容器）。
   # 里程碑 M3 时 Kafka/MQTT 只有单测，这条 job 把"真连真发真收"纳入门禁（09 §8.3 剩余缺口）。

@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- **`release-dryrun` 扩到 windows/amd64（原生两档）**：smoke 会**执行**包内宿主跑 `loom version`，
+  交叉编译的产物在别的 runner 上跑不了，所以按 goos 分档——`linux/amd64 @ ubuntu`、`windows/amd64 @ windows`
+  （`.exe` + Git-bash 分支，与 linux 的 tar 路径不是同一条；v0.5.0 那次正是本地重打 windows 包才发现差异）。
+  darwin 两档仍只在 tag 流程的原生 macos runner 上验，这条边界写进 09 §8.55、07 §3。
 - **`TestWorkflowJobWiring`：把"job 装配"也变成门禁**。v0.5.1 首发失败（publish 缺 checkout → `exit 127`）
   那类错误 `release-dryrun` 结构上照不到，于是加一条静态契约测试（跑在 `build-vet-test`）：`run:` 引用
   `scripts/` 的步骤所在 job 必须先 `actions/checkout`；用到 `$TAG`/`${TAG#v}` 的步骤必须有 `env: TAG`。
