@@ -110,6 +110,15 @@ EOF
 fi
 L() { "$BIN" --home "$WORK" "$@"; }
 
+# matrix-backends: pg mysql oracle redis
+# 标签 [E<码>:$BACKEND] 里用哪个后端名，由这里决定（矩阵的列名是唯一词表）。
+case "$DRIVER" in
+  postgres) BACKEND=pg ;;
+  mysql)    BACKEND=mysql ;;
+  oracle)   BACKEND=oracle ;;
+  redis)    BACKEND=redis ;;
+esac
+
 # ---------- 1. 就绪（仅 Oracle：容器端口通 ≠ 实例可查询，首次启动 2–3 分钟） ----------
 if [[ "$DRIVER" == "oracle" ]]; then
   section "1. 等待 Oracle 实例就绪（最多 300s）"
@@ -130,12 +139,12 @@ fi
 section "2. 读通道"
 if [[ "$DRIVER" == "redis" ]]; then
   L db write --instance app --sql "SET lo:ci hello" >/dev/null 2>&1
-  assert "[E0] 2.1 GET 读回" 0 '"rows":[["hello"]]' -- L db query --instance app --sql "GET lo:ci"
+  assert "[E0:$BACKEND] 2.1 GET 读回" 0 '"rows":[["hello"]]' -- L db query --instance app --sql "GET lo:ci"
 elif [[ "$DRIVER" == "oracle" ]]; then
-  assert "[E0] 2.1 SELECT 1 FROM DUAL → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL"
+  assert "[E0:$BACKEND] 2.1 SELECT 1 FROM DUAL → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL"
   assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL WHERE 1=0"
 else
-  assert "[E0] 2.1 SELECT 1 → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one"
+  assert "[E0:$BACKEND] 2.1 SELECT 1 → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one"
   assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 WHERE 1=0"
 fi
 
@@ -193,7 +202,7 @@ section "4.5 错误分类（类别只由驱动类型决定）"
 if [[ "$DRIVER" == "redis" ]]; then SYNTAX_SQL="SET onlykey"; else SYNTAX_SQL="SELEC 1"; fi
 out="$(L db write --instance app --sql "$SYNTAX_SQL" 2>/dev/null)"; code=$?
 if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* ]]; then
-  ok "[E1] 4.5.1 语义错 → exit 1 GENERIC"
+  ok "[E1:$BACKEND] 4.5.1 语义错 → exit 1 GENERIC"
 else
   bad "4.5.1 语义错 → exit 1 GENERIC" "exit=$code | $(printf '%s' "$out" | head -c 500)"
 fi
@@ -215,7 +224,7 @@ if [[ -n "$SLOW_SQL" ]]; then
   out="$(L "${SLOW_VERB[@]}" --instance app --sql "$SLOW_SQL" --timeout 1s 2>/dev/null)"; code=$?
   dt=$(( $(date +%s) - t0 ))
   if [[ "$code" == "6" && "$out" == *'"code":"TIMEOUT"'* ]]; then
-    ok "[E6] 4.5.2 慢语句 + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt}s"
+    ok "[E6:$BACKEND] 4.5.2 慢语句 + --timeout 1s → exit 6 TIMEOUT" "耗时 ${dt}s"
   else
     bad "4.5.2 超时 → exit 6 TIMEOUT" "exit=$code 耗时=${dt}s | $(printf '%s' "$out" | head -c 500)"
   fi
@@ -234,7 +243,7 @@ if [[ -n "$LOW_DSN" ]]; then
   esac
   out="$(L "${AUTHZ_VERB[@]}" --instance low --sql "$AUTHZ_SQL" 2>/dev/null)"; code=$?
   if [[ "$code" == "7" && "$out" == *'"code":"AUTHORIZATION_FAILED"'* ]]; then
-    ok "[E7] 4.5.3 授权拒绝 → exit 7 AUTHORIZATION_FAILED"
+    ok "[E7:$BACKEND] 4.5.3 授权拒绝 → exit 7 AUTHORIZATION_FAILED"
   else
     bad "4.5.3 授权拒绝 → exit 7" "exit=$code | $(printf '%s' "$out" | head -c 500)"
   fi
@@ -247,7 +256,7 @@ if [[ -n "$BAD_DSN" ]]; then
   if [[ "$DRIVER" == "oracle" ]]; then PROBE_SQL2="SELECT 1 AS one FROM DUAL"; else PROBE_SQL2="SELECT 1"; fi
   out="$(L db query --instance badauth --sql "$PROBE_SQL2" 2>/dev/null)"; code=$?
   if [[ "$code" == "5" && "$out" == *'"code":"CONNECT_FAILED"'* ]]; then
-    ok "[E5] 4.5.4 口令错 → exit 5 CONNECT_FAILED"
+    ok "[E5:$BACKEND] 4.5.4 口令错 → exit 5 CONNECT_FAILED"
   else
     bad "4.5.4 口令错 → exit 5" "exit=$code | $(printf '%s' "$out" | head -c 500)"
   fi
