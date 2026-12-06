@@ -289,6 +289,28 @@ jobs:
           /tmp/loom plugin build --dir "$work/smoke"
           /tmp/loom plugin check --dir "$work/smoke" --strict
           GOWORK=off GOSUMDB=off go test ./...
+  # 发版路径的合并前演练：release.yml 只在打 tag 时跑，于是"打包脚本/解包断言坏了"
+  # 只有在发布当天才暴露（代价是重打一个 tag）。这里用同一条脚本链在每次 push 上跑一遍：
+  #   release-package.sh（宿主 + 全部插件同包）→ release-smoke.sh（解包、版本注入、体积、插件齐不齐、哈希）
+  # 断言本体只有一份（scripts/release-smoke.sh），release.yml 调的是同一个文件。
+  release-dryrun:
+    name: release dryrun (package + smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: package (linux/amd64) → smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release-package.sh 0.0.0-dryrun linux amd64 dist/dryrun
+          bash scripts/release-smoke.sh dist/dryrun/loom-0.0.0-dryrun-linux-amd64.tar.gz
+
   # 真实消息后端：Kafka（KRaft 单节点容器）+ MQTT（匿名 mosquitto 容器）。
   # 里程碑 M3 时 Kafka/MQTT 只有单测，这条 job 把"真连真发真收"纳入门禁（09 §8.3 剩余缺口）。
   e2e-mq:

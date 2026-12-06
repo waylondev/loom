@@ -73,9 +73,10 @@ loom/  (module github.com/waylondev/loom)
 | `e2e-windows` | `windows-latest` + `scripts/acceptance-db.sh sqlite`（零外部依赖的文件库全口径 34 项）+ `scripts/acceptance-http.sh`。存在的理由：windows/macos 原先只跑 build/vet/单测，**插件发现按 `<binary>.exe`、Git-Bash 把 `--path /slow` 改写成 `D:/Program Files/Git/slow`** 这类问题只有真跑才暴露。平台差异记 SKIP 不记 FAIL：`5.1 请求飞行中 SIGINT` 在 Windows 下 MSYS 的 `kill -INT` 不是控制台 CTRL_C 事件，无法复现优雅取消（由 ubuntu job 覆盖） |
 | `plugin-scaffold` | `loom plugin init` 生成骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`；骨架建在仓库外，SDK 用仓库内 `sdk/` 的 replace 解析（只验证 init/build/check 工具链本身；外部作者独立开发需已发布的 `loom-sdk` module）|
 | `plugin-scaffold-external` | 取仓库里**最新的 `sdk/v*` tag** 作为 SDK module 版本（`fetch-depth: 0` 后 `git tag --sort=-v:refname`），把它写进 `plugin init` 骨架的 `require` 后 `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走公网代理取已发布代码：这是外部作者的真实路径（ADR-057）；新 tag 在 sumdb 有收录延迟，故 job 内 `GOSUMDB=off`（做的是"取得到、编得过"的可用性验证，不是供应链门禁）。无任何 `sdk/v*` tag 时直接失败并出 annotation |
+| `release-dryrun` | 把 `release.yml` 的那条链在每次 push 上跑一遍：`scripts/release-package.sh 0.0.0-dryrun linux amd64` → `scripts/release-smoke.sh <tarball>`（解包、`loom version` 与文件名版本相等、stdout 单行、宿主体积 <10MB、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物逐字相符）。存在的理由：发版断言原先只写在 `release.yml` 里，**只有打 tag 那天才第一次执行**，写错一个正则的代价是重打一个 tag（09 §8.55） |
 | `release` | tag `v*` 触发：五平台打包（宿主 + 12 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `e2e-mq` / `e2e-mq-security` / `e2e-backends` / `e2e-file` / `e2e-http` / `e2e-windows` / `e2e-oracle` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `release-dryrun` / `e2e-mq` / `e2e-mq-security` / `e2e-backends` / `e2e-file` / `e2e-http` / `e2e-windows` / `e2e-oracle` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2），其断言本体由 `release-dryrun` 在合并前覆盖。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.2 发布（tag `v*`）：宿主与插件同包
@@ -87,7 +88,7 @@ loom/  (module github.com/waylondev/loom)
 | 触发 | `ci.yml` 在 `main` 绿之后打 tag `vX.Y.Z`；`release.yml` 由 tag 触发（不是由 merge 触发） |
 | 打包 | `scripts/release-package.sh [version] [goos] [goarch] [outdir]`：构建宿主（`-X internal/cli.version=<tag>`）与全部插件，产出 `loom-<v>-<os>-<arch>.tar.gz` + `.sha256`；插件二进制名取自插件 `main.go` 的 `kind`/`driver` 常量（唯一事实源，与 06 §3 完整性校验同名） |
 | 矩阵 | linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64（`CGO_ENABLED=0`，交叉编译即可） |
-| 自检 | 本平台原生可执行的一档跑 `loom version` 断言版本注入等于 tag；发布前再解包 linux/amd64、断言 `loom version` 与插件数量 ≥10 |
+| 自检 | 断言本体在 `scripts/release-smoke.sh`（版本注入 == 文件名版本、stdout 单行、体积 <10MB、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物相符）；`release.yml` 在 publish 前对 linux/amd64 产物调它，`ci.yml` 的 `release-dryrun` 每次 push 调同一份 |
 | 产物 | GitHub Release 附 5 个 tar.gz + `SHA256SUMS.txt`（由各平台 `.sha256` 汇总排序） |
 | 本地复现 | `make release` / `task release` / 直接 `bash scripts/release-package.sh`（无参数 = 当前平台 + `internal/cli/misc.go` 里的版本） |
 | SDK 模块 tag | SDK 是独立 module（`github.com/waylondev/loom/sdk`，ADR-056 已对齐托管地址），单独打 `sdk/vX.Y.Z` tag（本次 `sdk/v0.3.0`），不产二进制、不参与宿主版本号。它现在是**真的可用分发点**：`go get github.com/waylondev/loom/sdk@v0.3.0` 可解析（09 §8.25）。宿主与第一方插件仍以二进制分发，`go install` 不是受支持的安装路径 |

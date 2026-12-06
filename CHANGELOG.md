@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+- **发版路径进 CI**：`release.yml` 里的解包断言抽成 `scripts/release-smoke.sh`（版本注入 == 文件名版本、
+  stdout 单行、体积 <10MB、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物相符），
+  `release.yml` 与新的 `ci.yml` job `release-dryrun` 调同一份；后者每次 push 打一个 linux/amd64 包并跑断言，
+  于是"打包/断言写错"不再等到打 tag 才暴露。边界如实写：它只覆盖 linux/amd64，五平台矩阵仍只在 tag 流程里（09 §8.55）。
+
 ## v0.5.0 — 第五个 db 驱动：`db:mongo`（文档库）（2026-12-06）
 
 > 版本：宿主 `0.4.10` → `0.5.0`；新增插件 module `plugins/db-mongo`（`0.1.0`）。
