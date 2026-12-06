@@ -1220,6 +1220,23 @@ instances:
 - **验证**：`sdk/types` 的 `TestCtxCode` / `TestCtxCodeOf` 钉判定本身（含"DeadlineExceeded 不得判成 CONNECT_FAILED"这条 ADR-077 回归点）；插件侧原有表驱动（deadline → 6）继续跑，各加一行 canceled → 1；`mq-kafka` 新增 `TestCtxCutShort` 盯 `describeGroups` 的等待分支（修复前必红）。
 - **代价**：`sdk` 导出面 +2 个函数（契约变更，03 与 docs/02 同步登记）。`db` 侧的取消从 `GENERIC(1)` 变成 `CANCELLED(1)`——退出码不变，只让信封说清是谁打断的。
 
+### ADR-080（记录性）`rowsToResult` 在四个 db 驱动里各有一份 —— 这是架构允许的重复，不是待办
+
+- **现象**：`db-file` / `db-postgres` / `db-mysql` / `db-oracle` 各有一个把 `*sql.Rows` 转成
+  `{columns, rows, row_count, truncated}` 的同名函数，实现几乎逐字相同（差异只有 `db-file` 的
+  `modernc.org/sqlite` 返回类型与 `affected` 取法）。
+- **为什么不归并**：AGENTS.md §3 的不变量是**插件之间互不依赖**、`sdk/types` 只放纯类型与判定。
+  把 `rowsToResult` 提到 `sdk` 会做两件这个项目不做的事：① 让 SDK 依赖 `database/sql`（它现在不依赖任何
+  标准库之外的 I/O 类型，是"零依赖类型面"的一部分）；② 让宿主与 SDK 拥有"某一类插件的实现细节"。
+  第三个重复点出现时的规则是"归并到共享面"，但共享面的边界由依赖方向决定，而不是由重复次数决定——
+  这里能选的位置只有 SDK，而 SDK 不是它该去的地方。
+- **代价与兜底**：四份实现可能各自漂移。兜底不是"靠人记得"，而是**行为断言**：
+  `acceptance-db.sh`（sqlite）与 `acceptance-backend.sh`（pg/mysql/oracle）对同一组
+  `--max-rows` / `truncated` / 多语句 `affected` 给出同形状断言（v0.4.8 补齐），
+  `TestQueryMaxRows`（db-file）钉住离线可跑的那份。漂移会先让断言红，而不是等 agent 解析失败。
+- **何时重审**：第五个 db 驱动出现，或 SDK 决定引入 `database/sql`（例如提供"连接池"级能力）时。
+  两者都会改变上面的判断。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

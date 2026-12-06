@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.4.9 — 清单里能推进的四件（2026-12-06）
+
+> 版本：宿主 `0.4.8` → `0.4.9`（只有版本常量）；插件无改动（`db-file` 只多了一个 golden 测试与一次纯重构）。
+> 同时补发 `v0.4.7` / `v0.4.8` 两个此前只合 main、没打 tag 的版本。
+
+- **`mq groups --group` 进 CI**（原来只有真机记录）：`acceptance-mq.sh` 加 `[E0:kafka] 4.4b`——先用固定组名
+  真消费一批（JoinGroup + 提交位点），再断言详情里 `member_count`/`offsets`/`lag`/`total_lag` 四个字段都在。
+  过程中撞到一条时序真相：全新 broker 上第一次组操作要懒创建 `__consumer_offsets`，在此之前 broker 回
+  `[16] Not Coordinator For Group`（插件如实映射成 5）。**3 次×2s 的重试窗口不够**，改成 8 次×5s 并打印每次失败码，
+  而不是把断言放松成"允许失败"。
+- **Kafka 的 `7` 进 CI**：`e2e-mq-security` 的 broker 打开 `StandardAuthorizer` + `allow.everyone.if.no.acl.found=false`，
+  `super.users` 只给基础设施（`ANONYMOUS` 管管理口、`loom` 管正常读写），SCRAM 用户显式灌 ACL，
+  新增一个"凭据对、ACL 没有"的 PLAIN 用户；脚本加 `[E7:kafka] 2.4`（`TOPIC_AUTHORIZATION_FAILED` → exit 7 + 原文）。
+- **插件侧出参 golden 门禁**（`docs/10` 长期自认"部分完成"）：`plugins/db-file/golden_test.go` 对每个能力真 Invoke，
+  **双向**断言——required 键齐全、result 无未声明键、声明件里没有"从没产出过"的死成员（`limit` 那类死参数的形状）。
+  为让声明只有一份，`main.go` 抽出 `buildManifest()`。变异验证：给 `db.schema` 的 schema 加一个 `views` → 红。
+- **fuzz 从 1 个目标变 4 个**：`internal/pathroot`（路径边界）、`sdk/types`（`Canonical` 可序列化且幂等）、
+  `internal/config`（`ParsePluginRef` 不放行空段）、`internal/registry`（坏 manifest 只得到错误），各 45s。
+- **`rowsToResult` 四份重复：不归并，写清理由**（`docs/02` ADR-080）。归并的唯一落点是 `sdk/types`，
+  而那会把 `database/sql` 塞进"零依赖类型面"。兜底是行为断言而非注释。
 ## v0.4.8 — 把"声明了没人验"的三格补成断言（2026-12-06）
 
 > 版本：宿主 `0.4.7` → `0.4.8`（只有版本常量）；插件无改动。改动面是脚本、CI 与文档。

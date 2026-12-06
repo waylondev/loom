@@ -36,6 +36,11 @@ if [[ "$MODE" == "kafka-sasl" ]]; then
   SASL_USER="${KAFKA_SASL_USER:-loom}"
   SASL_PASS="${KAFKA_SASL_PASSWORD:?需要 KAFKA_SASL_PASSWORD}"
   SCRAM_USER="${KAFKA_SCRAM_USER:-loomscram}"
+  # 凭据正确、但 broker 侧没有任何 ACL 的用户：用来验"授权拒绝 → 7"。
+  # broker 必须开着授权器（StandardAuthorizer + allow.everyone.if.no.acl.found=false），
+  # 否则这个用户会被默认放行，断言就变成在验"没有授权器"。
+  NOACL_USER="${KAFKA_NOACL_USER:-loomnoacl}"
+  NOACL_PASS="${KAFKA_NOACL_PASSWORD:-$SASL_PASS}"
 fi
 if [[ "$MODE" == "mqtt-auth" ]]; then
   MQTT_USER="${MQTT_USER:?需要 MQTT_USER}"
@@ -183,6 +188,15 @@ instances:
       sasl_mechanism: "plain"
       sasl_user: "$SCRAM_USER"
       sasl_password: "$SASL_PASS"
+  noacl:
+    plugin: mq-kafka
+    config:
+      brokers: "$BROKERS"
+      tls: "true"
+      tls_ca: "$CA"
+      sasl_mechanism: "plain"
+      sasl_user: "$NOACL_USER"
+      sasl_password: "$NOACL_PASS"
 EOF
     ;;
   mqtt)
@@ -268,6 +282,11 @@ if [[ "$MODE" == "kafka-sasl" ]]; then
   # 所以这条通过就等于"机制真的协商到了 SCRAM"。
   assert "2.3 SCRAM-SHA-256 over TLS 发布成功" 0 '"offset":' -- \
     L mq publish --instance scram --topic "$TOPIC-scram" --value "hello-scram"
+  # 2.4 授权拒绝（7）：凭据对、ACL 没有。broker 回 TOPIC_AUTHORIZATION_FAILED，
+  # 插件把它归成 AUTHORIZATION_FAILED(7) 且 message 原样保留（I4）。
+  # 这条的前置是 broker 开着授权器——见 ci.yml 里 StandardAuthorizer 那段注释。
+  assert "[E7:kafka] 2.4 无 ACL 用户发布 → exit 7 + 原文" 7 "TOPIC_AUTHORIZATION_FAILED" -- \
+    L mq publish --instance noacl --topic "$TOPIC" --value "denied"
 fi
 
 # ---------- 3. 收（真实回环，base64 载荷逐字对账） ----------
@@ -339,10 +358,36 @@ if [[ "$DRIVER" == "kafka" ]]; then
     ok "4.3 offsets 可用条数非零"
   fi
   # 4.4 组面：不带 --group 走 ListGroups，不碰组协调者，因此不会引入上一条注释里
-  # 说的 `[15] Group Coordinator Not Available` 时序。带 --group 的详情/lag 路径由
-  # 09 §「Kafka 分区语义与消费组可观测」的真机记录覆盖（新组名在 CI 里不稳定）。
+  # 说的 `[15] Group Coordinator Not Available` 时序。
   assert "[E0:kafka] 4.4 groups 列组可达（ListGroups）" 0 '"groups":' -- \
     L mq groups --instance app
+  # 4.4b 组**详情**（--group）：走 DescribeGroups + ListOffsets + OffsetFetch → 逐分区 lag。
+  # 组名固定，但**先真消费一批**：组消费会 JoinGroup 并在返回后提交位点，之后这个组
+  # 一定存在、协调者也已选好，不必赌"新组名立刻可见"（v0.4.7 时正是因此在 CI 里跳过）。
+  if [[ "$MODE" == "kafka" ]]; then
+    # 组消费要 JoinGroup，而组协调者依赖内部 topic __consumer_offsets——它由**第一次组操作**
+    # 懒创建，在那之前 broker 回 `[16] Not Coordinator For Group`（插件如实映射成
+    # CONNECT_FAILED(5)，这是分类正确、不是断言失败）。实测：刚建好的 broker 上第一轮
+    # 3 次×2s 重试仍不够，broker 热了之后一次就过。所以窗口放到 8 次×5s（≤40s），
+    # 并且在重试里打印失败码，避免"偶尔红"变成"不知道为什么红"。
+    for attempt in 1 2 3 4 5 6 7 8; do
+      pre="$(L mq consume --instance app --topic "$TOPIC" --group loom-ci-g --max-messages 1 --wait 5s 2>&1)"; precode=$?
+      [[ "$precode" == 0 ]] && break
+      echo "  （4.4b 预热第 $attempt 次：exit=$precode $(printf '%s' "$pre" | grep -o '"message":"[^"]*"' | head -c 120)）"
+      sleep 5
+    done
+    if [[ "$precode" == 0 ]]; then
+      out="$(L mq groups --instance app --group loom-ci-g 2>/dev/null)"; code=$?
+      if [[ "$code" == 0 && "$out" == *'"member_count":'* && "$out" == *'"offsets":'* &&
+            "$out" == *'"lag":'* && "$out" == *'"total_lag":'* ]]; then
+        ok "[E0:kafka] 4.4b groups --group 详情：成员/逐分区 committed/lag/total_lag 都在"
+      else
+        bad "4.4b 组详情字段" "exit=$code | $(printf '%s' "$out" | head -c 600)"
+      fi
+    else
+      bad "4.4b 前置组消费" "exit=$precode | $(printf '%s' "$pre" | head -c 600)"
+    fi
+  fi
   # 4.5 未知 topic：`[3]` 是**服务端语义**，插件只做原样透传 → GENERIC(1)。
   # 前提是 broker 关掉 `auto.create.topics.enable`：开着的话元数据请求会顺手把 topic
   # 建出来，这条路径永远走不到（实测 consume 会退回"窗口内没有消息"，ok:true）。
