@@ -86,7 +86,11 @@ jobs:
           tmp="$(mktemp -d)"
           tar -C "$tmp" -xzf "dist/release/loom-$v-linux-amd64.tar.gz"
           "$tmp/loom" version
-          test "$(ls "$tmp/plugins" | wc -l)" -ge 10 || { echo "::error::插件不齐"; exit 1; }
+          # 插件齐不齐按 plugins/*/ 的真实数量对账，不用魔法数字：`-ge 10` 在 11 个 module 时
+          # 会放过"少打一个插件"的产物（新驱动加进来时尤其容易漏），而这里一个不差才算齐。
+          want="$(ls -d plugins/*/ | wc -l | tr -d ' ')"
+          got="$(ls "$tmp/plugins" | wc -l | tr -d ' ')"
+          test "$got" = "$want" || { echo "::error::插件不齐：产物 $got 个，仓库 $want 个"; exit 1; }
           "$tmp/loom" version | grep -q "\"version\":\"$v\"" || { echo "::error::版本不符"; exit 1; }
 
       - uses: softprops/action-gh-release@v2

@@ -73,14 +73,14 @@ loom/  (module github.com/waylondev/loom)
 | `e2e-windows` | `windows-latest` + `scripts/acceptance-db.sh sqlite`（零外部依赖的文件库全口径 34 项）+ `scripts/acceptance-http.sh`。存在的理由：windows/macos 原先只跑 build/vet/单测，**插件发现按 `<binary>.exe`、Git-Bash 把 `--path /slow` 改写成 `D:/Program Files/Git/slow`** 这类问题只有真跑才暴露。平台差异记 SKIP 不记 FAIL：`5.1 请求飞行中 SIGINT` 在 Windows 下 MSYS 的 `kill -INT` 不是控制台 CTRL_C 事件，无法复现优雅取消（由 ubuntu job 覆盖） |
 | `plugin-scaffold` | `loom plugin init` 生成骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`；骨架建在仓库外，SDK 用仓库内 `sdk/` 的 replace 解析（只验证 init/build/check 工具链本身；外部作者独立开发需已发布的 `loom-sdk` module）|
 | `plugin-scaffold-external` | 取仓库里**最新的 `sdk/v*` tag** 作为 SDK module 版本（`fetch-depth: 0` 后 `git tag --sort=-v:refname`），把它写进 `plugin init` 骨架的 `require` 后 `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走公网代理取已发布代码：这是外部作者的真实路径（ADR-057）；新 tag 在 sumdb 有收录延迟，故 job 内 `GOSUMDB=off`（做的是"取得到、编得过"的可用性验证，不是供应链门禁）。无任何 `sdk/v*` tag 时直接失败并出 annotation |
-| `release` | tag `v*` 触发：五平台打包（宿主 + 10 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
+| `release` | tag `v*` 触发：五平台打包（宿主 + 12 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
 - 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `e2e-mq` / `e2e-mq-security` / `e2e-backends` / `e2e-file` / `e2e-http` / `e2e-windows` / `e2e-oracle` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2）。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.2 发布（tag `v*`）：宿主与插件同包
 
-发布不是"再跑一遍构建"，而是**同版本一起发**：宿主与 10 个第一方插件必须在同一个归档里，否则用户拿到的是一个没有任何能力的空壳。
+发布不是"再跑一遍构建"，而是**同版本一起发**：宿主与 12 个第一方插件必须在同一个归档里，否则用户拿到的是一个没有任何能力的空壳。
 
 | 组成 | 内容 |
 |---|---|
