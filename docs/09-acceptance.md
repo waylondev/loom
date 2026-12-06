@@ -2096,6 +2096,17 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 版本注入 | 每个 package job 里 `loom version` grep `"version":"0.4.5"`；注入失败即 fail |
 | 本次未做的自检 | 同前两轮：`objects.githubusercontent.com` 仍被重置，**没有**下载资产做 sha256 与解包核对 |
 | 内容口径 | 宿主变化只有版本常量；`mq-kafka` 0.4.3 / `mq-mqtt` 0.2.2 / `db-{mysql,postgres,oracle}` 0.1.4 / `db-redis` 0.5.3 携带 ADR-079 |
+## v0.4.6 发布（2026-12-06）
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.4.6` → commit `8dc67b2` |
+| 发布前 CI | run `47587744060`：十三 job 全绿。两个新断言**首跑即 PASS**：`PASS [E1:http] 5.1 请求飞行中 SIGINT → exit 1 CANCELLED`、`PASS [E1:sftp] 5.4 服务端报 no such file → exit 1 GENERIC`。http job 里唯一的 `SKIP: 1` 是 5.2「语义错」这个**设计性空缺**（无标签、不进对账）；sftp job `SKIP: 0` |
+| release 流水线 | run `47588348415`：五个 package job + publish release 全 success |
+| 资产 | linux/amd64 66,242,518 B、linux/arm64 59,884,550 B、darwin/amd64 67,400,679 B、darwin/arm64 62,418,762 B、windows/amd64 67,880,743 B、`SHA256SUMS.txt` 483 B |
+| 资产核对（**首次做成**） | 前三轮 `objects.githubusercontent.com` 连接被重置，每轮只能记"未做"。本轮通了：五个 tar.gz 逐个下载后与 `SHA256SUMS.txt` 比对，**五条全 OK**；`windows/amd64` 解包执行 `loom version` → `{"go":"go1.26.11","version":"0.4.6"}`、exit 0，包内 `plugins/`（十个第一方插件）与 `INSTALL.txt` 齐全。此后发版按此口径执行，"release 绿"不再当作"资产验过" |
+| 内容口径 | 只有宿主版本常量变化（`0.4.5` → `0.4.6`）；插件包与 v0.4.5 完全相同。改动是**证据本身**：acceptance 标签细化到后端、`TestErrorCodeMatrix` 按后端双向对账、补上 `http` 与 `file-sftp` 的 `1` |
+| 仍然留着的一格 | `file-sftp` 的 `6`：`pkg/sftp` 无 ctx 语义，插件打断不了在途读写，6 完全由宿主 2s 宽限期兜底，插件侧没有可断言的行为 |
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
