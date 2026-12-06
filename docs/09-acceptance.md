@@ -1583,6 +1583,14 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 脚本以 `版本注入失败：期望 9.9.9，实际 …0.5.0` 退出 1；正常产物则输出
 `release-smoke ok: …（windows/amd64, 版本 0.5.0, 宿主 7226880 B, 插件 12 个）`。
 
+**这条覆盖边界当场就被证伪了一次（v0.5.1 首发，run `47633491936`）**：`package` 五个平台全绿，
+`publish` 却在 `bash scripts/release-smoke.sh` 上 `exit 127 / No such file or directory`——
+`publish` job **没有 checkout**，它只有 `download-artifact`，仓库里那个脚本根本不在工作区；
+同一处 `v="${TAG#v}"` 也少了 `env: TAG`。dryrun 验的是"脚本本身对不对"，验不了"`release.yml`
+的 job 装配能不能把脚本拿到手"——这是它结构上照不到的地方，只能如实写在边界里，不能假装覆盖。
+修法：`publish` 第一步加 `actions/checkout@v4`、冒烟步骤补 `env: TAG: ${{ github.ref_name }}`；
+该 tag 未产出 release（`GET /releases/tags/v0.5.1` → 404），故删掉该 tag，在加上修复的提交上重打。
+
 ### 8.56 关闭矩阵最后一格：Mongo 的 `6`（TIMEOUT），用服务端 failpoint（2026-12-06）
 
 §8.54 当时把这一格标成"未做断言"，理由是 Mongo 没有 `pg_sleep` / `BLPOP` 那样文档里就有的慢语句，

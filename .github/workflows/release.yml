@@ -30,7 +30,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: package（宿主 + 10 个第一方插件）
+      - name: package（宿主 + 全部第一方插件）
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
@@ -65,6 +65,10 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
+      # 断言脚本在仓库里：不 checkout 的话下面 `bash scripts/release-smoke.sh` 是 127
+      # （v0.5.1 首次发布就挂在这，run 47633491936 —— 打包全绿、发不出去）。
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist/release
@@ -79,6 +83,8 @@ jobs:
 
       - name: 冒烟：linux/amd64 产物能跑、版本等于 tag、插件一个不差
         shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
         # 断言本体在 scripts/release-smoke.sh：同一份代码由 ci.yml 的 release-dryrun 在
         # 每次 push 上跑，所以这里不是"发布当天第一次执行"的代码（07 §3.2）。
         run: |
