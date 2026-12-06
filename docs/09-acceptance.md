@@ -1477,7 +1477,7 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 | 项 | 结果 |
 |---|---|
 | 触发 | push tag（annotated，tag 对象分别指向 `fee22f9` / `a01ff14`）→ `release` |
-| run | `v0.4.7` = `47604704019`、`v0.4.8` = `47604708521`，两轮 `package ×5 + publish` 全 success |
+| run | `v0.4.7` = `47604704019`、`v0.4.8` = `47604708521`，两轮 `package ×5 + publish` 全 success。**两个 tag 后来又被重推一次，各多跑了一轮**（线上字节归属后一轮，见 §8.53） |
 | 资产 | 各 5 个 tar.gz + `SHA256SUMS.txt`（linux amd64/arm64、darwin amd64/arm64、windows amd64） |
 | 版本注入 | `release.yml` 在原生可执行的三档上解包跑 `loom version` 断言等于 tag；`publish` 再验 linux/amd64 与插件数 ≥10 |
 
@@ -1486,6 +1486,33 @@ Linux / macOS 上**从未执行**，CI 的 12/12 全绿里 ubuntu 那一档实�
 `action-gh-release` 把 tag 重置成 `target_commitish`（`main`）的轻量 tag，使 `v0.4.7` 一度指向 `v0.4.8` 的提交。
 修法是把两个 tag ref 用 API `PATCH` 回各自的 annotated 对象，并用 `GET /git/ref/tags/<t>` → `GET /git/tags/<sha>`
 两级解引用核对"tag → commit"。**教训**：判"发版成功"不能只看 Release 页存在，要看 tag 解引用到哪个 commit。
+
+### 8.53 `v0.4.9` 发版，与"同一 tag 二次 push 会二次发布"（2026-12-06）
+
+| 项 | 值 |
+|---|---|
+| tag | `v0.4.9`（annotated）→ commit `64357e7`；`GET /git/ref/tags/v0.4.9` → `GET /git/tags/<sha>` 两级解引用核对过，**不是**被 `action-gh-release` 重置的轻量 tag |
+| 发布前 CI | run `47608266870`：十四 job 全绿（含 `e2e-mq-security` 的 `[E7:kafka] 2.4`、`e2e real brokers` 的 `4.4b`、四个 fuzz 目标各 45s） |
+| release 流水线 | run `47608802071`：`package ×5 + publish` 全 success |
+| 资产 | 5 个 tar.gz + `SHA256SUMS.txt`（483 B），与 v0.4.7/v0.4.8 同形 |
+
+**新发现（这一轮核对才撞出来的）**：`v0.4.7` / `v0.4.8` 的 tag 因为上一节那次事故被删过又重推，release 实际各跑了
+**两次**——`v0.4.7` = `47604704019` → `47605136119`、`v0.4.8` = `47604708521` → `47605140295`，两次都 success。
+`action-gh-release` 用**同名资产覆盖**上传，所以线上 tar.gz 的字节来自后一次，前一次的 SHA256 已作废。
+拿第一次的日志去比现在的文件，会得到"五个资产全部不符"——本轮第一遍就是这么误报的，看起来像"发布产物被换掉了"。
+**判据要写成"最后一次 publish run"**，否则这条核对本身会制造假警报。
+
+**核对产物不必下载 60MB**：GitHub 对每个 asset 返回服务端算的 `digest`，把它和 publish job 日志里 `sha256sum`
+打出的行逐条对账，就等于核了"上传没被截断、没被换掉"：
+
+| tag | 对账用的 publish run | 结论 |
+|---|---|---|
+| `v0.4.7` | `47605136119` | 5/5 一致 |
+| `v0.4.8` | `47605140295` | 5/5 一致 |
+| `v0.4.9` | `47608802071` | 5/5 一致 |
+
+这条只管"字节对不对"；"解包能不能跑、版本号是不是 tag"由 `release.yml` 自己在原生三档上做（`loom version` == tag）。
+两条加起来才是完整口径：一条证明流水线自洽，一条证明产物可用。
 
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
@@ -2014,7 +2041,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
 | 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
 | 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
-| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
+| 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | CI（stalling 端口：只 accept 不发 SSH banner + `--timeout 2s` → `did not return in grace window`） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
 | 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | CI（`StandardAuthorizer` + 无 ACL 用户 → `[29] TOPIC_AUTHORIZATION_FAILED`）+ 真机 | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
 **这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 按**后端粒度**双向对账。
@@ -2076,7 +2103,17 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **`db-oracle` 与 `db-redis` 的 `6` 从"未验"变成 CI**：慢的动作必须由服务端自己产生，不能拿网络延迟凑。Oracle 用 `BEGIN DBMS_SESSION.SLEEP(5); END;`（`DBMS_SESSION` 执行权默认给 PUBLIC，不需要 `DBMS_LOCK` 那种额外授权，走 `db write` 因为它是匿名块）；Redis 用 `BLPOP loom:never-exists 5`（键不存在就一直阻塞）。两者都在 `acceptance-backend.sh` 4.5.2，有 DSN 就走断言，没有就 SKIP。
 
-仍未做断言的格只剩一个：`file-sftp` 的 `6`。`pkg/sftp` 没有 ctx 语义，插件收到取消也打断不了在途的读写；CLI 层的 6 完全由宿主 2s 宽限期兜底（`sdk/client/client.go:63-73`），插件不参与这个判定，所以**没有可断言的插件行为**。标在这里而不是算成"验过"。`http` 的 `1` 与 `file-sftp` 的 `1` 已在 v0.4.6 补上：前者用真信号（请求飞行中 `SIGINT` → `CANCELLED`，信号先到则 SKIP 不 FAIL），后者用服务端自己的 `no such file`。
+`exit 6` 这一行现在**没有空格了**：`file-sftp` 的 `6` 由 `acceptance-file.sh` 5.5 补上（v0.4.10）。做法是起一个
+"只 `accept`、一个字节都不发"的 TCP 端口（python 几行 socket），SSH banner 永远不到来，握手就一直停在等，
+`--timeout 2s` 到点后拿到 `exit 6` + `rpc call Connect timed out; plugin did not return in grace window`。
+
+**这条断言证的是哪一半，必须写清楚**：`pkg/sftp` / `x/crypto/ssh` 的握手不吃 `ctx`，插件收到软取消也打断不了它——
+所以这格证的是"**宿主契约**（`--timeout` 到点给 6）在一条真正卡死的通道上成立"，**不是**"插件能被打断"。
+信封上那句 `did not return in grace window` 正好把出处写在了明处，5.5b 专门断言它，防止以后有人看到
+`exit 6` 就以为插件配合了取消。原来那句"插件侧没有可断言的插件行为"没说错，但它的结论下早了：
+**断言的对象是 agent 契约，不是插件实现**——3 §5 承诺的是命令到点给 6，这条路归宿主，也就归验收。
+
+`http` 的 `1` 与 `file-sftp` 的 `1` 已在 v0.4.6 补上：前者用真信号（请求飞行中 `SIGINT` → `CANCELLED`，信号先到则 SKIP 不 FAIL），后者用服务端自己的 `no such file`。
 
 **MQ 的两个 `6` 与 ADR-078**：`--wait`（能力语义）与 `--timeout`（宿主契约）都会让 `ctx` 到期，旧代码只看"到期"就返回已取到的批次——CLI 层看到的仍是 6（软取消路径），但**插件在撒谎**（声称窗口里没有消息）。现在插件看父 ctx 区分两者，单测 `TestParentCtxErrIsNotEmptyBatch` 盯插件侧、`acceptance-mq.sh` 5.3 盯 CLI 侧（run `47520933649` 全绿）。两者缺一就会出现"测试绿但插件在撒谎"。
 
@@ -2130,7 +2167,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 资产 | linux/amd64 66,242,518 B、linux/arm64 59,884,550 B、darwin/amd64 67,400,679 B、darwin/arm64 62,418,762 B、windows/amd64 67,880,743 B、`SHA256SUMS.txt` 483 B |
 | 资产核对（**首次做成**） | 前三轮 `objects.githubusercontent.com` 连接被重置，每轮只能记"未做"。本轮通了：五个 tar.gz 逐个下载后与 `SHA256SUMS.txt` 比对，**五条全 OK**；`windows/amd64` 解包执行 `loom version` → `{"go":"go1.26.11","version":"0.4.6"}`、exit 0，包内 `plugins/`（十个第一方插件）与 `INSTALL.txt` 齐全。此后发版按此口径执行，"release 绿"不再当作"资产验过" |
 | 内容口径 | 只有宿主版本常量变化（`0.4.5` → `0.4.6`）；插件包与 v0.4.5 完全相同。改动是**证据本身**：acceptance 标签细化到后端、`TestErrorCodeMatrix` 按后端双向对账、补上 `http` 与 `file-sftp` 的 `1` |
-| 仍然留着的一格 | `file-sftp` 的 `6`：`pkg/sftp` 无 ctx 语义，插件打断不了在途读写，6 完全由宿主 2s 宽限期兜底，插件侧没有可断言的行为 |
+| 当时仍留着的一格 | `file-sftp` 的 `6`：`pkg/sftp` 无 ctx 语义，插件打断不了在途读写，6 完全由宿主 2s 宽限期兜底 → **v0.4.10 已补**（`acceptance-file.sh` 5.5，见上节；证的是宿主契约那一半） |
 ## v0.4.7 验证记录（**未发版**，2026-12-06）
 
 | 项 | 值 |
@@ -2141,7 +2178,19 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | `mq groups` 首次进 CI | `PASS [E0:kafka] 4.4 groups 列组可达（ListGroups）`，在 `e2e real brokers` 与 `e2e mq security`（sasl_ssl）两个 job 里各跑一次都 PASS |
 | 本机补跑 | Ubuntu 上 `acceptance-http.sh` = 14 PASS / 0 FAIL / 1 SKIP；Windows 上 `KAFKA_BROKERS=127.0.0.1:59092 acceptance-mq.sh kafka` = 12 PASS / 2 FAIL，两条 FAIL 是本机 topic 三分区导致的 fixture 差异（4.1 断言 `count:1`、4.3 断言无 `available:0`），CI 的单分区 topic 上是绿的，**不是缺陷** |
 | 新增门禁 | `TestCapabilityCoverage`：`plugin.yaml` 的每个能力必须在 `scripts/acceptance-*.sh` 里真被调用；豁免项须写理由（`cache.*` 进程内实现、`echo.echo` 协议骨架），僵尸豁免报错 |
-| 仍然留着的格 | 与 v0.4.6 相同且缩小到三格：Kafka `1`（`[3]` 未知 topic）、Kafka `7`（ACL）、SFTP `6`（`pkg/sftp` 无 ctx）。`groups` 的 `--group` 分支（members/lag）仍只有真机记录——CI 里新组名的协调者状态不稳，故只断言不带 `--group` 的 `ListGroups` |
+| 当时仍然留着的格 | 与 v0.4.6 相同且缩小到三格：Kafka `1`（`[3]` 未知 topic）、Kafka `7`（ACL）、SFTP `6`（`pkg/sftp` 无 ctx）。`groups` 的 `--group` 分支（members/lag）仍只有真机记录——CI 里新组名的协调者状态不稳，故只断言不带 `--group` 的 `ListGroups`。**此后 v0.4.8/9/10 三格逐一补齐** |
+
+## v0.4.10 `exit 6` 一行补齐（2026-12-06，**已发版**）
+
+只有一件事：错误码矩阵里 `file-sftp` 的 `6` 从"未做断言"变成 CI。宿主二进制除版本常量外无变化。
+
+| 项 | 值 |
+|---|---|
+| 原来是什么 | 矩阵里唯一剩下的空格，理由是"`pkg/sftp`/`x/crypto/ssh` 握手不吃 ctx，插件侧没有可断言的行为" |
+| 现在是什么 | `acceptance-file.sh` 5.5：起一个只 `accept`、永不发 SSH banner 的 TCP 端口（python 十几行），`--timeout 2s` → `exit 6` + `code:"TIMEOUT"` + `rpc call Connect timed out; plugin did not return in grace window`；5.5b 单独断言那句出处 |
+| 口径更正 | 原来那句话没错，但结论下早了：**断言的对象是 agent 契约，不是插件实现**——3 §5 承诺"到点给 6"，这条路归宿主（2s 宽限期兜底），也就归验收。信封上的 `grace window` 把出处写在明处，所以这条断言不会被读成"插件能被打断" |
+| 本机验证 | 用独立性最强的姿势验了脚本逻辑：`SFTP_PORT=2299`（没有 sshd）跑全脚本，依赖真服务端的项如实 FAIL，`PASS [E6:sftp] 5.5` 与 `PASS 5.5b` 通过——证明这一节不依赖 sshd 也能成立 |
+| 无 python 时 | SKIP 并写原因（`没有 python3（需要起 stalling TCP 端口）`），不冒充 PASS。CI 的 `e2e-file` 在 ubuntu 上自带 python3 |
 
 ## v0.4.9 把清单里"能推进的"推完了（2026-12-06，**已发版**）
 
@@ -2184,7 +2233,7 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 - `acceptance-http.sh` 的 `5.1 请求飞行中 SIGINT`：Windows 上 MSYS 的 `kill -INT` 打到原生进程不是控制台 `CTRL_C_EVENT`，进程直接终止（exit 130、没有信封），宿主装没装 `signal.NotifyContext` 都一样。ubuntu job 覆盖这条。
 - 本机 fixture 同步成 CI 的形状（`num.partitions=1` + `auto.create.topics.enable=false` + 显式建 `loom-ci-kafka`）：v0.4.7 记录里的"本机 2 条 FAIL 是 topic 三分区导致的 fixture 差异"从此不再出现，本机跑出来的数字与 CI 可比。
 
-**仍然留着的**：Kafka 的 `7`（ACL 拒绝，要 CI 里给 broker 开 authorizer，会把 `e2e-mq-security` 的配置复杂度抬一档）、SFTP 的 `6`（`pkg/sftp` 无 ctx，插件侧没有可断言的行为）、`mq groups --group` 的 members/lag（新组名在 CI 里协调者不稳，仍只有真机记录）。
+**当时仍然留着的（v0.4.9 / v0.4.10 陆续补掉）**：Kafka 的 `7`（ACL 拒绝）与 `mq groups --group` 的 members/lag 已在 v0.4.9 进 CI；SFTP 的 `6` 在 v0.4.10 补上。剩下"永久留着"的只有 `mq-mqtt` 无 `tls_ca`（ADR 已定案：paho 的 CA 池与"单文件 PEM"承诺对不上，硬塞会把一个配置项变成半个实现）。
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
