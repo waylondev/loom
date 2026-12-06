@@ -701,6 +701,33 @@ jobs:
         shell: bash
         run: bash scripts/acceptance-http.sh
 
+  # Windows 之前只跑 build/vet/单测：`.exe` 插件发现、Git-Bash 把 `--path /slow` 改写成
+  # `D:/Program Files/Git/slow` 这类问题，只有真跑一遍才会露出来（v0.4.7 就是这么发现的）。
+  # 这里只挑两条不依赖服务端的验收：sqlite 文件库 + 本机 python 起的 HTTP 服务端。
+  e2e-windows:
+    name: e2e windows (db-file sqlite + http raw)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: db-file acceptance (sqlite, 零外部依赖)
+        shell: bash
+        run: bash scripts/acceptance-db.sh sqlite
+
+      - name: http acceptance (本机 python 服务端；SIGINT 用例按平台 SKIP)
+        shell: bash
+        run: bash scripts/acceptance-http.sh
+
+
   e2e-oracle:
     name: e2e oracle (real oracle-free container)
     runs-on: ubuntu-latest

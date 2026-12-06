@@ -1994,7 +1994,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
 | 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
-| 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
+| 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | CI（broker 关掉 `auto.create.topics.enable`，`partitions` 查未知 topic → `[3]` 原文）+ 真机 | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
 | 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
 | 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
 | 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
@@ -2125,6 +2125,22 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 新增门禁 | `TestCapabilityCoverage`：`plugin.yaml` 的每个能力必须在 `scripts/acceptance-*.sh` 里真被调用；豁免项须写理由（`cache.*` 进程内实现、`echo.echo` 协议骨架），僵尸豁免报错 |
 | 仍然留着的格 | 与 v0.4.6 相同且缩小到三格：Kafka `1`（`[3]` 未知 topic）、Kafka `7`（ACL）、SFTP `6`（`pkg/sftp` 无 ctx）。`groups` 的 `--group` 分支（members/lag）仍只有真机记录——CI 里新组名的协调者状态不稳，故只断言不带 `--group` 的 `ListGroups` |
 
+## v0.4.8 补掉的三格（2026-12-06，**未发版**）
+
+上一轮留下的清单里，"能修"的三条本轮到齐；发版仍待决定（改的只有脚本、CI 与文档，宿主二进制里唯一变化是版本常量）。
+
+| # | 原来是什么 | 现在是什么 | 证据 |
+|---|---|---|---|
+| 1 | `max_rows` 全链路零验收断言：四个驱动都实现了 `--max-rows`，只有 `db-file` 有一个单测，任何 acceptance 脚本里一次没出现过 | `acceptance-db.sh sqlite` 加 `C6/C6b/C7`（`--max-rows 2` → `truncated=true` 且 `row_count=2`；不给上限 → `truncated=false`）；`acceptance-backend.sh` 给 pg/mysql/oracle 各加 `2.3/2.4`（Oracle 用 `CONNECT BY level <= 3`，PG/MySQL 用 `UNION ALL`） | 本机 Windows：`acceptance-db.sh sqlite` **34 PASS / 0 FAIL**，三条新断言全 PASS。PG/MySQL/Oracle 由 CI 的 `e2e-backends` / `e2e-oracle` 跑（本机无这三个服务端） |
+| 2 | windows/macos 在 CI 里只跑 build/vet/单测，acceptance 一条都不跑；`.exe` 插件发现、Git-Bash 改写 `--path /slow` 这类问题只能靠人肉身撞 | 新增 job `e2e-windows`（`windows-latest`）：`acceptance-db.sh sqlite` + `acceptance-http.sh`；脚本侧补三处平台差异——插件产物 `$PLUG_EXT`、`WORK` 走 `cygpath -m`、`PY` 由 `PYTHON`/`python3`/`python` 解析 | 本机 Windows 预演：sqlite **34/0**；http **13 PASS / 0 FAIL / 2 SKIP**（SKIP 是 5.1 SIGINT 与 5.2 设计性空缺，见下） |
+| 3 | Kafka 的 `1` 只有"真机"记录（`[3]` 未知 topic） | `acceptance-mq.sh` 加 `[E1:kafka] 4.5`：`partitions` 查未知 topic → exit 1 + `Unknown Topic Or Partition`。前提是 broker 关掉 `auto.create.topics.enable`——**开着的话元数据请求会把 topic 顺手建出来，这条路径永远走不到**（实测 `consume` 退回"窗口内没有消息"、`ok:true`），故 CI 的两个 kafka 服务端都加了这条配置 | 本机 Kafka 4.4（单分区、auto-create 关）：`acceptance-mq.sh kafka` **15 PASS / 0 FAIL**；`kafka-paging` **19 PASS / 0 FAIL** |
+
+**两点平台差异，记 SKIP 而不是 FAIL**（判的是"平台没有这条语义"，不是"分类错了"）：
+
+- `acceptance-http.sh` 的 `5.1 请求飞行中 SIGINT`：Windows 上 MSYS 的 `kill -INT` 打到原生进程不是控制台 `CTRL_C_EVENT`，进程直接终止（exit 130、没有信封），宿主装没装 `signal.NotifyContext` 都一样。ubuntu job 覆盖这条。
+- 本机 fixture 同步成 CI 的形状（`num.partitions=1` + `auto.create.topics.enable=false` + 显式建 `loom-ci-kafka`）：v0.4.7 记录里的"本机 2 条 FAIL 是 topic 三分区导致的 fixture 差异"从此不再出现，本机跑出来的数字与 CI 可比。
+
+**仍然留着的**：Kafka 的 `7`（ACL 拒绝，要 CI 里给 broker 开 authorizer，会把 `e2e-mq-security` 的配置复杂度抬一档）、SFTP 的 `6`（`pkg/sftp` 无 ctx，插件侧没有可断言的行为）、`mq groups --group` 的 members/lag（新组名在 CI 里协调者不稳，仍只有真机记录）。
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。

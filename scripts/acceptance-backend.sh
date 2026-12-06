@@ -143,9 +143,21 @@ if [[ "$DRIVER" == "redis" ]]; then
 elif [[ "$DRIVER" == "oracle" ]]; then
   assert "[E0:$BACKEND] 2.1 SELECT 1 FROM DUAL → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL"
   assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 AS one FROM DUAL WHERE 1=0"
+  # 2.3/2.4 行数上限（ADR-061）：这一格此前在三个驱动上都只有"未做断言"的记录（09 §7 只承认
+  # Oracle 分支，实际 PG/MySQL 同样没验过）。慢在"读满即停"而不是"读完再截"——所以断言
+  # 的是 truncated=true 与 row_count 相符，而不是只看返回行数。
+  assert "[E0:$BACKEND] 2.3 --max-rows 2 → truncated=true（读满即停）" 0 '"truncated":true' -- \
+    L db query --instance app --sql "SELECT level AS n FROM dual CONNECT BY level <= 3" --max-rows 2
+  assert "2.4 未给上限 → truncated=false（默认不截断）" 0 '"truncated":false' -- \
+    L db query --instance app --sql "SELECT level AS n FROM dual CONNECT BY level <= 3"
 else
   assert "[E0:$BACKEND] 2.1 SELECT 1 → columns+rows" 0 '"row_count":1' -- L db query --instance app --sql "SELECT 1 AS one"
   assert "2.2 空结果集 rows 是 []" 0 '"rows":[]' -- L db query --instance app --sql "SELECT 1 WHERE 1=0"
+  # 2.3/2.4 行数上限（ADR-061），理由同 Oracle 分支。
+  assert "[E0:$BACKEND] 2.3 --max-rows 2 → truncated=true（读满即停）" 0 '"truncated":true' -- \
+    L db query --instance app --sql "SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3" --max-rows 2
+  assert "2.4 未给上限 → truncated=false（默认不截断）" 0 '"truncated":false' -- \
+    L db query --instance app --sql "SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3"
 fi
 
 # ---------- 3. 写 ----------
