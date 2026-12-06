@@ -1993,13 +1993,31 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 | 错误码 | PG | MySQL | Oracle | Redis | Kafka | MQTT | SFTP | HTTP |
 |---|---|---|---|---|---|---|---|---|
-| 0 OK | 真机 | 真机 | CI | 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
-| 1 GENERIC | 真机（42601/1146） | 真机（1064/1146） | CI | 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | 未做断言（越界归 3，`1` 没有专门用例） | —（http 无命令语义；`status` 是数据，只有 canceled 才给 1） |
-| 5 CONNECT_FAILED | 真机（28P01） | 真机（1045） | CI（01017） | 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
+| 0 OK | CI + 真机 | CI + 真机 | CI | CI + 真机 | CI | CI | CI | CI（`acceptance-http.sh` 本地服务端 `/ok`） |
+| 1 GENERIC | CI（语法错）+ 真机（42601/1146） | CI（语法错）+ 真机（1064/1146） | CI | CI（语法错）+ 真机（WRONGTYPE） | 真机（`[3]` 未知 topic） | CI（发布主题带通配符 → broker 断连） | CI（`file list` 不存在的目录 → `no such file`） | CI（信号测试：请求飞行中 `SIGINT` → `CANCELLED`；不稳时 SKIP） |
+| 5 CONNECT_FAILED | CI + 真机（28P01） | CI + 真机（1045） | CI（01017） | CI + 真机（WRONGPASS/NOAUTH） | CI（连不上 / SASL / TLS） | CI（错口令 / 匿名被拒） | CI（闭端口 → `refused`；错口令 → `unable to authenticate`）+ 真机（rebex） | CI + 真机（闭端口 → `dial tcp … actively refused it`；httpbingo 对照 0） |
 | 6 TIMEOUT | CI（`pg_sleep(5)` + `--timeout 1s`；本机真机 2.2s 返回） | CI（`SLEEP(5)` + `--timeout 1s`） | CI（`DBMS_SESSION.SLEEP(5)`） | CI（`BLPOP` 阻塞 5s） | CI（`consume --wait 5s --timeout 1s`） | CI（同上） | 未做断言（宿主宽限期兜底，见下） | CI（`/slow` 睡 5s，1s 处返回，实测 1041ms） |
-| 7 AUTHORIZATION_FAILED | 真机（42501） | 真机（1142） | CI（01031） | 真机（NOPERM） | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
+| 7 AUTHORIZATION_FAILED | CI（42501）+ 真机 | CI（1142）+ 真机 | CI（01031） | CI（NOPERM）+ 真机 | 真机（ACL 拒绝，本机 StandardAuthorizer） | —（只归 5） | CI（目录 `mode 000` → STATUS permission denied） | —（403/401 都是 `status`，exit 0） |
 
-**这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 做双向对账——矩阵里标 `CI` 的格，对应脚本必须有一条带 `[E<码>]` 标记的断言（如 `assert "[E7] 4.5.3 授权拒绝 → exit 7"`）；反过来，脚本里出现的 `[E<码>]` 也必须在矩阵里被某个后端认作 `CI`。所以"矩阵写着 CI、脚本里其实没有"会红，而不是靠人记得。两个方向都做过变异验证（删标签 → 红；把两列降级 → 红）。`真机` / `单测` / `未做断言` / `—` 不参与对账：真机是本地记录，CI 无法核实。\n\n`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里"CI"项由 `e2e-backends` / `e2e-oracle` / `e2e-http` 每次 push 重跑；当前证据是 run `47516657635`（13 job 全绿，含新增的 `e2e-http`）。
+**这张表被机器盯着**：`internal/cli` 的 `TestErrorCodeMatrix` 按**后端粒度**双向对账。
+
+标记写在 acceptance 脚本的断言描述里，形如 `[E<码>:<后端>]`：
+
+- `assert "[E7:pg] 4.5.3 授权拒绝 → exit 7"` —— 只对 `pg` 这一格作证；
+- `assert "[E6:$BACKEND] 4.5.2 慢语句 … → exit 6"` —— 这一行是按驱动参数化跑的，`$BACKEND` 由脚本头部
+  的 `# matrix-backends: pg mysql oracle redis` 自述展开成四个后端，四格一起作证。
+
+为什么不用脚本级标签：`acceptance-backend.sh` 一个脚本服务四个后端，"这个脚本里有这条断言"并不等于
+"postgres 那一格真的跑过"。对账规则两条：矩阵标 `CI` 的格 → 该后端脚本里必须有 `[E<码>:<该后端>]`；
+脚本里出现 `[E<码>:<后端>]` → 矩阵该格必须以 `CI` 起头。标签里的后端名还必须在脚本自述里出现过，
+写错名字（`[E7:postgres]`）直接报错，不会静默失效。
+
+两个方向都做过变异验证：把 `[E6:$BACKEND]` 改成 `[E6]` → 方向一红（`pg`/`oracle`/`redis` 三格同时报）；
+把 MQTT 的 `5` 从 `CI` 降级成 `真机` → 方向二红。`真机` / `单测` / `未做断言` / `—` 不参与对账：
+真机是本地记录，CI 无法核实。
+
+`db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里 `CI` 项由 `e2e-backends` /
+`e2e-oracle` / `e2e-mq` / `e2e-file` / `e2e-http` 每次 push 重跑。
 
 **CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。首次真跑还逼出一个真缺陷：MySQL 的超时被报成 `5`，修完（ADR-077）后 run `47514932954` 12 job 全 success，`docs/09` 上表里 `mqtt 1` / `sftp 7` / `mysql 6` 三格即由该 run 提供证据。
 
@@ -2034,7 +2052,7 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 
 **`db-oracle` 与 `db-redis` 的 `6` 从"未验"变成 CI**：慢的动作必须由服务端自己产生，不能拿网络延迟凑。Oracle 用 `BEGIN DBMS_SESSION.SLEEP(5); END;`（`DBMS_SESSION` 执行权默认给 PUBLIC，不需要 `DBMS_LOCK` 那种额外授权，走 `db write` 因为它是匿名块）；Redis 用 `BLPOP loom:never-exists 5`（键不存在就一直阻塞）。两者都在 `acceptance-backend.sh` 4.5.2，有 DSN 就走断言，没有就 SKIP。
 
-仍未做断言的格：`file-sftp` 的 `6`（`pkg/sftp` 没有 ctx 语义，插件无法响应软取消；CLI 层的 6 由宿主宽限期兜底——`sdk/client/client.go:63-73`，插件不参与，所以没有可断言的插件行为）、`http` 的 `1`（只有 `context.Canceled` 才给，要按 Ctrl-C 打断才复现，未做成自动化）。它们标在这里而不是算成"验过"。
+仍未做断言的格只剩一个：`file-sftp` 的 `6`。`pkg/sftp` 没有 ctx 语义，插件收到取消也打断不了在途的读写；CLI 层的 6 完全由宿主 2s 宽限期兜底（`sdk/client/client.go:63-73`），插件不参与这个判定，所以**没有可断言的插件行为**。标在这里而不是算成"验过"。`http` 的 `1` 与 `file-sftp` 的 `1` 已在 v0.4.6 补上：前者用真信号（请求飞行中 `SIGINT` → `CANCELLED`，信号先到则 SKIP 不 FAIL），后者用服务端自己的 `no such file`。
 
 **MQ 的两个 `6` 与 ADR-078**：`--wait`（能力语义）与 `--timeout`（宿主契约）都会让 `ctx` 到期，旧代码只看"到期"就返回已取到的批次——CLI 层看到的仍是 6（软取消路径），但**插件在撒谎**（声称窗口里没有消息）。现在插件看父 ctx 区分两者，单测 `TestParentCtxErrIsNotEmptyBatch` 盯插件侧、`acceptance-mq.sh` 5.3 盯 CLI 侧（run `47520933649` 全绿）。两者缺一就会出现"测试绿但插件在撒谎"。
 

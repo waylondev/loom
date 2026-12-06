@@ -7,35 +7,43 @@ import (
 	"testing"
 )
 
-// testimonialTag 是"这一格有 CI 断言"的机械标记：acceptance 脚本里的断言描述带上
-// `[E<exit_code>]`（如 `assert "[E7] 4.5.3 授权拒绝 → exit 7"`）。
+// testimonialTag 是"这个后端的这个码有 CI 断言"的机械标记，形如：
+//
+//	assert "[E7:pg] 4.5.3 授权拒绝 → exit 7"        单个后端
+//	assert "[E6:$BACKEND] 4.5.2 慢语句 … → exit 6"   脚本按驱动参数化跑的那几条
 //
 // 为什么要有它：09 的「错误码 × 后端」矩阵是手写的，而手写的东西会过期——
-// 本轮之前已经发生过两次"矩阵写着 CI、脚本里其实没有这条断言"（一次是 ci.yml
-// 新增 job 没登记 07 §3.1，一次是 5.3 换成不给 --group）。矩阵过期比代码出错更危险：
-// 它让读者相信一个不存在的证据。所以这里把"说过"和"跑过"对起来。
-var testimonialTag = regexp.MustCompile(`\[E([0-9])\]`)
+// 本轮之前已经发生过两次"矩阵写着 CI、脚本里其实没有这条断言"。矩阵过期比代码出错
+// 更危险：它让读者相信一个不存在的证据。所以这里把"说过"和"跑过"对起来。
+//
+// 为什么标到后端粒度、而不是脚本粒度：`acceptance-backend.sh` 一个脚本服务四个后端，
+// 脚本级标签只能说"这个脚本里有这条断言"，说不了"postgres 那一格真的跑过"。
+// `$BACKEND` 是显式的例外——那一行本来就是按驱动参数化跑的，脚本用
+// `# matrix-backends:` 自述它会以哪些后端身份运行，对账时展开成那几个后端。
+var testimonialTag = regexp.MustCompile(`\[E([0-9]):([a-z]+|\$BACKEND)\]`)
 
-// matrixBackendScript 把矩阵的列名映射到真正承载断言的脚本。
-// 同一个脚本服务多个后端（PG/MySQL/Oracle/Redis 共用一个），这是脚本的组织方式，
-// 不是对账的漏洞：标记只需证明"这条断言在这个脚本里存在"。
+// scriptBackendsDecl 是脚本自述：`# matrix-backends: pg mysql oracle redis`。
+var scriptBackendsDecl = regexp.MustCompile(`(?m)^# matrix-backends: ([a-z ]+)$`)
+
+// matrixBackendScript 把矩阵列名（小写后端键）映射到真正承载断言的脚本。
 var matrixBackendScript = map[string]string{
-	"PG":     "acceptance-backend.sh",
-	"MySQL":  "acceptance-backend.sh",
-	"Oracle": "acceptance-backend.sh",
-	"Redis":  "acceptance-backend.sh",
-	"Kafka":  "acceptance-mq.sh",
-	"MQTT":   "acceptance-mq.sh",
-	"SFTP":   "acceptance-file.sh",
-	"HTTP":   "acceptance-http.sh",
+	"pg":     "acceptance-backend.sh",
+	"mysql":  "acceptance-backend.sh",
+	"oracle": "acceptance-backend.sh",
+	"redis":  "acceptance-backend.sh",
+	"kafka":  "acceptance-mq.sh",
+	"mqtt":   "acceptance-mq.sh",
+	"sftp":   "acceptance-file.sh",
+	"http":   "acceptance-http.sh",
 }
 
 // TestErrorCodeMatrix 双向对账 docs/09 的证据矩阵与 acceptance 脚本：
 //
-//  1. 矩阵说某后端某码是 "CI" → 该后端的脚本里必须有对应的 [E<码>] 断言；
-//  2. 脚本里出现 [E<码>] → 矩阵里该脚本对应的后端中，至少有一个把该码标成 "CI"。
+//  1. 矩阵说某后端某码是 "CI" → 该后端的脚本里必须有 [E<码>:<该后端>] 断言；
+//  2. 脚本里出现 [E<码>:<后端>] → 矩阵该格必须以 "CI" 起头。
 //
 // 只认 "CI" 起头的格；"真机""单测""未做断言""—" 不参与（真机是本地记录，CI 无法核实）。
+// 两个方向都做过变异验证：删掉某个标签 → 方向一红；把某一列降级成"真机" → 方向二红。
 func TestErrorCodeMatrix(t *testing.T) {
 	root := filepath.Join("..", "..")
 	doc09 := readDoc(t, filepath.Join(root, "docs", "09-acceptance.md"))
@@ -45,53 +53,99 @@ func TestErrorCodeMatrix(t *testing.T) {
 		t.Fatal("09 里没找到错误码矩阵（表头应以 | 错误码 | PG | 开头）")
 	}
 
-	// 反向索引：脚本 → 该脚本里声明的码集合。
-	tagged := map[string]map[string]bool{}
-	for _, script := range uniqueValues(matrixBackendScript) {
+	// claims：脚本 → 后端 → 该后端被断言过的码集合。
+	claims := map[string]map[string]map[string]bool{}
+	for _, script := range uniqueScripts() {
 		src := readDoc(t, filepath.Join(root, "scripts", script))
-		set := map[string]bool{}
-		for _, m := range testimonialTag.FindAllStringSubmatch(src, -1) {
-			set[m[1]] = true
+		m := scriptBackendsDecl.FindStringSubmatch(src)
+		if m == nil {
+			t.Errorf("scripts/%s 没有 `# matrix-backends:` 自述行，标签的后端身份无从核对", script)
+			continue
 		}
-		tagged[script] = set
+		backends := strings.Fields(m[1])
+		claims[script] = map[string]map[string]bool{}
+		for _, tag := range testimonialTag.FindAllStringSubmatch(src, -1) {
+			code, who := tag[1], tag[2]
+			targets := []string{who}
+			if who == "$BACKEND" {
+				targets = backends
+			} else if !containsString(backends, who) {
+				t.Errorf("scripts/%s 里出现 [E%s:%s]，但该脚本自述的后端只有 %v（拼错了？）",
+					script, code, who, backends)
+				continue
+			}
+			for _, b := range targets {
+				if claims[script][b] == nil {
+					claims[script][b] = map[string]bool{}
+				}
+				claims[script][b][code] = true
+			}
+		}
 	}
 
-	// 方向一：矩阵的 CI 主张必须有标签兜底。
+	// 方向一：矩阵的 CI 主张必须有对应后端的标签兜底。
 	for _, code := range order {
 		for backend, cell := range rows[code] {
 			if !strings.HasPrefix(cell, "CI") {
 				continue
 			}
-			script, ok := matrixBackendScript[backend]
+			key := strings.ToLower(backend)
+			script, ok := matrixBackendScript[key]
 			if !ok {
 				t.Errorf("矩阵列 %q 没有对应的 acceptance 脚本映射（码 %s）", backend, code)
 				continue
 			}
-			if !tagged[script][code] {
-				t.Errorf("矩阵说 %s 的 %s 是 CI，但 scripts/%s 里没有 [E%s] 断言",
-					backend, code, script, code)
+			if !claims[script][key][code] {
+				t.Errorf("矩阵说 %s 的 %s 是 CI，但 scripts/%s 里没有 [E%s:%s] 断言（该后端现有标签：%s）",
+					backend, code, script, code, key, describeClaims(claims[script][key]))
 			}
 		}
 	}
 
 	// 方向二：脚本里的标签必须在矩阵里被承认，否则就是"脚本在验一个矩阵不认的格"。
-	for script, codes := range tagged {
-		for code := range codes {
-			claimed := false
-			for backend, want := range matrixBackendScript {
-				if want != script {
-					continue
+	for script, perBackend := range claims {
+		for backend, codes := range perBackend {
+			for code := range codes {
+				cell := rows[code][backend]
+				if !strings.HasPrefix(cell, "CI") {
+					t.Errorf("scripts/%s 有 [E%s:%s] 断言，但矩阵里 %s 的 %s 不是 CI（现状：%q）",
+						script, code, backend, strings.ToUpper(backend), code, cell)
 				}
-				if strings.HasPrefix(rows[code][backend], "CI") {
-					claimed = true
-					break
-				}
-			}
-			if !claimed {
-				t.Errorf("scripts/%s 有 [E%s] 断言，但矩阵里没有任何后端把 %s 标成 CI", script, code, code)
 			}
 		}
 	}
+}
+
+func uniqueScripts() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range matrixBackendScript {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+func describeClaims(m map[string]bool) string {
+	if len(m) == 0 {
+		return "一条都没有"
+	}
+	var codes []string
+	for c := range m {
+		codes = append(codes, c)
+	}
+	return "只有 " + strings.Join(codes, ",")
 }
 
 // errorMatrix 解析 09 里那张「错误码 | PG | MySQL | …」表。
@@ -131,7 +185,7 @@ func errorMatrix(t *testing.T, doc string) (map[string]map[string]string, []stri
 		}
 		row := map[string]string{}
 		for j, col := range cols[1:] {
-			row[col] = cells[j+1]
+			row[strings.ToLower(col)] = cells[j+1]
 		}
 		rows[code] = row
 		order = append(order, code)
@@ -149,16 +203,4 @@ func tableCells(line string) []string {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
 	return parts
-}
-
-func uniqueValues(m map[string]string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, v := range m {
-		if !seen[v] {
-			seen[v] = true
-			out = append(out, v)
-		}
-	}
-	return out
 }

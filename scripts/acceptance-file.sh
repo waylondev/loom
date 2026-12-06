@@ -108,11 +108,14 @@ instances:
       root: "$SFTP_ROOT"
 EOF
 L() { "$BIN" --home "$WORK" "$@"; }
+
+# matrix-backends: sftp
+BACKEND=sftp
 ok "1.1 配置就绪" "app / dead / authfail"
 
 # ---------- 2. 写 → 读 → 元数据 ----------
 section "2. 写 / 读 / 元数据"
-assert "[E0] 2.1 file.write → affected=10" 0 '"affected":10' -- \
+assert "[E0:$BACKEND] 2.1 file.write → affected=10" 0 '"affected":10' -- \
   L file write --instance app --path sub/hello.txt --data "hello-sftp"
 assert "2.2 file.list 认出条目" 0 '"name":"hello.txt"' -- \
   L file list --instance app --path sub
@@ -170,7 +173,7 @@ section "5. 连接失败（原文保真，不吞原因）"
 out="$("$BIN" --home "$WORK" file list --instance dead --path . 2>"$WORK/last.err")"; code=$?
 err="$(cat "$WORK/last.err")"
 if [[ "$code" == "5" && "$out" == *'"ok":false'* && ( "$err" == *"refused"* || "$out" == *"refused"* ) ]]; then
-  ok "[E5] 5.1 端口不通 → exit 5 + 含 refused"
+  ok "[E5:$BACKEND] 5.1 端口不通 → exit 5 + 含 refused"
 else
   bad "5.1 端口不通" "exit=$code | $(printf '%s' "$out" | head -c 400) | stderr: $(printf '%s' "$err" | head -c 400)"
 fi
@@ -188,7 +191,7 @@ fi
 if [[ -n "${SFTP_DENIED_DIR:-}" ]]; then
   L file mkdir --instance app --path "$SFTP_DENIED_DIR" >/dev/null 2>&1 || true
   L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 0 >/dev/null 2>&1 || true
-  assert "[E7] 5.3 目录 mode 000（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
+  assert "[E7:$BACKEND] 5.3 目录 mode 000（STATUS permission denied）→ exit 7" 7 'AUTHORIZATION_FAILED' -- \
     L file list --instance app --path "$SFTP_DENIED_DIR"
   L file chmod --instance app --path "$SFTP_DENIED_DIR" --mode 448 >/dev/null 2>&1 || true   # 0700 收尾
 else
@@ -199,6 +202,12 @@ if [[ "$out" != *"CONNECT_FAILED: "* ]]; then
 else
   bad "5.3 message 不带错误码前缀" "$(printf '%s' "$out" | head -c 600)"
 fi
+
+# 5.4 目标系统的语义错 → 1：路径本身合法（过得了 root 边界检查），是服务端说
+# "没有这个目录"。同一条通道上的两种答案：5.3 是"这个身份不许"，这里是"这件事
+# 不成立"。断言时同时看原文，证明 message 没被换成我们的话（I4）。
+assert "[E1:$BACKEND] 5.4 服务端报 no such file → exit 1 GENERIC" 1 '"code":"GENERIC"' -- \
+  L file list --instance app --path no_such_dir_loom
 
 # ---------- 6. 协议契约 ----------
 section "6. Agent 协议契约"

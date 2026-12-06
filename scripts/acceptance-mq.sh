@@ -222,10 +222,18 @@ EOF
 esac
 L() { "$BIN" --home "$WORK" "$@"; }
 
+# matrix-backends: kafka mqtt
+# 标签 [E<码>:$BACKEND] 的后端名由 MODE 决定；只在某个 MODE 里跑的断言用显式名字
+# （如 [E1:mqtt]），免得对账时替另一个后端"认领"一条它根本没跑的断言。
+case "$MODE" in
+  kafka*) BACKEND=kafka ;;
+  mqtt*)  BACKEND=mqtt ;;
+esac
+
 # ---------- 2. 发 ----------
 section "2. 发送通道"
 if [[ "$MODE" != "kafka-paging" ]]; then
-  assert "[E0] 2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
+  assert "[E0:$BACKEND] 2.1 publish 成功（回真实 partition/offset）" 0 '"offset":' -- \
     L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE"
 fi
 case "$MODE" in
@@ -332,7 +340,7 @@ case "$MODE" in
   kafka|kafka-paging|mqtt)
     out="$(L mq consume --instance dead --topic "$TOPIC" --wait 2s 2>/dev/null)"; code=$?
     if [[ "$code" == "5" && "$out" == *'"ok":false'* && "$out" == *"refused"* ]]; then
-      ok "[E5] 5.1 连不上 → exit 5 + 原文含 refused"
+      ok "[E5:$BACKEND] 5.1 连不上 → exit 5 + 原文含 refused"
     else
       bad "5.1 连接失败原文" "exit=$code | $(printf '%s' "$out" | head -c 600)"
     fi
@@ -346,27 +354,27 @@ case "$MODE" in
     # 这一种可能。插件侧不许把它报成"窗口里没有消息"（ADR-078 的同一原则在 MQ 上的形态）。
     # 不给 --group：本 topic 单分区（4.1 断言 count:1），无组消费合法；新组名会先撞
     # `[15] Group Coordinator Not Available`（`__consumer_offsets` 尚未建好），那是 5 不是 6。
-    assert "[E6] 5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
+    assert "[E6:$BACKEND] 5.3 --wait 5s + --timeout 1s → exit 6 TIMEOUT" 6 '"code":"TIMEOUT"' -- \
       L mq consume --instance app --topic "$TOPIC" --wait 5s --timeout 1s
     ;;
   kafka-sasl)
     # 不给 tls_ca：真 TLS 握手必须因为证书链不可信而失败（证明 tls_ca 不是摆设）。
-    assert "5.1 tls_ca 缺失 → exit 5 + x509 证书错误原文" 5 "certificate" -- \
+    assert "[E5:kafka] 5.1 tls_ca 缺失 → exit 5 + x509 证书错误原文" 5 "certificate" -- \
       L mq publish --instance no-ca --topic "$TOPIC" --value probe
-    assert "5.2 错密码 → exit 5 + 原文含认证失败" 5 "uthenticat" -- \
+    assert "[E5:kafka] 5.2 错密码 → exit 5 + 原文含认证失败" 5 "uthenticat" -- \
       L mq publish --instance bad-pass --topic "$TOPIC" --value probe
-    assert "5.3 SCRAM 用户走 PLAIN → exit 5（机制差异真实存在）" 5 "uthenticat" -- \
+    assert "[E5:kafka] 5.3 SCRAM 用户走 PLAIN → exit 5（机制差异真实存在）" 5 "uthenticat" -- \
       L mq publish --instance plain-as-scram --topic "$TOPIC" --value probe
     ;;
   mqtt-auth)
     # 通配符出现在**发布**主题里是 MQTT 协议违规：broker 直接断连。
     # 它既不是"连不上"也不是"没权限"，所以必须是 GENERIC(1) + paho 原文——
     # 也证明宿主没有替 broker 判协议（没有把协议违规改写成参数错误）。
-    assert "[E1] 5.0 通配符主题发布 → exit 1 GENERIC（broker 拒绝）" 1 '"code":"GENERIC"' -- \
+    assert "[E1:mqtt] 5.0 通配符主题发布 → exit 1 GENERIC（broker 拒绝）" 1 '"code":"GENERIC"' -- \
       L mq publish --instance app --topic "$TOPIC/#" --value probe
-    assert "5.1 错密码 → exit 5 + 原文含 not authorized" 5 "uthoriz" -- \
+    assert "[E5:mqtt] 5.1 错密码 → exit 5 + 原文含 not authorized" 5 "uthoriz" -- \
       L mq publish --instance bad-pass --topic "$TOPIC" --value probe
-    assert "5.2 匿名被拒（allow_anonymous=false 真实生效）" 5 "uthoriz" -- \
+    assert "[E5:mqtt] 5.2 匿名被拒（allow_anonymous=false 真实生效）" 5 "uthoriz" -- \
       L mq publish --instance anon --topic "$TOPIC" --value probe
     ;;
 esac
