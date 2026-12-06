@@ -2135,6 +2135,8 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 | 2 | windows/macos 在 CI 里只跑 build/vet/单测，acceptance 一条都不跑；`.exe` 插件发现、Git-Bash 改写 `--path /slow` 这类问题只能靠人肉身撞 | 新增 job `e2e-windows`（`windows-latest`）：`acceptance-db.sh sqlite` + `acceptance-http.sh`；脚本侧补三处平台差异——插件产物 `$PLUG_EXT`、`WORK` 走 `cygpath -m`、`PY` 由 `PYTHON`/`python3`/`python` 解析 | 本机 Windows 预演：sqlite **34/0**；http **13 PASS / 0 FAIL / 2 SKIP**（SKIP 是 5.1 SIGINT 与 5.2 设计性空缺，见下） |
 | 3 | Kafka 的 `1` 只有"真机"记录（`[3]` 未知 topic） | `acceptance-mq.sh` 加 `[E1:kafka] 4.5`：`partitions` 查未知 topic → exit 1 + `Unknown Topic Or Partition`。前提是 broker 关掉 `auto.create.topics.enable`——**开着的话元数据请求会把 topic 顺手建出来，这条路径永远走不到**（实测 `consume` 退回"窗口内没有消息"、`ok:true`），故 CI 的两个 kafka 服务端都加了这条配置 | 本机 Kafka 4.4（单分区、auto-create 关）：`acceptance-mq.sh kafka` **15 PASS / 0 FAIL**；`kafka-paging` **19 PASS / 0 FAIL** |
 
+**CI 记录（一次红、一次绿，都留着）**：首跑 `47601411683` 十四 job 十三绿，红的正是 `e2e real brokers`——4.5 拿到的信封是 `count:1`、exit 0，说明**CI 上的 broker 还开着自动建 topic**：本机 fixture 改了，CI 的 services 定义和 `e2e-mq-security` 手写的 `server.properties` 都漏了。补 `KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"` 与 `auto.create.topics.enable=false` 后 `9625f52` 跑到 `47602135298`，**十四 job 全绿**，其中 `e2e real brokers` 的 kafka 段 19 PASS、`[E1:kafka] 4.5` 拿到 `ok:false` + `Unknown Topic Or Partition` 原文，mqtt 段 10 PASS；`e2e-windows` 34 + 13 PASS / 2 SKIP；`e2e-backends` 的 pg/mysql 与 `e2e-oracle` 的 `2.3/2.4` 全 PASS。
+这条红本身就是证据链的一部分：**断言没被真跑过一次的配置，等于没配**。
 **两点平台差异，记 SKIP 而不是 FAIL**（判的是"平台没有这条语义"，不是"分类错了"）：
 
 - `acceptance-http.sh` 的 `5.1 请求飞行中 SIGINT`：Windows 上 MSYS 的 `kill -INT` 打到原生进程不是控制台 `CTRL_C_EVENT`，进程直接终止（exit 130、没有信封），宿主装没装 `signal.NotifyContext` 都一样。ubuntu job 覆盖这条。
