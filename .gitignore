@@ -1,6 +1,8 @@
 # ── 构建产物（宿主与插件二进制；体积断言对象，不入库） ──
 /loom.exe
 loom-plugin-*.exe
+# 插件目录里的本地构建产物（Taskfile 的 <driver>.exe，与 plugin.yaml 同级）
+/plugins/*/*.exe
 *.dll
 *.so
 *.dylib
@@ -45,3 +47,5 @@ yarn-error.log*
 *.db-shm
 # ── 会话记忆/工作过程数据（不入库） ──
 .workbuddy/
+# ── 本地录屏/素材（宣传与演示用，体积大、与代码无关；需要时单独交付） ──
+/videos/

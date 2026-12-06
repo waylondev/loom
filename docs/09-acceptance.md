@@ -2019,6 +2019,12 @@ REDIS_CLI=~/redissrc/redis-7.2.5/src/redis-cli LOOM_BIN=./dist/loom \
 `db:file` / `cache:memory` / `echo` 不涉及目标系统错误分类，不在表内。表里 `CI` 项由 `e2e-backends` /
 `e2e-oracle` / `e2e-mq` / `e2e-file` / `e2e-http` 每次 push 重跑。
 
+**能力覆盖是另一张表，同样被机器盯着**：`TestCapabilityCoverage` 遍历每个第一方插件的 `plugin.yaml`，要求声明的**每个能力**都在某个 `scripts/acceptance-*.sh` 里真被调用过一次（形如 `L http send --instance …`），否则红。确实不该出现在脚本里的进豁免表并**写明理由**——目前只有 `cache.get/set/del`（进程内实现，无目标系统，由插件单测覆盖回环与 TTL）与 `echo.echo`（协议骨架，模板产物）。豁免项若不再被任何插件声明（改名/删除后的僵尸豁免）也报错，理由是：没有理由的豁免，半年后没人分得清它是"设计如此"还是"忘了做"。
+
+这张表与错误码矩阵分工不同：这里问"这个能力有没有被调用过"，矩阵问"这个后端的这个错误码有没有证据"。粒度只到 kind + 能力名——同一脚本服务多个 DSN 驱动时（`db query` 跑四次），文本命中分不清是哪个驱动，那件事由后端级标签负责。
+
+本轮据此补了两条真缺口：`http.send`（POST / PUT 原样发出、body 逐字、写方向的 404 仍是数据）与 `mq:groups` 的 `ListGroups`（不带 `--group`，不碰协调者；带 `--group` 的 lag 路径仍只有真机记录）。
+
 **CI 已固化**：`scripts/acceptance-backend.sh` 新增 4.5 节（语义错→1、超时→6、授权拒绝→7、口令错→5），`e2e-backends` 为 PG/MySQL/Redis 各建一个"只有登录权"的账号并导出 `*_LOW_DSN` / `*_BADAUTH_DSN`，`e2e-oracle` 在容器里建 `ora_probe`（只有 `CREATE SESSION`）。没给对应 DSN 的项打印 **SKIP**（与 PASS/FAIL 分开计数），所以"没验"永远不会显示成"验过"。首跑绿：run `47512591512`，12 个 job 全 success（含 `e2e-oracle` 的 01031→7 / 01017→5）。首次真跑还逼出一个真缺陷：MySQL 的超时被报成 `5`，修完（ADR-077）后 run `47514932954` 12 job 全 success，`docs/09` 上表里 `mqtt 1` / `sftp 7` / `mysql 6` 三格即由该 run 提供证据。
 
 两条**踩过一次才知道**的 fixture 事实（不是产品缺陷，是"要让被测代码撞到对的那道墙"）：
