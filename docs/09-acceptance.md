@@ -1576,9 +1576,11 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 | 插件齐不齐 | 产物 `plugins/` 个数 == 仓库 `plugins/*/` 目录数（不用魔法数字），且每个文件名都是 `loom-plugin-*` |
 | 哈希自身 | 同目录 `.sha256` 的第一列 == 实测 sha256（"清单与产物对不上"同样要拦） |
 
-**覆盖边界（如实写）**：`release-dryrun` 只打 linux/amd64 一档，验的是"脚本与断言链本身"；
-五平台矩阵、交叉编译、各平台原生跑 `loom version` 仍在 `release.yml` 的 tag 流程里。
-所以它拦得住"断言写错/脚本坏了"，拦不住"某个平台的产物跑不起来"——后者只有 tag 才能证。
+**覆盖边界（如实写）**：`release-dryrun` 按 goos **原生两档**跑——`linux/amd64 @ ubuntu`、`windows/amd64 @ windows`，
+因为 smoke 会**执行**包内宿主，交叉编译的产物在别的 runner 上跑不了；windows 那档走的是 `.exe` + Git-bash 分支，
+与 linux 的 tar 路径不是同一条（`v0.5.0` 那次就是本地重打 windows 包才发现差异）。
+**darwin 两档仍只在 tag 流程的原生 macos runner 上验**：它们是交叉编译 + 原生执行，dryrun 里没有 macos 这一档。
+所以它拦得住"断言写错/脚本坏了/linux 与 windows 的打包路径坏了"，拦不住"darwin 产物跑不起来"——后者只有 tag 才能证。
 
 **负例已验**：把 `loom-0.5.0-windows-amd64.tar.gz` 复制成 `loom-9.9.9-…` 再跑，
 脚本以 `版本注入失败：期望 9.9.9，实际 …0.5.0` 退出 1；正常产物则输出
