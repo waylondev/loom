@@ -194,9 +194,16 @@ if [[ "$MODE" != "redis" ]]; then
     L db query --instance app --sql "SELECT ?" --params '[9223372036854775807]'
   assert "G8 不带 params 的老用法不变" 0 '"rows":[[42]]' -- L db query --instance app --sql "SELECT 42"
 else
-  # Redis 没有可绑定的位置位，插件不声明 params → 宿主 fail-closed（不静默丢输入）。
-  assert "G1 redis 不声明 params → BAD_ARGUMENT(2)" 2 "未由插件 db-redis 声明" -- \
-    L db query --instance app --sql "GET k" --params '["v"]'
+  # Redis 没有可绑定的位置位，插件不声明 params。拒绝分两种形态，取决于**环境里装了什么**：
+  #   - 只装了 db-redis（CI 的 redis 步骤就是这样）→ 命令面上根本没这个 flag：`unknown flag: --params`；
+  #   - 同时装了 SQL 驱动（用户机常态）→ flag 在并集里，但本插件没声明：`未由插件 db:redis 声明`。
+  # 两种都是 exit 2，都不静默接受——断言只要求"被拒且说清了是 --params"，不写死是哪一种。
+  out="$(L db query --instance app --sql "GET k" --params '["v"]' 2>/dev/null)"; code=$?
+  if [[ "$code" == "2" && "$out" == *"BAD_ARGUMENT"* && "$out" == *"--params"* ]]; then
+    ok "G1 redis 不声明 params → BAD_ARGUMENT(2)" "$(printf '%s' "$out" | head -c 110)"
+  else
+    bad "G1 redis 不声明 params → BAD_ARGUMENT(2)" "exit=$code | $(printf '%s' "$out" | head -c 300)"
+  fi
 fi
 
 # ---------- 汇总 ----------
