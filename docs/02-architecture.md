@@ -1379,16 +1379,22 @@ instances:
   7. **文本列里的非法 UTF-8 字节保持原状（`string(t)`），不做隐式改写**：JSON 字符串装不下
      非 UTF-8 字节，这是协议边界而不是实现偷懒；要不要 base64 化只能由数据类型回答，
      数据是"脏"的时候插件不替调用方决定怎么处理（§2.1 不替 agent 决策）。
+  8. **入参对称：`params` 里的 `{"$b64":"AP+A/g=="}` 绑定成 `[]byte`**（`sdk/types.BindArgs`）。
+     JSON 没有字节类型，base64 是唯一无损表达；用**显式键名**而不是"裸字符串自动当 base64"
+     或"任意对象"：前者与普通字符串不可区分，后者等于给文档字面量开了口子（ADR-082 拒绝的
+     正是"替驱动猜数组/文档语义"）。键集合必须恰好是 `{"$b64": string}`，多一个键、值不是
+     字符串、base64 非法一律 `BAD_ARGUMENT` 并说明口径。
 - **代价**：
   - 二进制列的体积膨胀 4/3，且 agent 必须解码（这是 JSON 承载字节的唯一无损方式）。
   - 出参形态依赖 `column_types` 可信：驱动没给类型名（空串）时按普通字符串出，
     该列的二进制内容仍会受损——此时"驱动没说"是根因，插件不猜。
-  - 入参侧（`params` 传二进制）尚未定义 base64 还原，属下一步（读写对称）。
-- **验证**：`sdk/types` 的 `TestIsBinaryColumnType`（正反例各 12/10 条）与 `TestEncodeBytes`
-  （`00 FF 80 FE → AP+A/g==`）；`db-file` 的 `TestQueryBinaryColumnBase64` 断言
-  "BLOB 列 base64 / 同表 TEXT 列仍是原文 / `column_types == [BLOB TEXT]`"；
-  真机 `acceptance-db.sh sqlite` 新增 `C9`/`C9b`/`C9c`（49 PASS）；pg/mysql/oracle 的
-  `7.8` 用各自造字节的表达式（`'\x00ff80fe'::bytea` / `UNHEX` / `HEXTORAW`）在真实后端核对。
+- **验证**：`sdk/types` 的 `TestIsBinaryColumnType`（正反例各 12/10 条）、`TestEncodeBytes`
+  （`00 FF 80 FE → AP+A/g==`）与 `TestBindArgsBinary`（正例 1 + 反例 4）；
+  `db-file` 的 `TestQueryBinaryColumnBase64` 断言"BLOB 列 base64 / 同表 TEXT 列仍是原文 /
+  `column_types == [BLOB TEXT]`"；真机 `acceptance-db.sh sqlite` 新增
+  `C9`/`C9b`/`C9c`（读）与 `G9`/`G9b`/`G9c`/`G9d`（写，含"字节无损往返"与两种拒收），
+  53 PASS；pg/mysql/oracle 的 `7.8` 用各自造字节的表达式（`'\x00ff80fe'::bytea` /
+  `UNHEX` / `HEXTORAW`）在真实后端核对。
 
 ## 6. 架构对需求的覆盖自查
 

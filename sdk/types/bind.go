@@ -12,6 +12,9 @@
 //   - 只绑定**标量**：string / number / boolean / null。整数按 int64、其余按 float64；
 //     嵌套数组/对象一律 BAD_ARGUMENT 并给出做法——不同驱动对数组/文档字面量的绑定
 //     语义并不一致（pg array vs jsonb vs 驱动自己不支持），插件替它猜就是撒谎。
+//   - 唯一的对象形态是**二进制**：`{"$b64":"AP+A/g=="}` → []byte（ADR-084）。
+//     JSON 没有字节类型，base64 是无损表达；显式键名让它不可能与"顺手传个文档"混淆，
+//     与 Mongo ExtJSON 的 `{"$binary":...}` 是同族先例。其它对象仍然 BAD_ARGUMENT。
 //   - 占位符语法**随驱动**（PG `$1`、MySQL/SQLite `?`、Oracle `:1`）：原样交给驱动，
 //     插件不改写、不换算——借驱动自己的语法（§2.4），与"SQL 原样下发"同一条原则。
 //   - 参数个数与占位符个数不符：不在这里预检，交给驱动原文报出（I4 零加工）。
@@ -19,6 +22,7 @@
 package types
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +34,9 @@ import (
 // 与 database/sql 的 `args ...any` 对应；四个 SQL 驱动共用，Mongo/Redis 不声明
 // （它们的"参数"是 ExtJSON 过滤文档与命令串，没有可绑定的位置位）。
 const ParamName = "params"
+
+// B64Key 是 params 里表示二进制的唯一对象键名：`{"$b64":"AP+A/g=="}`（ADR-084）。
+const B64Key = "$b64"
 
 // BindArgs 把能力入参里的 params（JSON 数组文本）解析成驱动参数列表。
 //
@@ -83,12 +90,26 @@ func BindArgs(v any) ([]any, error) {
 			out[i] = f
 		case []any:
 			return nil, E(ErrBadArgument,
-				fmt.Sprintf("params[%d] 是嵌套数组：只绑定标量（string/number/boolean/null）；"+
-					"需要传数组/文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i))
+				fmt.Sprintf("params[%d] 是嵌套数组：只绑定标量（string/number/boolean/null）与"+
+					"二进制 %q；需要传数组/文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i, B64Key))
 		case map[string]any:
+			// 唯一接受的对象形态是二进制：键集合必须恰好是 {"$b64": string}。
+			// 多一个键、键值不是字符串、不是合法 base64 —— 都当契约错，不猜"他可能想要什么"。
+			if len(t) == 1 {
+				if enc, ok := t[B64Key].(string); ok {
+					b, err := base64.StdEncoding.DecodeString(enc)
+					if err != nil {
+						return nil, E(ErrBadArgument,
+							fmt.Sprintf("params[%d][%q] 不是合法 base64（RFC 4648 标准表，带 padding）: %s",
+								i, B64Key, err.Error()))
+					}
+					out[i] = b
+					continue
+				}
+			}
 			return nil, E(ErrBadArgument,
 				fmt.Sprintf("params[%d] 是嵌套对象：只绑定标量（string/number/boolean/null）；"+
-					"需要传数组/文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i))
+					"二进制用 {\"%s\":\"<base64>\"}；需要传文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i, B64Key))
 		default:
 			return nil, E(ErrBadArgument,
 				fmt.Sprintf("params[%d] 的类型 %T 不受支持", i, el))

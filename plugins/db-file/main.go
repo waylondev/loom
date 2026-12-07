@@ -154,8 +154,8 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 // columnTypes 取驱动自述的列类型名，与 columns 同序（ADR-083）。
 //
 // 为什么必须由驱动说、而不是插件猜：值在这一层已经被 norm 成 JSON——timestamp 变成
-// RFC3339 字符串、JSONB 变成字符串、BLOB 变成字符串，agent 拿到 rows 之后无法反推
-// "这列本来是时间还是文本、这串是该 json.Unmarshal 的 JSON 还是普通串"。
+// RFC3339 字符串、JSONB 变成字符串、BLOB 变成 base64 字符串（ADR-084），agent 拿到
+// rows 之后无法反推"这列本来是时间、文本、JSON 还是字节"——base64 串与普通文本长得一样。
 // 驱动没给（表达式列、驱动不实现 DatabaseTypeName）就是空串：如实说"不知道"，
 // 不拿 Go 反射类型冒充数据库类型。
 func columnTypes(rows *sql.Rows) []any {
@@ -436,7 +436,7 @@ func buildManifest() manifest {
 						"properties": {
 							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
 								"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" },
-							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
+							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),
@@ -445,7 +445,7 @@ func buildManifest() manifest {
 						"required": ["sql"],
 						"properties": {
 							"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
-							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null（ADR-082）" }
+							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),

@@ -12,8 +12,12 @@
   与 `EncodeBytes`/`BinaryColumns` 一起作为"字节怎么进 JSON"的唯一定义。
 - **不加值前缀**：`base64:` 之类会侵入数据（普通文本恰好以它开头就分不清），解码方式由
   `column_types` 说。文本列的非法 UTF-8 保持原状——JSON 装不下非 UTF-8 是协议边界，插件不猜。
-- **实测**：`acceptance-db.sh sqlite` `PASS: 49 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 C9/C9b/C9c）；
-  `db-file` 新增 `TestQueryBinaryColumnBase64`；`sdk/types` 新增两个单测；
+- **入参对称**：`--params '[{"$b64":"AP+A/g=="}]'` 绑定成 `[]byte`（`sdk/types.BindArgs`）。
+  显式键名而不是"裸字符串自动当 base64"，也不会给"随便传个对象"开口子：键集合必须恰好是
+  `{"$b64": string}`，坏 base64 / 多带键一律 `BAD_ARGUMENT` 并说明口径。
+- **实测**：`acceptance-db.sh sqlite` `PASS: 53 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增
+  C9/C9b/C9c 读、G9/G9b/G9c/G9d 写，含"字节无损往返"）；
+  `db-file` 新增 `TestQueryBinaryColumnBase64`；`sdk/types` 新增三个单测；
   pg/mysql/oracle 由 `acceptance-backend.sh` 的 7.8 在真实后端核对（各自造 4 字节序列）。
 
 ### `db.query` 出参补列类型 `column_types`（ADR-083，2026-12-07）

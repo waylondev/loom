@@ -65,3 +65,34 @@ func TestBindArgs(t *testing.T) {
 		}
 	}
 }
+
+// TestBindArgsBinary 钉住 ADR-084 的二进制入参：{"$b64":"..."} → []byte，
+// 且这个形态不能被泛化成一个"随便传对象"的口子。
+func TestBindArgsBinary(t *testing.T) {
+	got, err := BindArgs(`[{"$b64":"AP+A/g=="}]`)
+	if err != nil {
+		t.Fatalf("二进制入参: 意外错误 %v", err)
+	}
+	b, ok := got[0].([]byte)
+	if !ok {
+		t.Fatalf("二进制入参: 期望 []byte，得到 %T", got[0])
+	}
+	if len(b) != 4 || b[0] != 0x00 || b[1] != 0xFF || b[2] != 0x80 || b[3] != 0xFE {
+		t.Fatalf("二进制入参: 字节 %v，期望 00 ff 80 fe", b)
+	}
+
+	for _, c := range []struct{ name, in, want string }{
+		{"非法 base64", `[{"$b64":"不是base64"}]`, "不是合法 base64"},
+		{"$b64 值不是字符串", `[{"$b64":1}]`, "嵌套对象"},
+		{"多带一个键", `[{"$b64":"AP+A/g==","x":1}]`, "嵌套对象"},
+		{"键名不认识", `[{"$bin":"AP+A/g=="}]`, "嵌套对象"},
+	} {
+		_, err := BindArgs(c.in)
+		if err == nil {
+			t.Fatalf("%s: 期望报错", c.name)
+		}
+		if pe := FromError(err); pe.Code != ErrBadArgument || !strings.Contains(pe.Message, c.want) {
+			t.Fatalf("%s: 得到 %s / %q，期望 %s 且含 %q", c.name, pe.Code, pe.Message, ErrBadArgument, c.want)
+		}
+	}
+}
