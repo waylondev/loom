@@ -81,6 +81,43 @@ func TestQueryMaxRows(t *testing.T) {
 	}
 }
 
+// TestQueryBinaryColumnBase64 二进制列的任意字节必须无损进 JSON（ADR-084）。
+//
+// 反例就在本文件的历史里：[]byte 直接 string() 时，x'00FF80FE' 会变成
+// "\u0000\ufffd\ufffd\ufffd"——四个字节出去三个残缺，且不可逆。
+func TestQueryBinaryColumnBase64(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "b", types.ConnConfig{DSN: filepath.Join(dir, "b.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer i.Close(ctx, "b")
+	if _, err := invoke(i, ctx, "b", "db.write", map[string]any{
+		"sql": "CREATE TABLE t (v BLOB, s TEXT); INSERT INTO t (v, s) VALUES (x'00FF80FE', 'plain')",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := invoke(i, ctx, "b", "db.query", map[string]any{"sql": "SELECT v, s FROM t"})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	got, _ := res["rows"].([]any)
+	if len(got) != 1 {
+		t.Fatalf("rows = %+v", res["rows"])
+	}
+	row := got[0].([]any)
+	if row[0] != "AP+A/g==" {
+		t.Fatalf("BLOB 列 = %v，期望 base64 AP+A/g==", row[0])
+	}
+	if row[1] != "plain" {
+		t.Fatalf("TEXT 列 = %v，期望 plain（不能被当作二进制编码）", row[1])
+	}
+	ct, _ := res["column_types"].([]any)
+	if len(ct) != 2 || ct[0] != "BLOB" || ct[1] != "TEXT" {
+		t.Fatalf("column_types = %+v，期望 [BLOB TEXT]", res["column_types"])
+	}
+}
+
 // TestWriteMultiStatement 多语句整串下发：由驱动执行，affected 取驱动报告值。
 func TestWriteMultiStatement(t *testing.T) {
 	ctx := context.Background()

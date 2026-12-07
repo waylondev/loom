@@ -381,6 +381,19 @@ if [[ "$DRIVER" != "redis" ]]; then
   else
     bad "7.7 column_types（$DRIVER 期望 $TCOL）" "exit=$code | $(printf '%s' "$out" | head -c 300)"
   fi
+  # 7.8 二进制列 base64（ADR-084）：用各驱动自己造字节的表达式喂同一个 4 字节序列
+  # （00 FF 80 FE，含一个 NUL 和三个非法 UTF-8 字节），出口必须是 AP+A/g== 且不残缺。
+  case "$DRIVER" in
+    postgres) BINQ="SELECT '\\x00ff80fe'::bytea AS b" ;;
+    mysql)    BINQ="SELECT UNHEX('00FF80FE') AS b" ;;
+    oracle)   BINQ="SELECT HEXTORAW('00FF80FE') AS b FROM DUAL" ;;
+  esac
+  out="$(L db query --instance app --sql "$BINQ" 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *"AP+A/g=="* ]]; then
+    ok "7.8 二进制列 base64（00 FF 80 FE 无损）"
+  else
+    bad "7.8 二进制列 base64（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 300)"
+  fi
 fi
 
 # ---------- 8. 清理 ----------

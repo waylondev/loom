@@ -1352,6 +1352,44 @@ instances:
   四个插件 module `go test ./...` 全绿；pg/mysql/oracle 的具体类型名在 `acceptance-backend.sh`
   的真实后端步骤上核对。
 
+### ADR-084 二进制列的值按 base64 出，判据是驱动自述的列类型 —— JSON 装不下任意字节
+
+- **背景（真机取证，不是推测）**：`db-file` 上
+  `SELECT x'00FF80FE'` 出来是 `"\u0000\ufffd\ufffd\ufffd"`。四个字节里有一个 NUL 和三个
+  非法 UTF-8 字节；旧的 `norm` 把 `[]byte` 直接 `string()` 交给 JSON 编码器，编码器按规范
+  把非法字节替换成 U+FFFD —— **数据在"读"这一步就被改坏，且不可逆**（原始字节再也拿不回来）。
+  这是 I4 之外的另一条保真线：不只是错误文本，**值本身**也不能被改写。
+- **决策**：
+  1. **二进制列的值以 base64（RFC 4648 标准表，带 padding）返回**；非二进制列保持原样
+     （文本仍是文本，数字仍是数字）。
+  2. **判据是 `column_types`（ADR-083）里的驱动自述类型名**，不是值的 Go 类型。理由是可验证的：
+     go-sql-driver 对**文本列也返回 `[]byte`**，按 `[]byte` 判定会把整张表的文本都 base64 出去。
+     类型名集合（`BLOB`/`TINYBLOB`/`MEDIUMBLOB`/`LONGBLOB`/`BYTEA`/`BINARY`/`VARBINARY`/
+     `RAW`/`LONG RAW`/`IMAGE`/`BYTES`）收在 `sdk/types.IsBinaryColumnType`，**整名比对**
+     （大写、去空白、去 `(n)` 参数），不做子串匹配——子串匹配会让 `BLOBX` 之类的名字误命中。
+  3. **不收"底层是二进制但有自己文本表达"的类型**（`GEOMETRY`、`JSONB`）：它们的文本表达由
+     数据库定义，插件替它 base64 反而丢信息。
+  4. **判定与编码只此一份**：`sdk/types` 的 `IsBinaryColumnType` / `EncodeBytes` / `BinaryColumns`。
+     这不是方言知识（谁叫 BLOB 谁叫 bytea 由驱动说），而是**"字节怎么进 JSON"这条协议**——
+     与 ADR-082 的 `BindArgs` 同类。四驱动各写一张表必然漂移。
+  5. **值上不加任何前缀**（不写 `base64:`）：前缀侵入数据本身，普通文本恰好以它开头就无法区分；
+     解码方式由 `column_types` 说（"这列是 BLOB"），值只说值。
+  6. **pg 无需改动**：`pgx` 对文本列返回 `string`、对 `bytea` 返回 `[]byte`，`[]byte` 本身就等于
+     "二进制"，其 `norm` 早已 base64（`main_test.go` 的 `norm([]byte("abc")) == "YWJj"` 钉着）。
+  7. **文本列里的非法 UTF-8 字节保持原状（`string(t)`），不做隐式改写**：JSON 字符串装不下
+     非 UTF-8 字节，这是协议边界而不是实现偷懒；要不要 base64 化只能由数据类型回答，
+     数据是"脏"的时候插件不替调用方决定怎么处理（§2.1 不替 agent 决策）。
+- **代价**：
+  - 二进制列的体积膨胀 4/3，且 agent 必须解码（这是 JSON 承载字节的唯一无损方式）。
+  - 出参形态依赖 `column_types` 可信：驱动没给类型名（空串）时按普通字符串出，
+    该列的二进制内容仍会受损——此时"驱动没说"是根因，插件不猜。
+  - 入参侧（`params` 传二进制）尚未定义 base64 还原，属下一步（读写对称）。
+- **验证**：`sdk/types` 的 `TestIsBinaryColumnType`（正反例各 12/10 条）与 `TestEncodeBytes`
+  （`00 FF 80 FE → AP+A/g==`）；`db-file` 的 `TestQueryBinaryColumnBase64` 断言
+  "BLOB 列 base64 / 同表 TEXT 列仍是原文 / `column_types == [BLOB TEXT]`"；
+  真机 `acceptance-db.sh sqlite` 新增 `C9`/`C9b`/`C9c`（49 PASS）；pg/mysql/oracle 的
+  `7.8` 用各自造字节的表达式（`'\x00ff80fe'::bytea` / `UNHEX` / `HEXTORAW`）在真实后端核对。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

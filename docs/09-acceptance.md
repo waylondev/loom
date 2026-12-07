@@ -1813,6 +1813,32 @@ pg/mysql/oracle 的类型名口径随方言（`int4` / `INT` / `NUMBER`），故
 **实测**：`acceptance-db.sh sqlite` `PASS: 46 / FAIL: 0 / SKIP: 0 / N/A: 0`（43 → 46，新增
 C8/C8b/C8c）；四个插件 module `go test ./...` 全绿。
 
+### 8.62 二进制列无损出 JSON：`00 FF 80 FE` 不再残成三个 U+FFFD（2026-12-07）
+
+**缺口（真机取证）**：`SELECT x'00FF80FE'` 经 `db.query` 出来是
+`"rows":[["\u0000\ufffd\ufffd\ufffd"]]`。四个字节里有一个 NUL 和三个非法 UTF-8 字节，
+旧 `norm` 把 `[]byte` 直接 `string()` 交给 JSON 编码器，编码器按规范替换成 U+FFFD——
+原始字节永久丢失。这一条不是"显示难看"，是**读操作改写了数据**。
+
+**改法**（ADR-084）：二进制列按 base64 返回，判据是 `column_types` 的驱动类型名，不是 Go 类型
+（go-sql-driver 对文本列也返 `[]byte`，按 Go 类型判会把整表文本都编码掉）。类型名集合与
+编码只在 `sdk/types`（`IsBinaryColumnType` / `EncodeBytes` / `BinaryColumns`）。
+
+**断言**：
+
+| 用例 | 断言 | 说明 |
+|---|---|---|
+| `C9` | 出参含 `"AP+A/g=="` | `x'00FF80FE'` 的 base64，证明字节无损 |
+| `C9b` | 同一行 TEXT 列仍是 `plain` | 证明没有被"整表当二进制"的粗暴实现波及 |
+| `C9c` | `"column_types":["BLOB","TEXT"]` | 证明判定来源是驱动原文类型名 |
+| 单测 | `TestQueryBinaryColumnBase64`（db-file） | 插件层直接钉住三件事，不依赖 CLI |
+| `7.8`（backend） | pg `'\x00ff80fe'::bytea` / mysql `UNHEX` / oracle `HEXTORAW` | 四个驱动各自的造字节表达式，出口同一个 base64 |
+
+**实测**：`acceptance-db.sh sqlite` `PASS: 49 / FAIL: 0 / SKIP: 0 / N/A: 0`（46 → 49）；
+`sdk/types` 与四个 db 插件 module `go test ./...` 全绿。
+文本列出现非法 UTF-8 时保持原状并在此记录为**协议边界**（JSON 字符串装不下非 UTF-8 字节），
+不是待修项。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 
