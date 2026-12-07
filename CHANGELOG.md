@@ -2,6 +2,22 @@
 
 ## 未发布
 
+### `db.query` 出参补列类型 `column_types`（ADR-083，2026-12-07）
+
+- **补上出参侧的缺口**：`rows` 里的值在插件层就被归一化成 JSON 可表达的形状（时间→RFC3339
+  字符串、JSONB→字符串、BLOB→字符串），agent 拿到 `"2026-12-07T00:00:00Z"` 无法判断它是时间、
+  普通文本还是 JSON。`columns` 只给名字，类型信息在整个出参里没有位置。现在
+  `db.query` 额外返回 `column_types`：**与 `columns` 同序、等长的字符串数组**，内容是驱动
+  自述的类型名（SQLite `INTEGER/TEXT`、PG `int4/text/jsonb`、MySQL `INT/VARCHAR`、
+  Oracle `NUMBER/VARCHAR2`）。
+- **不做统一映射**：把 `int4`/`INT`/`NUMBER` 归一成"integer"就是把"数据库说它是啥"改写成
+  "我们以为它是哪类"，同一事实两处表达且必然在某个方言上错。取值口径随方言，这正是它的价值。
+- **取不到给空串，长度恒等于 `columns`**：PG 的 OID 反查、自定义类型未注册时会得到 `""`，
+  不阻断结果返回；agent 不需要 defensive parsing。
+- **实测**：`acceptance-db.sh sqlite` `PASS: 46 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 `C8`
+  非空、`C8b` sqlite 逐字 `["INTEGER","TEXT"]`、`C8c` 叠加后 `row_count` 不变）；
+  四个插件 module `go test ./...` 全绿；pg/mysql/oracle 的类型名由 CI 真实后端核对。
+
 ### `db.query` / `db.write` 支持参数绑定（ADR-082，2026-12-07）
 
 > 宿主一行没动（命令树的 `--params` 由既有 manifest schema 推导自动长出）；改动全在插件与 SDK。

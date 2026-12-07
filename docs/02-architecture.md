@@ -1314,6 +1314,44 @@ instances:
   `missing argument with index 2` 原文 + exit 1、嵌套/坏 JSON → `BAD_ARGUMENT(2)`、无 params
   的老用法不变、`9223372036854775807` 精确）；pg/mysql/oracle 的绑定用例进各自的 CI 验收。
 
+### ADR-083 `db.query` 出参增加 `column_types` —— 类型名由驱动说，插件只搬运
+
+- **背景**：`rows` 里的值在插件层就被 `norm()` 归一化成 JSON 可表达的形状
+  （`timestamp/timestamptz → RFC3339 字符串`、JSONB → 字符串、`BLOB/bytea` → 字符串，
+  未归一化的类型一律不加前缀）。对 agent 而言，`"2026-12-07T00:00:00Z"` 与
+  `"2026-12-07T00:00:00Z"` 这种普通文本**在结果里长得一模一样**：它可以照常展示，
+  但无法据此决定"这列该按时间排序、该当 JSON 解析、还是该 base64 还原"。
+  `columns` 只给名字，`row_count`/`truncated` 是量，类型信息在整个出参里没有任何位置——
+  这是 F7（驱动支持的能力通过）在**出参**侧的缺口，与 ADR-082 在入参侧的缺口对称。
+- **决策**：
+  1. `db.query` 出参增加 `column_types`：**与 `columns` 同序、等长的字符串数组**，
+     内容是驱动自述的类型名（SQLite `INTEGER/TEXT`、PG `int4/text/jsonb/timestamptz`、
+     MySQL `INT/VARCHAR`、Oracle `NUMBER/VARCHAR2`）。它描述的是 `rows` 里**同一列**的值。
+  2. **类型名原样取驱动给的名字，不做统一映射**：把 `int4`/`INT`/`NUMBER` 归一成 `integer`，
+     就是把"数据库说它是什么"改写成"我们以为它是哪一类"——同一事实两处表达（§1 DRY），
+     且必然在某个方言上错（`NUMBER(10,2)` 与 `INT4` 不是一回事）。取值口径随方言，这正是
+     它的价值：agent 面向的是**目标系统**的类型系统，不是 loom 造的第四套。
+  3. **取不到就给空串，不猜、不省略**：`column_types` 恒为数组，长度恒等于 `columns`
+     （未声明类型/驱动未回时对应位置是 `""`）。agent 不需要 defensive parsing（I1）。
+  4. 各驱动按自己的 API 取：`database/sql` 的 `Rows.ColumnTypes()` + `DatabaseTypeName()`
+     （db-file / db-mysql / db-oracle）；PG 用服务端 `RowDescription` 的 OID 经
+     `pgx.Conn.TypeMap().TypeForOID()` 反查类型名（pgx 原生 `pgx.Rows` 没有 `ColumnTypes`）。
+  5. 与 ADR-080 一致：**四份实现各自拥有、不共享**——类型名怎么取是本驱动/本库的知识
+     （`DatabaseTypeName` vs OID 反查 vs 未来驱动的新 API），抽到 SDK 只会让共享面长出方言分支。
+  6. manifest 的 `db.query` 出参声明加 `column_types: {type: array, items: string}`；
+     `db.schema` 的声明（ADR/`7da58ec`）描述"表有什么列、什么类型"，`column_types` 描述
+     "这次结果里这几个值原本是什么类型"，两者不重复：前者是 DDL 元数据，后者是本次结果集。
+- **代价**：
+  - 出参多一个键（信封 `result` 内的可选字段），所有 agent 侧读取方需要知道它存在——
+    这正是 `loom schema` 存在的理由，声明与真实 `result` 由 `schemacheck` 逐键对账。
+  - 类型名是方言原文，agent 若想跨方言分支，需自己维护映射（那是它的事，不是 loom 替它决定）。
+  - PG 的 OID 反查依赖连接上的 TypeMap；自定义/未注册 OID 会得到 `""`（fail-open 到"没说"，
+    不阻断结果返回——结果本身是有效的，只是类型未知）。
+- **验证**：本机 `acceptance-db.sh sqlite` 新增 `C8`（`column_types` 非空）、`C8b`（sqlite 逐字
+  `["INTEGER","TEXT"]`，证明同序且是驱动原文）、`C8c`（叠加后 `row_count` 不变，证明没动结果集）；
+  四个插件 module `go test ./...` 全绿；pg/mysql/oracle 的具体类型名在 `acceptance-backend.sh`
+  的真实后端步骤上核对。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

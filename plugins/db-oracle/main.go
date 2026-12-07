@@ -103,6 +103,20 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 }
 
 // intParam 取整数参数（缺省 0 = 不限）。
+// columnTypes 取驱动自述的列类型名，与 columns 同序（ADR-083）：值归一化成 JSON 之后，
+// "这列本来是 DATE / TIMESTAMP / CLOB / NUMBER 还是字符串"只有驱动知道；没给就是空串，不猜。
+func columnTypes(rows *sql.Rows) []any {
+	cts, err := rows.ColumnTypes()
+	if err != nil {
+		return []any{}
+	}
+	out := make([]any, 0, len(cts))
+	for _, c := range cts {
+		out = append(out, c.DatabaseTypeName())
+	}
+	return out
+}
+
 func intParam(params map[string]any, key string) int {
 	switch t := params[key].(type) {
 	case int:
@@ -170,7 +184,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"columns": cols, "rows": []any{}}
+	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": columnTypes(rows)}
 	maxRows := intParam(params, "max_rows")
 	truncated := false
 	for rows.Next() {
@@ -395,6 +409,7 @@ func manifestJSON() manifest {
 					"columns":   { "type": "array", "items": { "type": "string" } },
 					"rows":      { "type": "array", "items": { "type": "array" } },
 					"row_count": { "type": "integer" },
+						"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 						"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]

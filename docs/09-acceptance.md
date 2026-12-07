@@ -1787,6 +1787,32 @@ CI 数字见下方；`db:redis` 那一支加的是负向断言（未声明 `para
 **实测**：`acceptance-db.sh sqlite` `PASS: 43 / FAIL: 0 / SKIP: 0 / N/A: 0`；四个插件 module
 `go test ./...` 全绿（含出参契约测试）。
 
+### 8.61 `db.query` 的 `column_types` 与真实列类型逐字一致（2026-12-07）
+
+**缺口**：`rows` 的值在插件层被 `norm()` 归一化成 JSON 形状（时间→RFC3339 字符串、JSONB→
+字符串、BLOB→字符串），`columns` 只有名字。agent 拿到 `"2026-12-07T00:00:00Z"` 分不清
+它是时间列、JSON 列还是普通文本列——类型信息在出参里没有位置（ADR-083）。
+
+**改法**：`db.query` 出参增加 `column_types`，与 `columns` 同序等长，内容是驱动自述类型名：
+- db-file / db-mysql / db-oracle：`Rows.ColumnTypes()` → `DatabaseTypeName()`；
+- db-postgres：pgx 原生 `pgx.Rows` 没有 `ColumnTypes`，走 `rows.FieldDescriptions()` 的
+  `DataTypeOID`，用 `c.c.TypeMap().TypeForOID(oid)` 反查服务端类型名（`int4`/`text`/`jsonb`…）。
+  未注册的 OID 得到 `""`（"驱动没说"），不阻断结果返回。
+
+**断言**（`acceptance-db.sh`，四个 SQL 分支共用）：
+
+| 用例 | 断言内容 | 为什么这么断 |
+|---|---|---|
+| `C8` | 出参含 `"column_types":["` | 类型名非空（空数组渲染成 `[]`，不会命中 `["`） |
+| `C8b`（sqlite） | 精确 `"column_types":["INTEGER","TEXT"]` | 证明**同序且是驱动原文**，不是我们造的统一名 |
+| `C8c` | 同一查询 `row_count:1` 不变 | 证明加这个键没有动结果集本身 |
+
+pg/mysql/oracle 的类型名口径随方言（`int4` / `INT` / `NUMBER`），故通用断言只要求非空，
+具体取值在 `acceptance-backend.sh` 的真实后端步骤上核对——**不把方言名写死进通用断言**。
+
+**实测**：`acceptance-db.sh sqlite` `PASS: 46 / FAIL: 0 / SKIP: 0 / N/A: 0`（43 → 46，新增
+C8/C8b/C8c）；四个插件 module `go test ./...` 全绿。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 
