@@ -336,9 +336,9 @@ if [[ "$out" == *'"instance":"app"'* ]]; then ok "6.4 失败信封同样带定�
 if [[ "$DRIVER" != "redis" ]]; then
   section "7. 参数绑定（ADR-082）"
   case "$DRIVER" in
-    postgres) PH1='$1'; PH2='$2'; SELECT_BIND='SELECT $1 AS a, $2 AS b' ;;
-    mysql)    PH1='?';  PH2='?';  SELECT_BIND='SELECT ? AS a, ? AS b' ;;
-    oracle)   PH1=':1'; PH2=':2'; SELECT_BIND='SELECT :1 AS a, :2 AS b FROM DUAL' ;;
+    postgres) PH1='$1'; PH2='$2'; SELECT_BIND='SELECT $1 AS a, $2 AS b'; TCOL='int4' ;;
+    mysql)    PH1='?';  PH2='?';  SELECT_BIND='SELECT ? AS a, ? AS b'; TCOL='INT' ;;
+    oracle)   PH1=':1'; PH2=':2'; SELECT_BIND='SELECT :1 AS a, :2 AS b FROM DUAL'; TCOL='NUMBER' ;;
   esac
   # 值里带单引号：拼接实现下 SQL 必然语法错；绑定实现下逐字往返。
   # JSON 参数用变量拼，免得在 shell 里绕引号转义（转义写错就验不到真东西）。
@@ -371,6 +371,15 @@ if [[ "$DRIVER" != "redis" ]]; then
     ok "7.6 读回逐字一致"
   else
     bad "7.6 读回逐字一致" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+  fi
+  # 7.7 column_types（ADR-083）：断的是**方言原文**的类型名，不是我们统一过的名字——
+  # 统一映射等于把"数据库说它是什么"改写成"我们以为它是哪一类"（同一事实两处表达）。
+  NEEDLE='"column_types":["'"$TCOL"'"'
+  out="$(L db query --instance app --sql "SELECT id FROM loom_bind" 2>/dev/null)"; code=$?
+  if [[ "$code" == "0" && "$out" == *"$NEEDLE"* ]]; then
+    ok "7.7 column_types 是驱动原文类型名（$TCOL）"
+  else
+    bad "7.7 column_types（$DRIVER 期望 $TCOL）" "exit=$code | $(printf '%s' "$out" | head -c 300)"
   fi
 fi
 

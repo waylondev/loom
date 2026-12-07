@@ -181,6 +181,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		cols = append(cols, string(fd.Name))
 	}
 	out["columns"] = cols
+	out["column_types"] = columnTypes(c.c, rows.FieldDescriptions())
 	// 空结果集必须是 [] 而不是 null：信封契约里数组恒为数组（04 §4.2），
 	// nil 切片一旦序列化就是 null，Agent 侧 defensive parsing 的地狱。
 	// max_rows 是显式翻页参数：给定时读满即停，并如实标注 truncated，
@@ -517,6 +518,7 @@ func manifestJSON() manifest {
 					"columns":   { "type": "array", "items": { "type": "string" } },
 					"rows":      { "type": "array", "items": { "type": "array" } },
 					"row_count": { "type": "integer" },
+					"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 					"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]
@@ -565,6 +567,25 @@ func mustJSON(v any) []byte {
 }
 
 // intParam 取整数参数（缺省 0 = 不限）。
+// columnTypes 取驱动自述的列类型名，与 columns 同序（ADR-083）：值归一化成 JSON 之后，
+// "这列本来是 timestamptz / jsonb / bytea 还是 text"只有驱动知道；没给就是空串，不猜。
+//
+// PG 的类型名来自服务端在 RowDescription 里回的 OID，经 pgx 的 TypeMap 反查——
+// 不用 Go 侧反射类型冒充，因为那是"驱动怎么装它"，不是"数据库说它是什么"。
+func columnTypes(conn *pgx.Conn, fds []pgconn.FieldDescription) []any {
+	tm := conn.TypeMap()
+	out := make([]any, 0, len(fds))
+	for _, fd := range fds {
+		t, ok := tm.TypeForOID(fd.DataTypeOID)
+		if !ok {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, t.Name)
+	}
+	return out
+}
+
 func intParam(params map[string]any, key string) int {
 	switch t := params[key].(type) {
 	case int:

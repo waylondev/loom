@@ -137,6 +137,18 @@ if [[ "$MODE" != "redis" ]]; then
   assert "C6 db.query --max-rows 2 → truncated=true" 0 '"truncated":true' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id" --max-rows 2
   assert "C6b --max-rows 2 → row_count=2（不是 3）" 0 '"row_count":2' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id" --max-rows 2
   assert "C7 未给上限 → truncated=false（默认不截断）" 0 '"truncated":false' -- L db query --instance app --sql "SELECT id FROM many ORDER BY id"
+  # C8 列类型（ADR-083）：值在插件层已被归一化成 JSON（时间→RFC3339、JSONB→字符串、BLOB→字符串），
+  # agent 只拿 rows 无法反推"这列本来是时间/JSON/二进制还是文本"。所以类型名必须随结果一起给。
+  # 类型名的口径**随驱动/方言**（INT4/TEXT、INT/VARCHAR、NUMBER/VARCHAR2、INTEGER/TEXT），
+  # 故通用断言只要求"有非空的类型名数组"，逐字对应留给 C8b 在 sqlite 上做——各驱动的具体取值
+  # 由 acceptance-backend.sh 在真实后端上另行逐条核对。
+  L db write --instance app --sql "CREATE TABLE typed (n INTEGER, s TEXT)" >/dev/null 2>&1
+  L db write --instance app --sql "INSERT INTO typed (n, s) VALUES (1, 'x')" >/dev/null 2>&1
+  assert "C8 db.query 出参带驱动自述列类型（column_types 非空）" 0 '"column_types":["' -- L db query --instance app --sql "SELECT n, s FROM typed"
+  if [[ "$MODE" == "sqlite" ]]; then
+    assert "C8b sqlite 类型名逐列同序（INTEGER/TEXT）" 0 '"column_types":["INTEGER","TEXT"]' -- L db query --instance app --sql "SELECT n, s FROM typed"
+  fi
+  assert "C8c 无 params 时列类型与行仍一一对应（row_count 不变）" 0 '"row_count":1' -- L db query --instance app --sql "SELECT n, s FROM typed"
 fi
 
 # ---------- D 错误原文保真（N16） ----------

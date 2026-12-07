@@ -122,7 +122,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"columns": cols, "rows": []any{}}
+	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": columnTypes(rows)}
 	truncated := false
 	for rows.Next() {
 		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
@@ -146,6 +146,25 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	out["row_count"] = len(out["rows"].([]any))
 	out["truncated"] = truncated
 	return out, rows.Err()
+}
+
+// columnTypes 取驱动自述的列类型名，与 columns 同序（ADR-083）。
+//
+// 为什么必须由驱动说、而不是插件猜：值在这一层已经被 norm 成 JSON——timestamp 变成
+// RFC3339 字符串、JSONB 变成字符串、BLOB 变成字符串，agent 拿到 rows 之后无法反推
+// "这列本来是时间还是文本、这串是该 json.Unmarshal 的 JSON 还是普通串"。
+// 驱动没给（表达式列、驱动不实现 DatabaseTypeName）就是空串：如实说"不知道"，
+// 不拿 Go 反射类型冒充数据库类型。
+func columnTypes(rows *sql.Rows) []any {
+	cts, err := rows.ColumnTypes()
+	if err != nil {
+		return []any{}
+	}
+	out := make([]any, 0, len(cts))
+	for _, c := range cts {
+		out = append(out, c.DatabaseTypeName())
+	}
+	return out
 }
 
 // intParam 取整数参数（缺省 0 = 不限）。
@@ -431,6 +450,7 @@ func buildManifest() manifest {
 							"columns":   { "type": "array", "items": { "type": "string" } },
 							"rows":      { "type": "array", "items": { "type": "array" } },
 							"row_count": { "type": "integer" },
+							"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 							"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
 						},
 						"required": ["columns", "rows", "row_count"]
