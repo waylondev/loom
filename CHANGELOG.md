@@ -17,10 +17,21 @@
   （那条只收语句串，走了等于把参数静默丢掉），`affected` 按单条语句报。
 - **`db:redis` / `db:mongo` 不声明 `params`**（没有可绑定的位置位）；给它们传 `--params` 会被宿主
   fail-closed 拒成 `BAD_ARGUMENT`，不静默忽略。
-- **实测**：`acceptance-db.sh sqlite` `PASS: 42 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 G1–G8，含
+- **实测**：`acceptance-db.sh sqlite` `PASS: 43 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 G1–G8，含
   「带引号+换行的值逐字往返」「占位符数与参数数不符 → `missing argument with index 2` 原文 + exit 1」
   「嵌套/坏 JSON → 2」「`9223372036854775807` 精确」）；`acceptance-backend.sh` 增 7.1–7.6 给
   pg/mysql/oracle（本机无服务端，由 CI `e2e-backends` / `e2e-oracle` 跑，见 09 §8.59）。
+
+### `db.schema` 的声明精确到列（2026-12-07）
+
+- 四个 SQL 驱动的 `output_schemas["db.schema"]` 此前只到 `tables: {type: array}`（sqlite）或
+  `columns: {type: object}`（其余三个）就断了——agent 只读 `loom schema db.schema` 无法知道
+  `tables[]` 里有什么、`columns[]` 里叫什么。现在统一声明
+  `tables[].{name,kind,columns[].{name,type}}`（PG 多一个 `schema`），`required` 只锁真正必有的
+  （`name`/`kind`/`name`+`type`），`columns` 保持可选（虚拟表可能拿不到列）。
+- 这类"opaque 声明"运行期对账（ADR-044）结构上查不出（`type: array` 与任何数组都匹配），
+  所以断言落在声明本身：`acceptance-db.sh sqlite` 新增 `C4c`——`loom schema db.schema` 的输出里
+  必须出现 `"required":["name","type"]`。
 
 
 ## v0.5.2 — 断言原语收成一份，验收结果分四类（2026-12-06）

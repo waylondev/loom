@@ -125,6 +125,10 @@ if [[ "$MODE" != "redis" ]]; then
   assert "C3 聚合 row_count" 0 '"row_count":1' -- L db query --instance app --sql "SELECT COUNT(*) FROM users"
   assert "C4 db.schema 返回 tables" 0 '"tables"' -- L db schema --instance app
   assert "C4b db.schema 含列定义（ADR-036）" 0 '"name":"id"' -- L db schema --instance app
+  # C4c 是"声明面"而不是"实现面"：agent 只读 `loom schema db.schema` 就知道怎么解析 tables[]，
+  # 不必先跑一次看返回。以前 sqlite 只声明 `tables: array`、其余三个驱动声明到
+  # `columns: {type: object}` 就断了——opaque 声明在运行期对账里永远查不出。
+  assert "C4c db.schema 声明精确到列（tables[].columns[].name/type）" 0 '"required":["name","type"]' -- L schema db.schema
   assert "C5 DROP 后查询 → GENERIC(1) 原文" 1 "no such table" -- L db query --instance app --sql "SELECT * FROM notes"
   # C6–C7 行数上限（ADR-061）：显式上限 → 读满即停 + 如实标注 truncated；不给上限 → 不截断。
   # 这一格此前只有 db-file 的单测，CLI 面一条断言都没有，等于"声明了但没人验过"。
