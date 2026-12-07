@@ -33,22 +33,22 @@
 - **实测**：宿主 8 包全绿；`TestEchoGoldenE2E` / `TestEchoChaos` PASS；
   `acceptance-db.sh sqlite` **53 PASS / 0 FAIL**；`scripts/check-host-deps.sh` 通过（8 项直接依赖）。
 
-### 二进制列的值按 base64 出，判据是驱动自述列类型（ADR-084，2026-12-07）
+### 二进制值出成 `{"$b64":"..."}`，与入参同构（ADR-084，2026-12-07）
 
 - **修的是数据损坏**：`SELECT x'00FF80FE'` 以前出来是 `"\u0000\ufffd\ufffd\ufffd"`——
   `[]byte` 直接 `string()` 交给 JSON 编码器，非法 UTF-8 字节被替换成 U+FFFD，**4 字节丢 3 个
-  且不可逆**。现在二进制列以 base64 返回（`AP+A/g==`），非二进制列保持原样。
-- **判据只能是列类型**：go-sql-driver 对文本列也返回 `[]byte`，按 Go 类型判定会把整表文本都
-  base64 出去。类型名集合收在 `sdk/types.IsBinaryColumnType`（整名比对，不做子串匹配），
-  与 `EncodeBytes`/`BinaryColumns` 一起作为"字节怎么进 JSON"的唯一定义。
-- **不加值前缀**：`base64:` 之类会侵入数据（普通文本恰好以它开头就分不清），解码方式由
-  `column_types` 说。文本列的非法 UTF-8 保持原状——JSON 装不下非 UTF-8 是协议边界，插件不猜。
-- **入参对称**：`--params '[{"$b64":"AP+A/g=="}]'` 绑定成 `[]byte`（`sdk/types.BindArgs`）。
-  显式键名而不是"裸字符串自动当 base64"，也不会给"随便传个对象"开口子：键集合必须恰好是
+  且不可逆**。现在二进制值出成 `{"$b64":"AP+A/g=="}`，非二进制值保持原样。
+- **值自己带标签**：初版做法是"裸 base64 + column_types 说明"，被真机打回——表达式列
+  （`SELECT x'00FF80FE'`、MySQL `UNHEX(...)`）驱动不给类型名，agent 无法区分裸 base64 与普通
+  文本。对象形态让"这是字节"由值自身可判定，且与入参 `{"$b64":...}` 同构：读出的字节能原样写回。
+- **判据仍是列类型**：go-sql-driver 对文本列也返回 `[]byte`，按 Go 类型判会把整表文本都编码掉。
+  类型名集合 + 编码收在 `sdk/types`（整名比对，不做子串匹配）；类型名缺失且字节不是合法 UTF-8
+  时按字节出（唯一允许的推断，因为 string() 必然损坏）。
+- **入参对称**：`--params '[{"$b64":"AP+A/g=="}]'` 绑定成 `[]byte`；键集合必须恰好是
   `{"$b64": string}`，坏 base64 / 多带键一律 `BAD_ARGUMENT` 并说明口径。
-- **实测**：`acceptance-db.sh sqlite` `PASS: 53 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增
-  C9/C9b/C9c 读、G9/G9b/G9c/G9d 写，含"字节无损往返"）；
-  `db-file` 新增 `TestQueryBinaryColumnBase64`；`sdk/types` 新增三个单测；
+- **实测**：`acceptance-db.sh sqlite` `PASS: 54 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增
+  C9/C9b/C9c/C9d 读、G9/G9b/G9c/G9d 写，含"字节无损往返"与无类型名表达式列）；
+  `db-file` 新增 `TestQueryBinaryColumnBase64`；`sdk/types` 新增六个单测；
   pg/mysql/oracle 由 `acceptance-backend.sh` 的 7.8 在真实后端核对（各自造 4 字节序列）。
 
 ### `db.query` 出参补列类型 `column_types`（ADR-083，2026-12-07）

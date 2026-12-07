@@ -152,12 +152,15 @@ if [[ "$MODE" != "redis" ]]; then
   assert "C8c 无 params 时列类型与行仍一一对应（row_count 不变）" 0 '"row_count":1' -- L db query --instance app --sql "SELECT n, s FROM typed"
   # C9 二进制列（ADR-084）：x'00FF80FE' 里有一个 NUL 和三个非法 UTF-8 字节。
   # 以前 []byte 直接 string()，出去变成 "\u0000\ufffd\ufffd\ufffd" —— 4 字节丢 3 个且不可逆。
-  # 现在按 base64 出（AP+A/g==），并由 column_types 说明这一列是 BLOB；文本列不受影响。
+  # 现在出成 {"$b64":"AP+A/g=="}（与入参同构，值自己带标签，不依赖类型名）。
   L db write --instance app --sql "CREATE TABLE binb (v BLOB, s TEXT)" >/dev/null 2>&1
   L db write --instance app --sql "INSERT INTO binb (v, s) VALUES (x'00FF80FE', 'plain')" >/dev/null 2>&1
-  assert "C9 二进制列按 base64 出（任意字节无损）" 0 '"AP+A/g=="' -- L db query --instance app --sql "SELECT v, s FROM binb"
+  assert "C9 二进制列出成 {\"\$b64\":...}（任意字节无损）" 0 '"$b64":"AP+A/g=="' -- L db query --instance app --sql "SELECT v, s FROM binb"
   assert "C9b 同一行的文本列仍是原文（不被当二进制）" 0 '"plain"' -- L db query --instance app --sql "SELECT v, s FROM binb"
   assert "C9c 二进制列的 column_types 是驱动原文（BLOB）" 0 '"column_types":["BLOB","TEXT"]' -- L db query --instance app --sql "SELECT v, s FROM binb"
+  # C9d 表达式列没有列类型（decltype 为空），只能靠"字节本身不是合法 UTF-8"判定：
+  # 这种列如果仍按 string() 出，就是又回到不可逆损坏。
+  assert "C9d 无类型名的表达式列也不丢字节" 0 '"$b64":"AP+A/g=="' -- L db query --instance app --sql "SELECT x'00FF80FE'"
 fi
 
 # ---------- D 错误原文保真（N16） ----------
@@ -223,7 +226,7 @@ if [[ "$MODE" != "redis" ]]; then
   L db write --instance app --sql "CREATE TABLE binw (v BLOB)" >/dev/null 2>&1
   assert "G9 二进制入参 {\"\$b64\"} 写入 → affected:1" 0 '"affected":1' -- \
     L db write --instance app --sql "INSERT INTO binw (v) VALUES (?)" --params '[{"$b64":"AP+A/g=="}]'
-  assert "G9b 读回与入参同一串（字节无损往返）" 0 '"AP+A/g=="' -- \
+  assert "G9b 读回与入参同一串（字节无损往返）" 0 '"$b64":"AP+A/g=="' -- \
     L db query --instance app --sql "SELECT v FROM binw"
   assert "G9c 坏 base64 → BAD_ARGUMENT(2) 且给出口径" 2 "不是合法 base64" -- \
     L db query --instance app --sql "SELECT ?" --params '[{"$b64":"不是base64"}]'

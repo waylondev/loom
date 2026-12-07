@@ -108,10 +108,10 @@ func TestManifestContract(t *testing.T) {
 }
 
 // TestNormJSONSafe 结果值必须可 JSON 序列化（信封约束）：
-// 二进制按 base64（与 file.open / mq.consume 同口径，ADR-037）、时间 RFC3339。
+// 二进制出成 {"$b64":"..."}（ADR-084）、时间 RFC3339。
 func TestNormJSONSafe(t *testing.T) {
-	if got := norm([]byte("abc")); got != "YWJj" {
-		t.Errorf("[]byte → base64, got %v", got)
+	if b, ok := types.DecodeBinaryValue(norm([]byte("abc"))); !ok || string(b) != "abc" {
+		t.Errorf("bytea → {\"$b64\":...}, got %#v", norm([]byte("abc")))
 	}
 	if got := norm(nil); got != nil {
 		t.Errorf("nil → nil, got %v", got)

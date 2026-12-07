@@ -389,8 +389,8 @@ if [[ "$DRIVER" != "redis" ]]; then
     oracle)   BINQ="SELECT HEXTORAW('00FF80FE') AS b FROM DUAL" ;;
   esac
   out="$(L db query --instance app --sql "$BINQ" 2>/dev/null)"; code=$?
-  if [[ "$code" == "0" && "$out" == *"AP+A/g=="* ]]; then
-    ok "7.8 二进制列 base64（00 FF 80 FE 无损）"
+  if [[ "$code" == "0" && "$out" == *'"$b64":"AP+A/g=="'* ]]; then
+    ok "7.8 二进制列出成 {\"\$b64\":...}（00 FF 80 FE 无损）"
   else
     bad "7.8 二进制列 base64（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 300)"
   fi

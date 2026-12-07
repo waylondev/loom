@@ -124,8 +124,6 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	}
 	ctypes := columnTypes(rows)
 	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": ctypes}
-	// 哪几列是二进制（ADR-084）：这些列的值按 base64 出，见 norm。
-	binary := types.BinaryColumns(ctypes)
 	truncated := false
 	for rows.Next() {
 		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
@@ -142,7 +140,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 		}
 		row := make([]any, len(cols))
 		for j, v := range raw {
-			row[j] = norm(v, binary[j])
+			row[j] = norm(v, types.ColumnTypeName(ctypes, j))
 		}
 		out["rows"] = append(out["rows"].([]any), row)
 	}
@@ -184,19 +182,18 @@ func intParam(params map[string]any, key string) int {
 	}
 }
 
-// norm 把 sqlite 扫描值归一化为 JSON 友好的类型。
-// norm 把驱动给的值搬成 JSON 能承载的形状。
+// norm 把驱动给的值搬成 JSON 能承载的形状（ADR-084）。
 //
-// binary=true（该列类型是二进制，ADR-084）时 []byte 走 base64：这些字节里可能有
-// NUL、0xFF、非法 UTF-8，直接 string() 交给 JSON 编码器会被替换成 U+FFFD ——
-// 数据在"读"这一步就被改坏且不可逆。binary=false 时保持字符串（文本列的正常路径）；
-// 文本列里出现非法 UTF-8 字节是脏数据，插件不做隐式改写（JSON 字符串装不下非 UTF-8，
-// 这是协议边界，不是实现偷懒）。
-func norm(v any, binary bool) any {
+// typeName 是驱动自述的列类型名（来自 column_types，空串=驱动没说）。二进制列的值出成
+// `{"$b64":"..."}`：这些字节里可能有 NUL、0xFF、非法 UTF-8，直接 string() 交给 JSON
+// 编码器会被替换成 U+FFFD —— 数据在"读"这一步就被改坏且不可逆。
+// 类型名说是文本时保持字符串（尊重驱动声明）；类型名缺失且字节不是合法 UTF-8 时也按
+// 字节出（string() 必然损坏，见 types.IsBinaryValue）。
+func norm(v any, typeName string) any {
 	switch t := v.(type) {
 	case []byte:
-		if binary {
-			return types.EncodeBytes(t)
+		if types.IsBinaryValue(typeName, t) {
+			return types.BinaryValue(t)
 		}
 		return string(t)
 	case nil:

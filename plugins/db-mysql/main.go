@@ -146,17 +146,16 @@ func intParam(params map[string]any, key string) int {
 	}
 }
 
-// norm 把 database/sql 扫描值归一化为 JSON 友好类型。
+// norm 把 database/sql 扫描值归一化为 JSON 友好类型（ADR-084）。
 //
-// binary=true（该列类型是二进制，ADR-084）时 []byte 走 base64：字节里可能有 NUL、
-// 0xFF、非法 UTF-8，直接 string() 交给 JSON 编码器会被替换成 U+FFFD（不可逆损坏）。
-// 注意 go-sql-driver 对**文本列**也返回 []byte——所以"是 []byte"不能当二进制判据，
-// 判据只能是列类型（column_types）。
-func norm(v any, binary bool) any {
+// 二进制列（判据是驱动自述列类型，不是 Go 类型）的值出成 `{"$b64":"..."}`：字节里可能有
+// NUL、0xFF、非法 UTF-8，直接 string() 交给 JSON 编码器会被替换成 U+FFFD（不可逆损坏）。
+// 注意 go-sql-driver 对**文本列**也返回 []byte——所以"是 []byte"不能当二进制判据。
+func norm(v any, typeName string) any {
 	switch t := v.(type) {
 	case []byte:
-		if binary {
-			return types.EncodeBytes(t)
+		if types.IsBinaryValue(typeName, t) {
+			return types.BinaryValue(t)
 		}
 		return string(t)
 	case nil:
@@ -216,7 +215,6 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	}
 	ctypes := columnTypes(rows)
 	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": ctypes}
-	binary := types.BinaryColumns(ctypes)
 	truncated := false
 	for rows.Next() {
 		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
@@ -233,7 +231,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 		}
 		row := make([]any, len(cols))
 		for j, v := range raw {
-			row[j] = norm(v, binary[j])
+			row[j] = norm(v, types.ColumnTypeName(ctypes, j))
 		}
 		out["rows"] = append(out["rows"].([]any), row)
 	}

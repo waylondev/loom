@@ -106,8 +106,8 @@ func TestQueryBinaryColumnBase64(t *testing.T) {
 		t.Fatalf("rows = %+v", res["rows"])
 	}
 	row := got[0].([]any)
-	if row[0] != "AP+A/g==" {
-		t.Fatalf("BLOB 列 = %v，期望 base64 AP+A/g==", row[0])
+	if b, ok := types.DecodeBinaryValue(row[0]); !ok || string(b) != "\x00\xff\x80\xfe" {
+		t.Fatalf("BLOB 列 = %#v，期望 {\"$b64\":\"AP+A/g==\"}（解出 00 ff 80 fe）", row[0])
 	}
 	if row[1] != "plain" {
 		t.Fatalf("TEXT 列 = %v，期望 plain（不能被当作二进制编码）", row[1])

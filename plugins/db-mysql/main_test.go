@@ -85,16 +85,16 @@ func TestQueryErrClassify(t *testing.T) {
 // TestNormJSONSafe 结果值必须可 JSON 序列化（信封约束）。
 func TestNormJSONSafe(t *testing.T) {
 	// go-sql-driver 对文本列也返回 []byte：不能凭"是 []byte"判二进制。
-	if got := norm([]byte("abc"), false); got != "abc" {
+	if got := norm([]byte("abc"), "VARCHAR"); got != "abc" {
 		t.Errorf("文本列 []byte → string, got %v", got)
 	}
-	if got := norm([]byte{0x00, 0xFF, 0x80, 0xFE}, true); got != "AP+A/g==" {
-		t.Errorf("二进制列 []byte → base64, got %v", got)
+	if got := norm([]byte{0x00, 0xFF, 0x80, 0xFE}, "BLOB"); func() bool { b, ok := types.DecodeBinaryValue(got); return ok && string(b) == "\x00\xff\x80\xfe" }() == false {
+		t.Errorf("二进制列 []byte → {\"$b64\":...}, got %#v", got)
 	}
-	if got := norm(nil, false); got != nil {
+	if got := norm(nil, ""); got != nil {
 		t.Errorf("nil → nil, got %v", got)
 	}
-	if got := norm(int64(7), false); got != int64(7) {
+	if got := norm(int64(7), ""); got != int64(7) {
 		t.Errorf("int64 passthrough, got %v", got)
 	}
 }
