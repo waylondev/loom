@@ -445,7 +445,22 @@ func buildManifest() manifest {
 			"db.schema": json.RawMessage(`{
 						"type": "object",
 						"properties": {
-							"tables": { "type": "array" }
+							"tables": { "type": "array", "items": {
+								"type": "object",
+								"properties": {
+									"name":    { "type": "string" },
+									"kind":    { "type": "string", "description": "table / view 等，由驱动自述" },
+									"columns": { "type": "array", "items": {
+										"type": "object",
+										"properties": {
+											"name": { "type": "string" },
+											"type": { "type": "string", "description": "驱动自述的声明类型（SQLite 是亲和类型文本）" }
+										},
+										"required": ["name", "type"]
+									} }
+								},
+								"required": ["name", "kind"]
+							} }
 						},
 						"required": ["tables"]
 					}`),

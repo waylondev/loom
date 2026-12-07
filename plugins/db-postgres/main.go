@@ -536,9 +536,17 @@ func manifestJSON() manifest {
 						"properties": {
 							"name":    { "type": "string" },
 							"schema":  { "type": "string" },
-							"kind":    { "type": "string" },
-							"columns": { "type": "array", "items": { "type": "object" } }
-						}
+							"kind":    { "type": "string", "description": "table / view 等，由驱动自述" },
+							"columns": { "type": "array", "items": {
+								"type": "object",
+								"properties": {
+									"name": { "type": "string" },
+									"type": { "type": "string", "description": "驱动自述的列类型（PostgreSQL 是 format_type 文本）" }
+								},
+								"required": ["name", "type"]
+							} }
+						},
+						"required": ["name", "kind"]
 					} }
 				},
 				"required": ["tables"]

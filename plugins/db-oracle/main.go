@@ -409,7 +409,22 @@ func manifestJSON() manifest {
 			"db.schema": json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"tables": { "type": "array", "items": { "type": "object" } }
+					"tables": { "type": "array", "items": {
+						"type": "object",
+						"properties": {
+							"name":    { "type": "string" },
+							"kind":    { "type": "string", "description": "table / view 等，由驱动自述" },
+							"columns": { "type": "array", "items": {
+								"type": "object",
+								"properties": {
+									"name": { "type": "string" },
+									"type": { "type": "string", "description": "驱动自述的列类型（Oracle 是 DATA_TYPE 文本）" }
+								},
+								"required": ["name", "type"]
+							} }
+						},
+						"required": ["name", "kind"]
+					} }
 				},
 				"required": ["tables"]
 			}`),

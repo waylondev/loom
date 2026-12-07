@@ -1767,6 +1767,26 @@ loom 里没有入口。agent 要传一个值只能拼进 SQL 文本，值里带�
 `acceptance-backend.sh` 里，本机无这三个服务端，由 CI `e2e-backends` / `e2e-oracle` 跑——**未跑过的不算验过**，
 CI 数字见下方；`db:redis` 那一支加的是负向断言（未声明 `params` → 宿主 fail-closed `BAD_ARGUMENT`）。
 
+### 8.60 `db.schema` 的声明精确到列（2026-12-07）
+
+**缺口**：`output_schemas["db.schema"]` 只到 `tables: {type: array}`（sqlite）或 `columns: {type: object}`
+（pg/mysql/oracle）就断了。agent 读 `loom schema db.schema` 只能知道"有一个 tables 数组"，
+要解析 `tables[].columns[].name` 得先跑一次看返回——自省面比实现面薄。
+
+**为什么运行期对账救不了**：ADR-044 的 `schemacheck` 只比顶层键与顶层类型，
+`type: array` 对任何数组都成立、`type: object` 对任何对象都成立，**opaque 声明永远匹配**，
+所以漂移只能靠"声明本身被断言"来防。
+
+**改法**：四个 SQL 驱动统一声明 `tables[].{name,kind,columns[].{name,type}}`（PG 多 `schema`），
+`required` 只锁必有项（`tables[].name`/`kind`、`columns[].name`/`type`），`columns` 保持可选
+（虚拟表可能拿不到列，db-file 的 schema 实现就是这样降级的）。
+
+**断言**：`acceptance-db.sh sqlite` 新增 `C4c`——`loom schema db.schema` 的输出里必须出现
+`"required":["name","type"]`（宿主把 manifest 的 JSON 重新 marshal，数组顺序保留，可作稳定锚点）。
+
+**实测**：`acceptance-db.sh sqlite` `PASS: 43 / FAIL: 0 / SKIP: 0 / N/A: 0`；四个插件 module
+`go test ./...` 全绿（含出参契约测试）。
+
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 
