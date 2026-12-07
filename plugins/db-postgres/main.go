@@ -17,7 +17,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -382,9 +381,9 @@ func queryErr(op string, err error) error {
 
 // norm 把 pgx 扫描值归一化为 JSON 友好类型。
 //
-// 原则：能无损还原成 JSON 原生的就还原（标量 / 对象 / 数组），二进制一律 base64。
-// bytea 直接当文本会把 [0x00 0xFF] 静默换成 U+FFFD 或非法 JSON——与 file.open /
-// mq.consume 的 base64 口径一致（ADR-037）。
+// 原则：能无损还原成 JSON 原生的就还原（标量 / 对象 / 数组），二进制一律 {"$b64":"..."}。
+// bytea 直接当文本会把 [0x00 0xFF] 静默换成 U+FFFD 或非法 JSON（ADR-084；
+// 与 file.open / mq.consume 的 base64 口径一致，只是这里带显式标签，见 types.BinaryValue）。
 func norm(v any) any {
 	switch t := v.(type) {
 	case nil:
@@ -392,8 +391,8 @@ func norm(v any) any {
 	case json.RawMessage:
 		return t
 	case []byte:
-		// bytea：二进制按 base64 出，不猜文本编码。
-		return base64.StdEncoding.EncodeToString(t)
+		// pgx 的 []byte 只来自 bytea（文本列给 string），所以这里不需要类型名判断。
+		return types.BinaryValue(t)
 	case [16]byte:
 		// uuid 在 simple protocol 下解成 [16]byte；直接 fmt 会得到 "[17 17 ...]"。
 		return uuidText(t)
