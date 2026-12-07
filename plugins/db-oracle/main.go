@@ -130,9 +130,16 @@ func intParam(params map[string]any, key string) int {
 	}
 }
 
-func norm(v any) any {
+// norm 把扫描值归一化为 JSON 友好类型。
+//
+// binary=true（该列类型是二进制，ADR-084）时 []byte 走 base64：RAW/BLOB 里可能是任意
+// 字节，直接 string() 交给 JSON 编码器会被替换成 U+FFFD（不可逆损坏）。
+func norm(v any, binary bool) any {
 	switch t := v.(type) {
 	case []byte:
+		if binary {
+			return types.EncodeBytes(t)
+		}
 		return string(t)
 	case nil:
 		return nil
@@ -184,7 +191,9 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": columnTypes(rows)}
+	ctypes := columnTypes(rows)
+	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": ctypes}
+	binary := types.BinaryColumns(ctypes)
 	maxRows := intParam(params, "max_rows")
 	truncated := false
 	for rows.Next() {
@@ -202,7 +211,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		}
 		row := make([]any, len(cols))
 		for j, v := range raw {
-			row[j] = norm(v)
+			row[j] = norm(v, binary[j])
 		}
 		out["rows"] = append(out["rows"].([]any), row)
 	}

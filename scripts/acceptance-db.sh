@@ -149,6 +149,14 @@ if [[ "$MODE" != "redis" ]]; then
     assert "C8b sqlite 类型名逐列同序（INTEGER/TEXT）" 0 '"column_types":["INTEGER","TEXT"]' -- L db query --instance app --sql "SELECT n, s FROM typed"
   fi
   assert "C8c 无 params 时列类型与行仍一一对应（row_count 不变）" 0 '"row_count":1' -- L db query --instance app --sql "SELECT n, s FROM typed"
+  # C9 二进制列（ADR-084）：x'00FF80FE' 里有一个 NUL 和三个非法 UTF-8 字节。
+  # 以前 []byte 直接 string()，出去变成 "\u0000\ufffd\ufffd\ufffd" —— 4 字节丢 3 个且不可逆。
+  # 现在按 base64 出（AP+A/g==），并由 column_types 说明这一列是 BLOB；文本列不受影响。
+  L db write --instance app --sql "CREATE TABLE binb (v BLOB, s TEXT)" >/dev/null 2>&1
+  L db write --instance app --sql "INSERT INTO binb (v, s) VALUES (x'00FF80FE', 'plain')" >/dev/null 2>&1
+  assert "C9 二进制列按 base64 出（任意字节无损）" 0 '"AP+A/g=="' -- L db query --instance app --sql "SELECT v, s FROM binb"
+  assert "C9b 同一行的文本列仍是原文（不被当二进制）" 0 '"plain"' -- L db query --instance app --sql "SELECT v, s FROM binb"
+  assert "C9c 二进制列的 column_types 是驱动原文（BLOB）" 0 '"column_types":["BLOB","TEXT"]' -- L db query --instance app --sql "SELECT v, s FROM binb"
 fi
 
 # ---------- D 错误原文保真（N16） ----------

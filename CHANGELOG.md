@@ -2,6 +2,20 @@
 
 ## 未发布
 
+### 二进制列的值按 base64 出，判据是驱动自述列类型（ADR-084，2026-12-07）
+
+- **修的是数据损坏**：`SELECT x'00FF80FE'` 以前出来是 `"\u0000\ufffd\ufffd\ufffd"`——
+  `[]byte` 直接 `string()` 交给 JSON 编码器，非法 UTF-8 字节被替换成 U+FFFD，**4 字节丢 3 个
+  且不可逆**。现在二进制列以 base64 返回（`AP+A/g==`），非二进制列保持原样。
+- **判据只能是列类型**：go-sql-driver 对文本列也返回 `[]byte`，按 Go 类型判定会把整表文本都
+  base64 出去。类型名集合收在 `sdk/types.IsBinaryColumnType`（整名比对，不做子串匹配），
+  与 `EncodeBytes`/`BinaryColumns` 一起作为"字节怎么进 JSON"的唯一定义。
+- **不加值前缀**：`base64:` 之类会侵入数据（普通文本恰好以它开头就分不清），解码方式由
+  `column_types` 说。文本列的非法 UTF-8 保持原状——JSON 装不下非 UTF-8 是协议边界，插件不猜。
+- **实测**：`acceptance-db.sh sqlite` `PASS: 49 / FAIL: 0 / SKIP: 0 / N/A: 0`（新增 C9/C9b/C9c）；
+  `db-file` 新增 `TestQueryBinaryColumnBase64`；`sdk/types` 新增两个单测；
+  pg/mysql/oracle 由 `acceptance-backend.sh` 的 7.8 在真实后端核对（各自造 4 字节序列）。
+
 ### `db.query` 出参补列类型 `column_types`（ADR-083，2026-12-07）
 
 - **补上出参侧的缺口**：`rows` 里的值在插件层就被归一化成 JSON 可表达的形状（时间→RFC3339
