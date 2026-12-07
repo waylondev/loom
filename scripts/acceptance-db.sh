@@ -217,6 +217,17 @@ if [[ "$MODE" != "redis" ]]; then
   assert "G7 大整数不丢精度（int64 上限）" 0 '9223372036854775807' -- \
     L db query --instance app --sql "SELECT ?" --params '[9223372036854775807]'
   assert "G8 不带 params 的老用法不变" 0 '"rows":[[42]]' -- L db query --instance app --sql "SELECT 42"
+  # G9 二进制入参（ADR-084）：与出参对称。写入的 4 字节（00 FF 80 FE）必须原样回到库里，
+  # 读回来又是同一个 base64 —— 若插件把 {"$b64":...} 当普通字符串塞进去，读回值就对不上。
+  L db write --instance app --sql "CREATE TABLE binw (v BLOB)" >/dev/null 2>&1
+  assert "G9 二进制入参 {\"\$b64\"} 写入 → affected:1" 0 '"affected":1' -- \
+    L db write --instance app --sql "INSERT INTO binw (v) VALUES (?)" --params '[{"$b64":"AP+A/g=="}]'
+  assert "G9b 读回与入参同一串（字节无损往返）" 0 '"AP+A/g=="' -- \
+    L db query --instance app --sql "SELECT v FROM binw"
+  assert "G9c 坏 base64 → BAD_ARGUMENT(2) 且给出口径" 2 "不是合法 base64" -- \
+    L db query --instance app --sql "SELECT ?" --params '[{"$b64":"不是base64"}]'
+  assert "G9d 多带一个键的对象仍拒收（不住泛化成“传个对象也行”）" 2 "嵌套对象" -- \
+    L db query --instance app --sql "SELECT ?" --params '[{"$b64":"AP+A/g==","x":1}]'
 else
   # Redis 没有可绑定的位置位，插件不声明 params。拒绝分两种形态，取决于**环境里装了什么**：
   #   - 只装了 db-redis（CI 的 redis 步骤就是这样）→ 命令面上根本没这个 flag：`unknown flag: --params`；

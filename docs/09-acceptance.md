@@ -1833,8 +1833,10 @@ C8/C8b/C8c）；四个插件 module `go test ./...` 全绿。
 | `C9c` | `"column_types":["BLOB","TEXT"]` | 证明判定来源是驱动原文类型名 |
 | 单测 | `TestQueryBinaryColumnBase64`（db-file） | 插件层直接钉住三件事，不依赖 CLI |
 | `7.8`（backend） | pg `'\x00ff80fe'::bytea` / mysql `UNHEX` / oracle `HEXTORAW` | 四个驱动各自的造字节表达式，出口同一个 base64 |
+| `G9`/`G9b` | 入参 `[{"$b64":"AP+A/g=="}]` 写入 → 读回同一串 | 写入侧对称：字节经驱动绑定进库，不被当成字面字符串 |
+| `G9c`/`G9d` | 坏 base64 / 多带一个键 → `BAD_ARGUMENT(2)` | 二进制形态是显式契约，不能泛化成"传个对象也行" |
 
-**实测**：`acceptance-db.sh sqlite` `PASS: 49 / FAIL: 0 / SKIP: 0 / N/A: 0`（46 → 49）；
+**实测**：`acceptance-db.sh sqlite` `PASS: 53 / FAIL: 0 / SKIP: 0 / N/A: 0`（46 → 49 → 53）；
 `sdk/types` 与四个 db 插件 module `go test ./...` 全绿。
 文本列出现非法 UTF-8 时保持原状并在此记录为**协议边界**（JSON 字符串装不下非 UTF-8 字节），
 不是待修项。
