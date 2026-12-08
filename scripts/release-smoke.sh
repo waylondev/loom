@@ -8,10 +8,10 @@
 # 断言（失败即退出，退出码非 0）：
 #   1) 文件名能解析出 <version>/<goos>/<goarch>，且包内宿主 `loom version` 的版本与之相等
 #   2) 宿主 stdout 是**单行**信封（I1）
-#   3) 宿主体积 < 10 MB（I9）
+#   3) 体积只记录（ADR-085）
 #   4) 插件个数 == 仓库 plugins/*/ 目录数（不用魔法数字：少打一个必须失败）
 #   5) 每个插件文件名都是 loom-plugin-*，且包内有 INSTALL.txt
-#   6) 同目录 `.sha256` 与产物逐字相符（哈希自身也要核，否则"清单对不上产物"没人发现）
+#   5) 同目录 `.sha256` 与产物逐字相符（哈希自身也要核，否则"清单对不上产物"没人发现）
 #
 # 用法：bash scripts/release-smoke.sh dist/release/loom-0.5.0-linux-amd64.tar.gz
 set -uo pipefail
@@ -59,12 +59,11 @@ case "$out" in
   *) die "版本注入失败：期望 $VERSION，实际 $out" ;;
 esac
 
-# 3) 体积（I9）
+# 3) 体积：只记录（ADR-085 撤销了体积门禁；"薄"由仓库侧的依赖方向门禁守）
 size="$(wc -c < "$host" | tr -d ' ')"
-limit=10485760
-[ "$size" -lt "$limit" ] || die "宿主体积 $size B 越过 I9 的 $limit B 门禁"
+echo "   host size: $size B"
 
-# 4)+5) 插件齐不齐：按仓库真实目录数对账，再逐个核文件名
+# 4) 插件齐不齐：按仓库真实目录数对账，再逐个核文件名
 want="$(ls -d plugins/*/ | wc -l | tr -d ' ')"
 got="$(ls "$tmp/plugins" 2>/dev/null | wc -l | tr -d ' ')"
 [ "$got" = "$want" ] || die "插件不齐：产物 $got 个，仓库 $want 个"
@@ -75,7 +74,7 @@ for f in "$tmp"/plugins/*; do
   esac
 done
 
-# 6) .sha256 与产物相符
+# 5) .sha256 与产物相符
 sumfile="$tar_file.sha256"
 if [ -f "$sumfile" ]; then
   if command -v sha256sum >/dev/null 2>&1; then

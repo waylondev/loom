@@ -101,7 +101,7 @@ agent-native CLI 检查表（信封形状、数组恒为数组、二进制 base6
 | **redis-cli** | 命令按行/按 argv 原样下发；批模式语义 | 自有 RESP 实现（我们用官方 go-redis） |
 | **kubectl / gh / docker** | 子命令树 + 结构化输出 + 环境变量配置 + 分级退出码；`--help` 即文档 | 客户端侧的业务校验网（kubectl 不做"这个 yaml 是不是好主意"的判断） |
 | **jq / 12-factor CLI** | stdout 只放数据、日志只走 stderr、管道友好 | — |
-| **hashicorp/go-plugin** | 进程插件模型、握手与流序（我们做 wire 兼容客户端，见 §4.3） | 直接把库链进宿主（体积不可接受） |
+| **hashicorp/go-plugin** | 进程插件模型、握手与流序；宿主**直接用官方客户端**（ADR-085） | 跨语言插件与 gRPC 协议（loom 只开 netrpc；能力语言与宿主同源） |
 | **MCP / agent 工具协议** | 工具即能力、自描述 schema、调用结果单一可解析 | 依附其运行时与传输（loom 只要自己的 JSON 信封） |
 
 使用这张表的纪律：引入一个新设计前，先指出它对应表里哪一行、为什么那里不够用。
@@ -155,24 +155,27 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 ### 4.2 判定顺序（不得跳步）
 
 1. **先找库**：是否存在官方或事实标准实现？判据：维护活跃、广泛使用、许可证宽松（Apache-2.0 / MIT / BSD）、文档完整。
-2. **校验硬约束**：`CGO_ENABLED=0` 可编译；不破 I9 体积；不破 §3 依赖方向。
+2. **校验硬约束**：`CGO_ENABLED=0` 可编译；不破 §3 依赖方向（宿主不引入任何业务驱动）。
 3. **满足 ⇒ 必须用库**，且**不得在其上重写已有能力**（见 §6 薄包装）。
 4. **仅当库违反硬约束时**，才允许用最小代码组合缺口，并同时写出：被否决的候选库（名字 + 具体否决理由）、退出条件（什么条件下换掉这段代码）。
 
-### 4.3 唯一例外：宿主插件传输层
+### 4.3 曾经的"例外"：已撤销（ADR-085）
 
-宿主侧的 go-plugin wire 兼容层是本框架里**唯一**被允许的自实现传输代码，理由是可测量的，不是偏好：
+本条原先是"宿主插件传输层可自研"的唯一例外。**ADR-085 已把它撤销**，留此记录是因为它是一次
+真实的自我违反，值得写进契约：
 
-> 一个**只 import go-plugin 客户端**的空程序，`CGO_ENABLED=0 -s -w` 实测 **10.66 MB** ——
-> 单是这一条依赖就已经越过 I9 的 10MB 门禁本身，与任何业务代码无关。
+> 旧口径：`空载宿主 < 10MB`；只 import go-plugin 客户端库的空程序实测 10.66 MB ⇒ 为了守住这个
+> 数字，宿主复刻 go-plugin 的握手行、三条流序、broker 交换与 Dispense。
 
-因此宿主侧不允许链接该库；它只做一件事：**复用 yamux + 标准库 net/rpc，编码既定协议的常量与流序**。
-约束：
+问题在于级别：§4 的第一句是"与外部系统对话的代码，一律用官方或事实标准库，零例外"。体积是
+自己定的度量，原则是原则——让度量赢，等于把原则写成例外。且自研层的真实代价是**持续跟随上游**
+（协议一改，宿主跟着改，只能靠互通测试兜底），这笔债不会因为"只写几十行机械动作"而消失。
 
-- 只允许出现**协议机械动作**（握手行解析、三条流按序打开、broker 交换、方法名映射）；
-- **不允许**出现任何业务语义、方言知识、重试策略、连接池；
-- 必须有**wire 兼容性测试**（与真实 go-plugin 服务端互通）兜底；
-- 一旦上游提供无 gRPC 依赖的轻量客户端，本层**整体删除**，不得演化为自有协议。
+现在的口径：
+
+- 宿主 `internal/runtime` **直接 `import github.com/hashicorp/go-plugin`**（`AllowedProtocols` 只开 netrpc）；
+- 宿主侧只保留**产品语义**：环境白名单（I7）、stdout 纪律（ADR-006）、SDK 版本握手（04 §3.3）；
+- **不设体积门禁**；"薄"改由 §3 依赖方向 + §7 依赖审查守：宿主 `go.mod` 里只能有 CLI/配置/凭据/插件传输/自身的 SDK，**任何数据库、缓存、消息、文件传输驱动出现在宿主即失败**。
 
 ### 4.4 明令禁止
 
@@ -199,7 +202,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | **I6** | 能力二分只用于**声明 vs 实现**：未声明或未实现 → 服务不可用；已声明已实现 → 执行。与"权限"无关。 | 正反例各一组 |
 | **I7** | 插件不继承宿主环境：只给白名单 + 握手 cookie。解析后的凭据值**绝不出现在插件 env**。 | 插件侧 dump env 断言 |
 | **I8** | 凭据 fail-closed：取不到就报错，**绝不**静默降级到空值或明文。 | 缺失/坏权限/后端不可用三组反例 |
-| **I9** | 每 instance 独立进程；请求携带实例标识与截止时间，SDK 重建可取消上下文。空载宿主二进制 **< 10MB**。 | 崩溃隔离 + 超时用例 + CI 体积断言 |
+| **I9** | 每 instance 独立进程；请求携带实例标识与截止时间，SDK 重建可取消上下文。 | 崩溃隔离 + 超时用例 |
 | **I10** | 边界是**声明式**的：instance 的 root/DSN 决定可达范围；manifest 自述能力、入参 schema（`config_schemas`）与出参 schema（`output_schemas`）。缺声明 → fail-closed。 | 越界路径 → `PATH_VIOLATION`；缺 manifest 字段 → 加载失败 |
 
 ---
@@ -273,8 +276,7 @@ Agent ──stdout（单行 JSON 信封）──▶ 宿主（cmd/loom + internal
 | 格式 | `gofmt -l .` 输出为空 |
 | 静态检查 | `go vet ./...` 通过 |
 | 单测 | 宿主全部包 + **每个插件 module 各自** `go test ./...` 全绿 |
-| 体积 | `CGO_ENABLED=0 go build -ldflags="-s -w"` 后 < 10MB，并记录实测值 |
-| 依赖审查 | 宿主 `go.mod` 出现 go-plugin / gRPC / protobuf 即失败；插件出现自研协议痕迹需人工复核 |
+| 依赖审查 | 宿主 `go.mod` 的**直接**依赖只能是 `spf13/cobra` / `gopkg.in/yaml.v3` / `zalando/go-keyring` / `hashicorp/go-plugin`（含其日志接口 `go-hclog`）/ `golang.org/x/sys`（audit 文件锁）/ `waylondev/loom/sdk`；出现任何数据库、缓存、消息、文件传输驱动即失败（能力必须长在插件里）。传导体积不设门禁（ADR-085） |
 | 端到端 | `bash scripts/acceptance-db.sh sqlite` 全通过（建连 / DDL / DML / 查询 / 多语句 / 复合语句 / 错误保真 / 协议） |
 | 出参契约 | `loom schema <cap>` 的 `output`（来自插件 manifest `output_schemas`）与真实 `result` 逐键一致（`go test ./internal/cli -run Schema`） |
 | 信封纯净 | stdout 里除信封外**一个字节都不许有**：`--help`/用法/日志/进度只能走 stderr（`go test ./internal/cli -run 'TestHelpGoesToStderr\|TestGolden'`） |

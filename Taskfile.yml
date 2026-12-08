@@ -90,13 +90,13 @@ tasks:
       GOPROXY: "{{.GOPROXY}}"
 
   check:
-    desc: 本地全量门禁（build + vet + test + 模块测试 + 体积）
+    desc: 本地全量门禁（build + vet + test + 模块测试 + 依赖方向）
     cmds:
       - task: build
       - task: vet
       - task: test
       - task: test:modules
-      - task: size
+      - task: deps
 
   test:race:
     desc: race 测试（ubuntu 全量）
@@ -139,16 +139,10 @@ tasks:
       CGO_ENABLED: "{{.CGO_ENABLED}}"
       GOPROXY: "{{.GOPROXY}}"
 
-  size:
-    desc: 空载体积断言（N3 <10MB）
+  deps:
+    desc: 依赖方向门禁（薄宿主 = 宿主里没有业务驱动；ADR-085 不设体积门禁）
     cmds:
-      - go build -ldflags={{.LDFLAGS}} -o {{.HOST_BIN}} ./cmd/loom
-      - |
-        {{if eq OS "windows"}}
-        powershell -Command "(Get-Item {{.HOST_BIN}}).Length / 1MB"
-        {{else}}
-        ls -la {{.HOST_BIN}}
-        {{end}}
+      - bash scripts/check-host-deps.sh
     env:
       CGO_ENABLED: "{{.CGO_ENABLED}}"
       GOPROXY: "{{.GOPROXY}}"

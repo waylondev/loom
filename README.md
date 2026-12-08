@@ -416,16 +416,17 @@ go test ./...              # 宿主全部包（含出参契约：schema 声明 =
 cd plugins/db-file; go test ./...; cd ..\..
 # （db-postgres / db-redis / mq-kafka / file-sftp / echo 同理）
 
-# 体积门禁（I9：<10MB）
+# 薄宿主门禁（依赖方向，不是体积）
+bash scripts/check-host-deps.sh       # 宿主 go.mod 直接依赖白名单（能力必须长在插件里）
 $env:CGO_ENABLED='0'; go build -ldflags="-s -w" -o loom.exe ./cmd/loom
-(Get-Item loom.exe).Length / 1MB      # 当前实测 6.90 MiB（7,232,000 B，Go 1.26.11，2026-11-30 重建；权威数值见 docs/09 §1）
+(Get-Item loom.exe).Length / 1MB      # 体积只记录不设门禁（ADR-085：宿主用官方 go-plugin 客户端）
 
 # 完整客户端验收
 bash scripts/acceptance-db.sh sqlite
 REDIS_DSN=redis://127.0.0.1:6379/0 bash scripts/acceptance-db.sh redis
 ```
 
-CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 体积断言 + golden，另有 `lint`（gofmt + govulncheck）与 `fuzz-smoke`。本地统一入口：[Taskfile.yml](Taskfile.yml) / [Makefile](Makefile)。
+CI（`.github/workflows/ci.yml`）：三平台 build + vet + test + 依赖方向门禁 + golden，另有 `lint`（gofmt + govulncheck）与 `fuzz-smoke`。本地统一入口：[Taskfile.yml](Taskfile.yml) / [Makefile](Makefile)。
 
 ---
 

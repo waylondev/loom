@@ -27,7 +27,7 @@
 
 - **Go >= 1.22**（本机 1.26.11）；`CGO_ENABLED=0` 全链构建，**无例外**。
 - 构建产物：单一二进制 `loom`（Windows `loom.exe`）。
-- 体积断言：空载 `-ldflags="-s -w"` < 10MB（每平台 CI 断言，N3）。
+- 体积：`-ldflags="-s -w"` 后只打印实测值，**不设断言**（ADR-085）；薄宿主由 `scripts/check-host-deps.sh` 的依赖方向断言守。
 - keyring：`zalando/go-keyring` 纯 Go，**默认构建即启用**，无 build tag、不引 CGO。平台后端为 Windows Credential Manager / macOS Keychain / Linux Secret Service（经 D-Bus）；后端不可用或条目缺失时 `keyring:` 引用按 ADR-003 fail-closed 报错，不降级。
 
 ## 3. 文件系统布局（~/.loom/）
@@ -52,7 +52,7 @@
 
 | 平台 | 断言 |
 |---|---|
-| ubuntu-latest | 构建；`go build`+`CGO_ENABLED=0`；体积<10MB；单测/集成；`loom schema` 快照与 golden 一致；fuzz 冒烟由独立 job 执行（07 §3） |
+| ubuntu-latest | 构建；`go build`+`CGO_ENABLED=0`；依赖方向门禁；单测/集成；`loom schema` 快照与 golden 一致；fuzz 冒烟由独立 job 执行（07 §3） |
 | macos-latest | 同上（+ 可选 `-tags keyring` 编译检查） |
 | windows-latest | 同上；`.exe` 后缀；执行 `loom version`/`loom schema` 输出与 golden（按白名单归一化）一致 |
 

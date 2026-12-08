@@ -173,7 +173,9 @@ instances:
 - **理由**：stdlib net/rpc 无 ctx 透传，"请求带 deadline + 进程粒度强杀"是物理可行路径；每 instance 独立服务对象使连接归属明确。
 - **代价**：进程内多 instance 共享进程生命周期；强杀粒度粗。
 
-### ADR-011 宿主自研 go-plugin 兼容客户端（零协议库）
+### ADR-011 宿主自研 go-plugin 兼容客户端（零协议库）——**已被 ADR-085 取代**
+
+> **本节是历史记录**：下面的决策已被 ADR-085 推翻（体积门禁撤销，宿主改用官方客户端）。保留原文是为了让"为什么曾经这么做"可查。
 
 - **问题**：N3 要求空载宿主 <10MB；而直接 import go-plugin 客户端库的空程序实测 **10.66MB**——单这一条依赖就撞破门禁。
 - **决策**：**宿主（cmd/loom + internal/ + sdk/client + sdk/types）禁止 import go-plugin / gRPC / protobuf**；在 `internal/runtime` + `sdk/client` 实现极简 net/rpc 客户端，wire 协议与 go-plugin v1.7.0 服务端**完全兼容**（插件侧零改动）：
@@ -253,7 +255,7 @@ instances:
 
 ### ADR-024 依赖选型：Library-First（非必要不自研）
 
-- **决策**：**能用成熟库解决的一律用成熟库**；自研仅当"无库"或"库违反硬约束（CGO=0 / 体积 <10MB / 依赖方向）"，且必须在 ADR 登记被否决的候选与理由。完整条款见 **AGENTS.md §4**（协作契约层）。
+- **决策**：**能用成熟库解决的一律用成熟库**；自研仅当"无库"或"库违反硬约束（CGO=0 / 依赖方向）"，且必须在 ADR 登记被否决的候选与理由。完整条款见 **AGENTS.md §4**（协作契约层）。
 - **已采用的客户端库**：PostgreSQL `pgx/v5`；Redis `redis/go-redis/v9`；Kafka `segmentio/kafka-go`；SFTP `pkg/sftp` + `x/crypto/ssh`；SQLite `modernc.org/sqlite`；keyring `zalando/go-keyring`。
 - **禁止**：手写 RESP / MySQL·PG 握手 / SQL 解析器 / YAML 解析器 / HTTP 客户端 / 重试池。
 - **唯一自研例外**：宿主 go-plugin wire 兼容层（ADR-011）——go-plugin 客户端库单独依赖已 10.66MB，越过 N3 门禁，属数学上必需而非偏好。
@@ -401,7 +403,7 @@ instances:
   1. **业务协议（目标系统协议）——可插拔，已达成**。SQL 方言、RESP、Kafka 协议帧、SFTP、MQTT 等全部锁在插件内，宿主零协议依赖（ADR-024 强制断言）。新增一个业务协议 = 新增一个插件，宿主/SDK 零改动（ADR-012）。这是「协议可扩展」的真正含义，且已兑现。
   2. **IPC 协议（插件通信协议）——固化，是终态不是短板**。net/rpc + gob + yamux（ADR-001 选型 + ADR-011 自研兼容客户端）是**稳定终态**，不提供「换 IPC 协议」或「跨语言插件」的演进线。理由：插件语言锁定 Go（见下），gob 的强类型序列化正是 ADR-031「编译期类型安全」的根基；换 gRPC/protobuf 会把 12–16MB 依赖树拉回宿主，破坏 N3，且解决的是「非 Go 插件」这个**不存在**的需求。
 - **插件语言锁定 Go**：这是本 ADR 的核心收敛。此前 ADR-001 曾留「非 Go 插件 → feature-flag gRPC」未来线，本 ADR **彻底删除**该线（同步修改 ADR-001 与 §7.3）。理由：
-  1. 项目定位是「纯 Go、单二进制、CGO=0、<10MB」的 CLI，插件语言锁定 Go 与宿主技术栈同源，无跨语言动机。
+  1. 项目定位是「纯 Go、单二进制、CGO=0、宿主无业务驱动」的 CLI，插件语言锁定 Go 与宿主技术栈同源，无跨语言动机。
   2. 「非 Go 插件」的价值主张（复用其他语言生态、降低接入门槛）对 loom 的目标用户（Go 生态内做 Agent-First CLI）不成立——协议驱动本身已经用成熟 Go 库覆盖了 DB/MQ/File 三大类。
   3. 若未来真出现「必须用非 Go 实现某协议驱动」的场景，正确路径是**把它做成独立子进程服务 + 一个薄的 Go 适配插件**（适配插件照旧走 net/rpc），而不是给 loom 引入第二套 IPC——这保持「插件是 Go、IPC 固化」的不变量不被打破。
 - **「驱动可扩展」与「协议可扩展」的关系**：两者不是一回事，但共享同一机制。驱动可扩展（新 db/mq/file 驱动）是协议可扩展（新业务协议）的一个子集——前者是「同 kind 内换驱动」，后者是「换协议」；共同落点是 ADR-012「宿主零驱动」+ ADR-013「能力名校验机制化」。二者当前均已达成，无待补缺口。
@@ -563,7 +565,7 @@ instances:
   - `db / mq / file / demo / vector`：`gofmt -l .` 全部为空、`go vet ./...` 退出码 0、`go test ./...` 全部 `ok`；
   - 漂移验证：把 file 骨架 `file.open` 返回的 `"trunc": false` 改成 `"truncated"` → `go test` 报 `file.open: result 缺少 required 键 "trunc"` 与 `出现未声明键 "truncated"`，FAIL；复原后 ok；
   - 端到端（`file:sk` 骨架 build + install，instance `fsk` 仅配 `root`、无 `dsn`）：`file open --help` 显示 `--max-bytes (default: 1048576)`、`--offset (default: 0)`（`scalarText` 修掉了 `1.048576e+06` 的科学计数法）；`file open --instance fsk --path ok.txt` → `ok:true`（不再因 `dsn` 缺失/被当凭据引用报 `CREDENTIAL_NOT_FOUND`）；`--path ../../etc/passwd` → `PATH_VIOLATION` exit 3；`loom schema file.write` → `audit_class:"write"` + `boundaries:[{"param":"path","source":"root"}]` + `plugin:"file:sk"`、`instances:[]`。
-- **代价**：宿主引入 `go/format`，体积 6.21 MiB → 6.85 MiB（门禁 10MB 内）。这是"生成即合规"换来的唯一确定成本；若将来体积吃紧，替代方案是模板手写缩进并保持与 gofmt 一致（需一条 golden 测试盯住），而不是把格式化留给作者。
+- **代价**：宿主引入 `go/format`，体积 6.21 MiB → 6.85 MiB（当时在 10MB 门禁内；该门禁已由 ADR-085 撤销）。这是"生成即合规"换来的唯一确定成本；若将来体积吃紧，替代方案是模板手写缩进并保持与 gofmt 一致（需一条 golden 测试盯住），而不是把格式化留给作者。
 - **边界**：骨架只示范**形状**，不示范业务语义。`impl.Invoke` 各分支返回 mock 空值——作者必须自己替换；`output_schemas` 与 mock 返回值的一致性由骨架自带测试保证，一旦作者改实现而忘改声明，插件自己的 `go test` 就会红。
 
 ### ADR-048 安装期的两份声明对账：`plugin.yaml` ↔ 二进制 manifest
@@ -1396,20 +1398,33 @@ instances:
   53 PASS；pg/mysql/oracle 的 `7.8` 用各自造字节的表达式（`'\x00ff80fe'::bytea` /
   `UNHEX` / `HEXTORAW`）在真实后端核对。
 
+### ADR-085 撤销宿主体积门禁，改用官方 go-plugin 客户端（推翻 ADR-011）
+
+- **问题**：ADR-011 为守住「空载宿主 < 10MB」而自研 go-plugin wire 客户端。这条门禁把 §4 Library-First 逼出了反向结果：**为了一个体积数字，宿主复刻了别人的协议**。而 §4 的第一句是"与外部系统对话的代码，一律用官方或事实标准库，零例外"——原则是原则，体积是自己定的度量；让度量赢，等于把原则写成了例外。
+- **决策**：
+  1. **删除 N3 的体积门禁**：`空载 < 10MB` 不再是不变量（I9 只保留进程模型）、不再是 CI 门禁、不再是发布断言、不再进验收脚本。
+  2. **宿主直接 `import github.com/hashicorp/go-plugin`**（`AllowedProtocols` 只开 `netrpc`）；`internal/runtime` 里自研的握手行解析、流序、broker 交换整层删除。
+  3. **"薄宿主"改由依赖方向守**：宿主 `go.mod` 的**直接**依赖只能是 CLI / 配置 / 凭据 / 插件传输 / 自身 SDK（`scripts/check-host-deps.sh` 断言）；出现任何 DB / 缓存 / 消息 / 文件传输驱动即失败——"能力全部长在插件里"才是薄的实质。
+- **保留的宿主语义（不是协议实现）**：环境白名单（I7，靠 `SkipHostEnv=true` + 白名单 env）、插件 stdout 纪律（ADR-006，靠 `SyncStdout` 校验器）、SDK 版本握手（04 §3.3）。三者都发生在库的**回调**上，不需要碰 wire。
+- **理由**：① §4 是上位原则；② 自研 wire 是持续跟随上游的维护债（协议一改，宿主跟改，只能靠互通测试兜底）；③ 体积从来不是产品目标，它只是"别把驱动链进宿主"的代理指标，而这件事已经被依赖审查直接度量了。
+- **代价（如实记录）**：宿主二进制从 7.2 MB（windows/amd64，ADR-011 时期）涨到 **15,245,474 B ≈ 14.54 MiB**（linux/amd64，2026-12-08 实测，`CGO_ENABLED=0 -s -w`）；`go.mod` 连带 `grpc` / `protobuf` / `genproto`（全为 indirect，宿主只走 netrpc 路径，不触发 gRPC 代码）。插件二进制不受影响。
+- **不做**：不为"好看"裁剪 go-plugin 的依赖树；不把自研客户端留成可切换后端（§6 禁止无删除计划的双路径）。
+- **验证**：`go test ./internal/runtime ./internal/cli -run 'Echo|Chaos|Hardening'`（含 stdout 混沌）；`bash scripts/acceptance-db.sh sqlite`（`0.1` 由体积断言改为依赖方向断言）；`bash scripts/check-host-deps.sh`。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |
 |---|---|
 | N1 信封 | 单行 JSON + 字段集恒定；数组恒为 `[]`（ADR-030） |
 | N2 纯净 CLI | 单二进制；无服务/UI/Web；go-plugin 仅 localhost 回环 |
-| N3 空载 <10MB | ADR-011；CI 体积断言（07 §4） |
+| N3 默认极简 | ADR-085（撤销体积门禁）；依赖方向门禁 `scripts/check-host-deps.sh`（07 §4） |
 | N5 授权模型 | 目标系统授权（DB 账号/ACL/chroot）；loom 只做边界与传输（ADR-027） |
 | N6 故障隔离 | go-plugin 子进程；崩溃退避（04 §6） |
 | N7 跨平台 | 06 平台矩阵；CGO=0 由 ADR-003/ADR-024 的库选型保证 |
-| N8 DRY | ADR-007；宿主 go.mod 零协议依赖断言 |
+| N8 DRY | ADR-007；宿主依赖方向断言：宿主 go.mod 里没有业务驱动（`scripts/check-host-deps.sh`） |
 | N13 能力声明二分 | ADR-013 + manifest 能力声明 + 宿主按声明装配（04 §4）；已声明即进入执行 |
 | N16 错误原样保真 | ADR-028：`code` 表类别、`message` 原文透传 |
-| N17 Library-First | ADR-024 + ADR-011（唯一自研例外） |
+| N17 Library-First | ADR-024 + ADR-085（唯一自研例外已撤销：宿主直接用官方 go-plugin 客户端） |
 
 ## 7. 协议可扩展方向盘点（架构优势的显性表达）
 

@@ -84,7 +84,7 @@ jobs:
           ( cd sdk && go test ./types/ -run '^$' -fuzz FuzzCanonical -fuzztime=45s -parallel=4 )
 
   build-vet-test:
-    name: build / vet / test / size / golden
+    name: build / vet / test / deps / golden
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +98,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Host dependency direction (thin host)
+        shell: bash
+        run: bash scripts/check-host-deps.sh
+
       - name: Build host (CGO_ENABLED=0, strip)
         shell: bash
         run: |
@@ -106,11 +110,8 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then out="loom.exe"; fi
           CGO_ENABLED=0 go build -ldflags="-s -w" -o "$out" ./cmd/loom
           size=$(stat -c%s "$out" 2>/dev/null || wc -c < "$out")
+          # 体积只记录，不设门禁（ADR-085：薄宿主由依赖方向守，不由字节数守）
           echo "host size: $size bytes"
-          if [ "$size" -ge 10485760 ]; then
-            echo "::error::host binary $size bytes >= 10MB (N3 violated)"
-            exit 1
-          fi
 
       - name: Build db-file plugin
         shell: bash
@@ -291,7 +292,7 @@ jobs:
           GOWORK=off GOSUMDB=off go test ./...
   # 发版路径的合并前演练：release.yml 只在打 tag 时跑，于是"打包脚本/解包断言坏了"
   # 只有在发布当天才暴露（代价是重打一个 tag）。这里用同一条脚本链在每次 push 上跑一遍：
-  #   release-package.sh（宿主 + 全部插件同包）→ release-smoke.sh（解包、版本注入、体积、插件齐不齐、哈希）
+  #   release-package.sh（宿主 + 全部插件同包）→ release-smoke.sh（解包、版本注入、插件齐不齐、哈希）
   # 断言本体只有一份（scripts/release-smoke.sh），release.yml 调的是同一个文件。
   release-dryrun:
     name: release dryrun (${{ matrix.goos }}/${{ matrix.goarch }})

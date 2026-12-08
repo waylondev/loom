@@ -2,6 +2,25 @@
 
 ## 未发布
 
+### 撤销宿主体积门禁，宿主改用官方 go-plugin 客户端（ADR-085，2026-12-08）
+
+- **撤的是一条自我否定的约束**：`空载宿主 < 10MB`（N3/I9）迫使宿主自研 go-plugin wire 客户端——
+  协议行、三条流序、broker 交换、Dispense 全部复刻一遍。而 `AGENTS.md` §4 的第一句是"与外部
+  系统对话的代码，一律用官方或事实标准库，零例外"。体积是自己定的度量，原则是原则；让度量赢，
+  等于把原则写成例外。
+- **现在的做法**：`internal/runtime` 直接 `import github.com/hashicorp/go-plugin`（只开 `netrpc`，
+  `SkipHostEnv=true`），531 行自研客户端整层删除；宿主只保留产品语义——环境白名单（I7）、
+  插件 stdout 纪律（ADR-006，改挂 `SyncStdout`）、SDK 版本握手（04 §3.3）。
+- **"薄"改由依赖方向守**：新增 `scripts/check-host-deps.sh`，断言宿主 `go.mod` 的直接依赖只有
+  CLI/配置/凭据/插件传输/SDK；出现任何 DB/缓存/消息/传输驱动即失败。CI 的体积步骤、`Taskfile`
+  的 `size`、`release-smoke` 的体积断言、`acceptance-db.sh` 的 `0.1` 全部改为依赖方向断言
+  （`0.1` 编号不变，断言总数不变）。
+- **代价（如实记录）**：宿主体积 7.2 MB → **15,245,474 B ≈ 14.54 MiB**（linux/amd64，
+  `CGO_ENABLED=0 -s -w`，2026-12-08）；`grpc/protobuf/genproto` 以 indirect 身份进入 `go.mod`
+  （宿主只走 netrpc，不触发 gRPC 代码路径）。
+- **实测**：宿主 8 包全绿；`TestEchoGoldenE2E` / `TestEchoChaos` PASS；
+  `acceptance-db.sh sqlite` **53 PASS / 0 FAIL**；`scripts/check-host-deps.sh` 通过（8 项直接依赖）。
+
 ### 二进制列的值按 base64 出，判据是驱动自述列类型（ADR-084，2026-12-07）
 
 - **修的是数据损坏**：`SELECT x'00FF80FE'` 以前出来是 `"\u0000\ufffd\ufffd\ufffd"`——
