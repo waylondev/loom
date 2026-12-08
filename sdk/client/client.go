@@ -1,7 +1,7 @@
 // Package client 是宿主侧持有的插件业务客户端封装（零 go-plugin 依赖）。
 //
-// 宿主 internal/runtime 用自研 yamux+net/rpc 握手拿到 dispense 出的
-// *rpc.Client，本包把它包装成通用能力方法（与 sdk/plugin 接口对齐）。
+// 宿主 internal/runtime 用官方的 hashicorp/go-plugin 客户端（ADR-085）dispense 出
+// 一个 *rpc.Client，本包把它包装成通用能力方法（与 sdk/plugin 接口对齐）。
 //
 // 服务名说明（关键）：go-plugin 服务端把 dispense 出的实现注册为
 // "Plugin"（rpc_server.go serve()：RegisterName("Plugin", impl)），

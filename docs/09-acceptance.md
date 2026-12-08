@@ -14,7 +14,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **7,232,000 B ≈ 6.90 MiB** < 10 MB（N3）✅（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同；2026-12-05 用同一组参数重建为 7,282,688 B（无 trimpath）/ 7,221,760 B（`-trimpath` + 版本注入），仍在门禁内。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
+| 宿主空载体积 | **不设阈值**（ADR-085 撤销 N3 体积门禁）。ADR-085 前的基线 7,232,000 B ≈ 6.90 MiB；改用官方 go-plugin 客户端后 linux/amd64 实测 **15,245,474 B ≈ 14.54 MiB**（2026-12-08，Go 1.26.11，`CGO_ENABLED=0 -s -w`；Windows 未在本轮重建）（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同；2026-12-05 用同一组参数重建为 7,282,688 B（无 trimpath）/ 7,221,760 B（`-trimpath` + 版本注入），仍在门禁内。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -30,7 +30,7 @@
 | 项 | 值 |
 |---|---|
 | 宿主二进制 | `dist/consistency/loom.exe` = **7,232,000 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`，Go 1.26.11，2026-11-30 重建；与 §1 体积行同源） |
-| 体积门禁 | <10 MB ✅（余量约 3.15 MiB） |
+| 体积 | 只记录不设门禁（ADR-085）；当前见 §1 体积行 |
 | 插件 | 全部 10 个 module：`echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind）、`db-file`、`db-postgres`、`db-mysql`、`db-oracle`、`db-redis`、`mq-kafka`、`mq-mqtt`、`file-sftp` |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
 | 本机可用服务 | SQLite（文件型，零依赖）；**无 PG / Redis / Kafka 服务端** |
@@ -39,7 +39,7 @@
 
 | # | 验收项 | 结果 |
 |---|---|---|
-| 1 | `loom version` 输出信封，空载 <10 MB | ✅ 当前 6.90 MiB（7,232,000 B，见 §1 体积行） |
+| 1 | `loom version` 输出信封（单二进制、无外置运行时） | ✅ 体积见 §1 体积行（只记录，不设阈值） |
 | 2 | `loom schema` 列出能力并合成 draft-07（`$schema`/`properties`/`required`/`output`/`instances`，**无授权字段**） | ✅ |
 | 3 | `loom status` 生命周期 discovered→ready | ✅ |
 | 4 | 信封字段集恒定、`exit_code` 恒等 | ✅（含 cobra 兜底路径）；`envelope_version` 恒为 1（ADR-050，`TestEnvelopeVersion` + golden） |
@@ -1573,7 +1573,7 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 | 文件名可解析 | `loom-<version>-<goos>-<goarch>.tar.gz`，从右往左剥（版本号带点/横线也不会被贪婪吞掉） |
 | 版本注入 | 包内 `loom version` 的 `result.version` == 文件名里的版本 |
 | 信封纪律 | stdout **单行**且 `ok:true`（I1） |
-| 体积 | 宿主 < 10 MB（I9） |
+| 体积 | 只记录实测字节数（ADR-085 撤销阈值） |
 | 插件齐不齐 | 产物 `plugins/` 个数 == 仓库 `plugins/*/` 目录数（不用魔法数字），且每个文件名都是 `loom-plugin-*` |
 | 哈希自身 | 同目录 `.sha256` 的第一列 == 实测 sha256（"清单与产物对不上"同样要拦） |
 
@@ -2567,6 +2567,43 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 - 本机 fixture 同步成 CI 的形状（`num.partitions=1` + `auto.create.topics.enable=false` + 显式建 `loom-ci-kafka`）：v0.4.7 记录里的"本机 2 条 FAIL 是 topic 三分区导致的 fixture 差异"从此不再出现，本机跑出来的数字与 CI 可比。
 
 **当时仍然留着的（v0.4.9 / v0.4.10 陆续补掉）**：Kafka 的 `7`（ACL 拒绝）与 `mq groups --group` 的 members/lag 已在 v0.4.9 进 CI；SFTP 的 `6` 在 v0.4.10 补上。剩下"永久留着"的只有 `mq-mqtt` 无 `tls_ca`（ADR 已定案：paho 的 CA 池与"单文件 PEM"承诺对不上，硬塞会把一个配置项变成半个实现）。
+## 8.63 撤销宿主体积门禁，宿主改用官方 go-plugin 客户端（ADR-085，2026-12-08）
+
+**起因**：用户否掉「空载宿主 < 10MB」这条硬要求——它导致宿主自研 go-plugin wire 客户端，
+违背 §4 `Library-First` / "组合优于自研"。
+
+**改动面**：
+
+| 位置 | 改动 |
+|---|---|
+| `internal/runtime/runtime.go` | 自研握手/流序/broker 整层删除（531 行 → 约 350 行）；改 `hplugin.NewClient`：`HandshakeConfig` 取自 `sdk/types` 常量、`AllowedProtocols=[netrpc]`、`SkipHostEnv=true`、`SyncStdout` = stdout 校验器。命令 `--timeout` 仍可打断启动（握手在 goroutine 里，`select` ctx） |
+| `go.mod` / `go.sum` | `hashicorp/go-plugin v1.7.0` 为直接依赖；`grpc`/`protobuf`/`genproto` 全是 indirect；`yamux` 由直接降为间接；新增 `go-hclog`（go-plugin 的日志接口，只用于关掉库的默认日志） |
+| `AGENTS.md` | I9 去掉"<10MB"；§4.3「唯一例外」改写为"已撤销"；§7 体积行删除，改依赖审查（宿主直接依赖白名单）；§2.4 参考表同步 |
+| `ci.yml` / `Taskfile.yml` / `Makefile` | 体积断言 → `scripts/check-host-deps.sh`；`size` 任务改名 `deps` |
+| `scripts/release-smoke.sh` | 体积只打印，不再 `die` |
+| `scripts/acceptance-db.sh` | `0.1` 由「空载体积 <10MB」改为「宿主依赖方向（无业务驱动）」——编号与断言总数不变 |
+| `docs/00/01/02/06/07/08/README` | N3 由"空载体积"改为"默认极简（无外置运行时）"；ADR-011 标注被取代；新增 ADR-085 |
+
+**实测（本机 linux/amd64，Go 1.26.11）**：
+
+| 项 | 结果 |
+|---|---|
+| 宿主体积 | **15,245,474 B ≈ 14.54 MiB**（`CGO_ENABLED=0 -s -w`）——ADR-011 时期 Windows 为 7,232,000 B；**涨约 2 倍是撤销门禁的确定成本** |
+| 依赖方向 | `scripts/check-host-deps.sh` 通过，8 项直接依赖：sdk / go-plugin / go-hclog / cobra / yaml.v3 / go-keyring / x/sys / 自身模块 |
+| 宿主单测 | 8 包全绿（`internal/cli` 43.5s、`internal/registry` 3.95s、`internal/runtime` 0.04s） |
+| stdout 混沌 | `TestEchoGoldenE2E` PASS、`TestEchoChaos` PASS |
+| 验收 | `acceptance-db.sh sqlite` **53 PASS / 0 FAIL / 0 SKIP / 0 N/A** |
+
+**保留的语义（没有随自研层一起丢）**：环境白名单（I7）、stdout 纪律（ADR-006）、SDK 版本握手（04 §3.3）——
+三者都挂在库的回调点上（`SkipHostEnv` + 白名单 env、`SyncStdout`、`Dispense` 后的首个 RPC），不碰 wire。
+
+**一处行为差异（如实写）**：旧实现还监视"进程 fd1 管道尾部"，现在 stdout 管道由官方客户端自己吞掉，
+宿主只能看到 `SyncStdout` 一路。混沌测试走 `fmt.Println` → 被 swap 的 mux 流 → `SyncStdout`，仍判污染；
+失去覆盖的只有"绕过 go-plugin 直写 fd1"这条理论路径——它在 Windows 上本来就写不进去（见 `plugins/echo`
+注释），属于旧实现多出的一道保险，不是契约要求。
+
+**未做**：不为缩体积裁剪 go-plugin 依赖树；不把自研客户端留成可切换后端（§6 禁止无删除计划的双路径）。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。

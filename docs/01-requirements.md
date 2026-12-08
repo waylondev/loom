@@ -154,15 +154,17 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | 宿主无监听端口（go-plugin 的本地回环传输除外）；无 Web 路由 |
 | 依赖树（`go.mod`）中不含 Web/MCP 框架 |
 
-### N3 默认极简 / 空载体积
+### N3 默认极简（无外置运行时）
 
-**MUST** 宿主不静态链接任何协议库；**MUST** 空载启动体积 < 10 MB（度量口径见 §4）。
+**MUST** 宿主是单个二进制、不依赖任何外置运行时（无 JVM / Node / Python / 常驻服务）；**MUST** 宿主不静态链接任何**业务驱动**（pgx / go-ora / kafka / sftp / redis 等）——能力全部长在插件里。
+
+体积**不设门禁**（ADR-085 撤销了原「空载 < 10MB」条款：那条门禁把 Library-First 逼成了自研 go-plugin 客户端，与 N17 直接冲突）。
 
 | 验收标准 |
 |---|
-| `loom version` 的空载二进制（无插件、无配置文件，`-ldflags="-s -w"` 构建）压缩前 < 10 MB |
-| 宿主 `go.mod` 不含任何协议驱动依赖（pgx / go-ora / kafka / sftp / redis 等） |
-| CI 在发布构建中对二进制体积做断言，超过即失败 |
+| `loom version` 在无插件、无配置文件时可直接运行（单二进制） |
+| 宿主 `go.mod` 的**直接**依赖只有白名单（CLI / 配置 / 凭据 / 插件传输 / SDK），由 `scripts/check-host-deps.sh` 断言 |
+| 宿主体积只记录不设阈值（CI 打印实测字节数） |
 
 ### N4 授权归目标系统
 
@@ -244,7 +246,7 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 | 验收标准 |
 |---|
 | CI 全绿：`go vet`、`staticcheck`、`golangci-lint`、单元 + 集成测试、`-race`、fuzz 冒烟 |
-| 发布构建执行体积断言、`CGO_ENABLED=0` 断言 |
+| 发布构建执行 `CGO_ENABLED=0` 断言；体积只记录（ADR-085） |
 | 语义版本号在 manifest 与 SDK 中一致解析（semver/v3） |
 
 ### N12 文档即契约（文档同步强制）
@@ -302,13 +304,13 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 ### N17 Library-First（不自研客户端）
 
-**MUST** 用官方或事实标准库与外部系统对话（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite …）。**MUST NOT** 自研协议实现：RESP 编解码、MySQL/PG 握手、HTTP 分帧、SQL 解析器、YAML 解析器。唯一记录的例外是宿主 go-plugin wire 兼容层（体积门禁，ADR-011）。
+**MUST** 用官方或事实标准库与外部系统对话（pgx / go-redis / kafka-go / pkg-sftp / modernc-sqlite …）。**MUST NOT** 自研协议实现：RESP 编解码、MySQL/PG 握手、HTTP 分帧、SQL 解析器、YAML 解析器。宿主插件传输层不再自研：直接用 `hashicorp/go-plugin` 官方客户端（ADR-085 取代了 ADR-011 的例外）。
 
 | 验收标准 |
 |---|
 | 插件 `go.mod` 的协议依赖均为官方/事实标准库 |
 | 仓库不存在自写协议编解码（无手写 RESP / 握手帧 / SQL parser） |
-| 例外项在 `docs/02` 有 ADR 记录，写明体积/依赖理由与否决候选 |
+| 不再存在自研协议层；若为某个库破例，须在 `docs/02` 有 ADR 记录，写明被否决的候选与退出条件 |
 
 > N 系列总述：以上 17 项非功能需求为**硬性约束**，架构评审（02）、安全设计（05）、平台设计（06）、工程基线（07）与测试计划必须逐项覆盖。
 
@@ -318,8 +320,8 @@ loom 是一个 Agent-First 的插件化命令行协议工具。宿主（host）�
 
 | 术语 | 定义 |
 |---|---|
-| 空载二进制 | 宿主源码 + cobra + yaml.v3 + yamux + go-keyring + SDK 客户端（自研 go-plugin wire 兼容层，ADR-011）；不含任何协议驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
-| 空载体积 | 上述二进制 `-ldflags="-s -w"` 构建后的文件大小（压缩前） |
+| 空载二进制 | 宿主源码 + cobra + yaml.v3 + go-plugin 官方客户端（仅 netrpc，ADR-085）+ go-keyring + SDK；不含任何业务驱动；不带插件、不带配置文件的 `loom` 可执行文件 |
+| 空载体积 | 上述二进制 `-ldflags="-s -w"` 构建后的文件大小——**只记录，不设阈值**（ADR-085） |
 | 平台固有差异白名单 | 见 [06-platform.md](06-platform.md)：路径分隔符、换行符、可执行扩展名；除此之外行为必须一致 |
 
 ---

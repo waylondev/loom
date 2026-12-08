@@ -1,12 +1,12 @@
 # loom Makefile 兼容层（07 §2：与 Taskfile.yml 等价目标；Unix 语义，Windows 用 task 或 PowerShell）
-# 目标：build / test / lint / fuzz / golden / release / size
+# 目标：build / test / lint / fuzz / golden / release / deps
 
 GO       ?= go
 GOPROXY  ?= https://goproxy.cn,direct
 LDFLAGS  ?= -s -w
 HOST_BIN ?= loom
 
-.PHONY: build build-host build-plugins test test-modules test-race vet lint fuzz golden size release clean
+.PHONY: build build-host build-plugins test test-modules test-race vet lint fuzz golden deps release clean
 
 # 构建宿主 + 依赖（Unix：全部插件）
 build: build-host build-plugins
@@ -62,8 +62,8 @@ fuzz:
 golden:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) $(GO) test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin'
 
-size: build-host
-	ls -la $(HOST_BIN)
+deps:
+	bash scripts/check-host-deps.sh
 
 # 发布产物：当前平台（宿主 + 全部第一方插件）→ dist/release/*.tar.gz + sha256
 # 三平台矩阵由 .github/workflows/release.yml 在 tag `v*` 上跑同一脚本（07 §3.2）。

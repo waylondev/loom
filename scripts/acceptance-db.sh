@@ -49,10 +49,11 @@ else
 fi
 SIZE="$(du -h "$BIN" | cut -f1)"
 echo "  宿主: $SIZE   模式: $MODE"
-if [[ "$(du -k "$BIN" | cut -f1)" -lt 10240 ]]; then
-  ok "0.1 空载体积 <10MB" "$SIZE"
+# ADR-085：薄宿主由依赖方向守，不由字节数守。0.1 断言宿主里没有业务驱动。
+if bash scripts/check-host-deps.sh >/dev/null 2>&1; then
+  ok "0.1 宿主依赖方向（无业务驱动）" "$SIZE"
 else
-  bad "0.1 空载体积 <10MB" "$SIZE"
+  bad "0.1 宿主依赖方向（无业务驱动）" "$SIZE"
 fi
 
 # 配置 + 实例（**没有任何策略文件**——授权归目标账号）
