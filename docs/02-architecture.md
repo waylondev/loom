@@ -1409,6 +1409,7 @@ instances:
 - **理由**：① §4 是上位原则；② 自研 wire 是持续跟随上游的维护债（协议一改，宿主跟改，只能靠互通测试兜底）；③ 体积从来不是产品目标，它只是"别把驱动链进宿主"的代理指标，而这件事已经被依赖审查直接度量了。
 - **代价（如实记录）**：宿主二进制从 7.2 MB（windows/amd64，ADR-011 时期）涨到 **15,245,474 B ≈ 14.54 MiB**（linux/amd64，2026-12-08 实测，`CGO_ENABLED=0 -s -w`）；`go.mod` 连带 `grpc` / `protobuf` / `genproto`（全为 indirect，宿主只走 netrpc 路径，不触发 gRPC 代码）。插件二进制不受影响。
 - **不做**：不为"好看"裁剪 go-plugin 的依赖树；不把自研客户端留成可切换后端（§6 禁止无删除计划的双路径）。
+- **后续（2026-12-08，同一次 CI 修复）**：go-plugin v1.7.0 默认带的 `google.golang.org/grpc@v1.61.0` 与 `golang.org/x/net@v0.38.0` 上有 **6 个可达漏洞**（GO-2026-6348 / 6061 / 6617 / 6612 / 6611 / 6603，`govulncheck` 在 CI `lint` 里报红）。已升到 `grpc v1.83.1` + `x/net v0.60.0`（连带 `x/sys v0.48.0`、`x/text v0.42.0`、`genproto`、`protobuf v1.36.11`，全部仍是 indirect），宿主代码零改动，`govulncheck ./...` 归零。这条同时说明：门禁该盯的是"依赖是否可被公开漏洞打穿"，不是"二进制多大"。
 - **验证**：`go test ./internal/runtime ./internal/cli -run 'Echo|Chaos|Hardening'`（含 stdout 混沌）；`bash scripts/acceptance-db.sh sqlite`（`0.1` 由体积断言改为依赖方向断言）；`bash scripts/check-host-deps.sh`。
 
 ### ADR-086 路径边界改用标准库 `os.Root`，删除自研解析链（替代 ADR-027 的真实层实现）

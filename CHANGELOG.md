@@ -2,6 +2,11 @@
 
 ## 未发布
 
+### 宿主依赖漏洞归零：grpc v1.83.1 / x/net v0.60.0（2026-12-08）
+
+- ADR-085 引入的 `go-plugin v1.7.0` 默认带 `grpc v1.61.0` 与 `x/net v0.38.0`，CI 的 `govulncheck` 报出 **6 个可达漏洞**（GO-2026-6348/6061/6617/6612/6611/6603）。升级到 `grpc v1.83.1` + `x/net v0.60.0` 后归零，宿主代码未改。
+- 连带 `x/sys v0.48.0` / `x/text v0.42.0` / `genproto` / `protobuf v1.36.11`（全部 indirect）；`scripts/check-host-deps.sh` 的直接依赖清单不变。
+
 ### 路径边界改用标准库 `os.Root`（ADR-086，2026-12-08）
 
 - **减少自研**：`internal/pathroot` 的真实层复核（`EvalSymlinks` + 最近已存在祖先回退 + 双形态前缀比对）整段删除，改由标准库 `os.Root`（chroot 式根句柄，与 runc/containerd 同语义）判定。判据：解析成功 / `fs.ErrNotExist` → 在 root 内；`fs.ErrPermission` → 交给目标系统；其余 → `PATH_VIOLATION`（不确定即拒绝）。

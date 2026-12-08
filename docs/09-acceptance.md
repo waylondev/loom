@@ -2615,6 +2615,13 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 - **逃逸实测（探针 `/tmp/pj3`）**：`os.Root.Lstat` 对 `rel-out/new.txt`（相对软链指向 root 外）返回 `path escapes from parent`（未导出哨兵，`errors.Is` 到 `fs.ErrInvalid` 为 false）→ 按 fail-closed 判 `PATH_VIOLATION`；对 `sub/new.txt`（新文件）返回 `fs.ErrNotExist` → 判在 root 内。**`abs-in/new.txt`（绝对软链指向 root 内部）同样报逃逸**——这是 ADR-086 记录的行为收紧，`TestAbsoluteSymlinkRejected` 固化。
 - **剩下的自研判定（不改）**：`hasPrefixPath` / `isAbs` / `normalizeSlash` 是 15 行的纯字符串规则，用于**远端 root**（本机看不到的目录树，任何库都无法复核）；远端真实安全由服务端 chroot/jail 负责，宿主语法层只做"别把明显越界的路径发出去"。
 
+### 8.65 宿主依赖漏洞归零（grpc / x/net 升级，2026-12-08）
+
+- **触发**：ADR-085 让宿主直接依赖 `hashicorp/go-plugin v1.7.0`，其传递依赖 `google.golang.org/grpc@v1.61.0` 与 `golang.org/x/net@v0.38.0` 带 6 个**可达**漏洞，CI `lint` 的 `govulncheck ./...` 步骤报红（run 48046868788）。这不是"体积"问题，是真实的依赖债。
+- **处置**：`go get google.golang.org/grpc@v1.83.1 golang.org/x/net@v0.60.0` + `go mod tidy`；宿主源码未改。连带升级 `x/sys v0.48.0`、`x/text v0.42.0`、`genproto`、`protobuf v1.36.11`（均 indirect）。
+- **实测（linux/amd64, go1.26.11）**：`govulncheck ./...` → **0 vulnerabilities**（此前 6 个可达；另有 1 个不可达包 / 2 个不可达模块漏洞，无调用路径）；`GOWORK=off go test ./...` 宿主 8 包全绿（`internal/cli` 119.5s）；`bash scripts/check-host-deps.sh` 通过（直接依赖清单未变，仍 8 项）；`GOWORK=off go build ./...` 干净。
+- **未变**：插件 12 个 module 的 `go.mod` 不动（`govulncheck ./...` 只覆盖宿主；各驱动已是官方客户端）。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
