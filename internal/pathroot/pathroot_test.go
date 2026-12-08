@@ -153,35 +153,51 @@ func TestSymlinkParentEscapeNewFile(t *testing.T) {
 	}
 }
 
-// TestSymlinkInsideAllowed 符号链接指向 root 内部（真实子目录）→ 允许，且返回解析后的真实路径。
+// TestSymlinkInsideAllowed 相对符号链接指向 root 内部（真实子目录）→ 允许。
+//
+// 返回的是**归一化后的逻辑路径**（不是解析后的真实路径）：插件/服务端在目标系统上解析，
+// 宿主不再自己算一遍真实路径（ADR-086 删掉了自研解析链）。
 func TestSymlinkInsideAllowed(t *testing.T) {
 	dir := t.TempDir()
-	sub := filepath.Join(dir, "sub")
-	if err := os.Mkdir(sub, 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(sub, filepath.Join(dir, "alias")); err != nil {
+	if err := os.Symlink("./sub", filepath.Join(dir, "alias")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 	got, err := Within(filepath.ToSlash(dir), "alias/new.txt")
 	if err != nil {
-		t.Fatalf("root 内的符号链接不应被拒: %v", err)
+		t.Fatalf("root 内的相对符号链接不应被拒: %v", err)
 	}
-	if want := wantReal(t, filepath.Join(sub, "new.txt")); got != want {
+	if want := filepath.ToSlash(filepath.Join(dir, "alias", "new.txt")); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
-// wantReal 断言用的期望路径也先解析成真实形态：Within 返回的是真实路径，而
-// Windows 8.3 短名（`RUNNER~1`→`runneradmin`）与 macOS `/var`→`/private/var`
-// 会让同一个目录出现两种写法，直接比字符串会假红（09 §8.50）。
-func wantReal(t *testing.T, p string) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
-	if err != nil {
-		t.Fatalf("解析父目录失败 %q: %v", p, err)
+// TestAbsoluteSymlinkRejected 绝对符号链接即使指向 root 内部也判越界。
+//
+// 这是 ADR-086 的**故意收紧**：标准库 os.Root（以及 runc/containerd/pathrs）的立场是
+// "root 内不得出现绝对符号链接"——绝对路径表达的是宿主机命名空间，而不是 root 内的位置。
+// 旧实现用 EvalSymlinks 能把"指向内部的绝对链接"解析回 root 内并放行，代价是自己实现
+// 一整条解析链（含一次真实漏判，§7 #18）；现在宁可让这类路径显式失败。
+func TestAbsoluteSymlinkRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 创建符号链接需管理员权限")
 	}
-	return filepath.ToSlash(filepath.Join(dir, filepath.Base(p)))
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "sub"), filepath.Join(dir, "abs-in")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	_, err := Within(filepath.ToSlash(dir), "abs-in/new.txt")
+	if err == nil {
+		t.Fatal("绝对符号链接必须判越界（ADR-086）")
+	}
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrPathViolation {
+		t.Fatalf("code=%v (want PATH_VIOLATION)", err)
+	}
 }
 
 // TestRemoteRootStaysSyntactic 远端 root（本机不存在）保持纯语法判定：
@@ -196,11 +212,9 @@ func TestRemoteRootStaysSyntactic(t *testing.T) {
 	}
 }
 
-// TestRootSymlinkResolvedForInsidePath root 自身是符号链接（或 root 含 8.3 短名 / macOS
-// `/var`→`/private/var` 这类等价写法）时，合法内部路径不得被误判越界：
-// 符号链接复核通过后两侧都要换到真实形态再比，不能拿原 root 比解析后的 target。
-// 对应 CI 在 windows / macos 上暴露的 8.3 短名（RUNNER~1）与 /var 软链误报。
-func TestRootSymlinkResolvedForInsidePath(t *testing.T) {
+// TestRootSymlinkAccepted root 自身是符号链接时，内部路径按语法层判定即通过，
+// 不因 root 的写法差异误报（真实层由 os.Root 打开实际目录，8.3 短名与 /var 软链天然对齐）。
+func TestRootSymlinkAccepted(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
 	if err := os.Mkdir(real, 0o755); err != nil {
@@ -214,7 +228,7 @@ func TestRootSymlinkResolvedForInsidePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root 是软链时, 内部路径不应被拒: %v", err)
 	}
-	if want := wantReal(t, filepath.Join(real, "new.txt")); got != want {
+	if want := filepath.ToSlash(filepath.Join(link, "new.txt")); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -2,6 +2,13 @@
 
 ## 未发布
 
+### 路径边界改用标准库 `os.Root`（ADR-086，2026-12-08）
+
+- **减少自研**：`internal/pathroot` 的真实层复核（`EvalSymlinks` + 最近已存在祖先回退 + 双形态前缀比对）整段删除，改由标准库 `os.Root`（chroot 式根句柄，与 runc/containerd 同语义）判定。判据：解析成功 / `fs.ErrNotExist` → 在 root 内；`fs.ErrPermission` → 交给目标系统；其余 → `PATH_VIOLATION`（不确定即拒绝）。
+- **修掉一个真缺陷**：`hasPrefixPath` 原来无条件 `strings.ToLower`，在 POSIX / SFTP 上把边界放宽一格（root=`/srv/a` 放行 `/srv/A/x`）；现在只有 Windows 折叠大小写，POSIX 逐字节比较（新增 `pathroot_windows_test.go`）。
+- **行为收紧（如实记录）**：root 内的**绝对**符号链接改为 `PATH_VIOLATION`（`os.Root` 立场）；`Within` 返回归一化逻辑路径，不再回写解析后的真实路径（由目标系统自行解析）。用户侧处置：把绝对软链改成相对软链。
+- **被否决的库**：`cyphar/filepath-securejoin` 对外部绝对软链静默夹成 root 下路径、不报错，会把越界退化成"路径不存在"；`gofrs/flock` 按 path 加锁而非已打开 fd，与 `internal/audit` 语义不同。两者理由均记入 ADR-086。
+
 ### 撤销宿主体积门禁，宿主改用官方 go-plugin 客户端（ADR-085，2026-12-08）
 
 - **撤的是一条自我否定的约束**：`空载宿主 < 10MB`（N3/I9）迫使宿主自研 go-plugin wire 客户端——
