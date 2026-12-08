@@ -1411,6 +1411,23 @@ instances:
 - **不做**：不为"好看"裁剪 go-plugin 的依赖树；不把自研客户端留成可切换后端（§6 禁止无删除计划的双路径）。
 - **验证**：`go test ./internal/runtime ./internal/cli -run 'Echo|Chaos|Hardening'`（含 stdout 混沌）；`bash scripts/acceptance-db.sh sqlite`（`0.1` 由体积断言改为依赖方向断言）；`bash scripts/check-host-deps.sh`。
 
+### ADR-086 路径边界改用标准库 `os.Root`，删除自研解析链（替代 ADR-027 的真实层实现）
+
+- **问题**：`internal/pathroot` 的"真实层"复核是自研的——先 `EvalSymlinks(整个目标)`，失败再退化成"逐段找最近已存在的祖先"再 `EvalSymlinks`，然后拿 root 的真实路径与目标的真实路径做前缀比对。这条链已经真实漏判过一次（§7 #18：写新文件时 `EvalSymlinks` 必然失败 → 复核被跳过 → `link/new.txt` 越界放行），且为了兜住 Windows 8.3 短名 / macOS `/var`→`/private/var` / 乱码文件名，还得把两边都换成"真实形态"再比，维护面越来越大。§4 Library-First 的判据不是"有没有现成库"，而是"这段逻辑是不是在替别人实现解析规则"——路径解析正是。
+- **决策**：真实层整段交给标准库 **`os.Root`**（Go 1.24 起的 chroot 式根句柄，与 runc / containerd / pathrs 同语义）：`os.OpenRoot(root)` + `rt.Lstat(rel)`。解析规则、符号链接跟随、越界拒绝、大小写与写法归一化全部来自库，宿主不再自己实现。
+- **判定映射**（`verifyLocal`）：`nil` → 在 root 内；`fs.ErrNotExist` → 在 root 内（写新文件的常态，库已逐段解析完毕）；`fs.ErrPermission` → 不属本函数职责（交给目标系统）；其余（含库的 `path escapes from parent` 逃逸哨兵、符号链接环、非法名字）→ **PATH_VIOLATION**，即不确定时拒绝（fail-closed）。
+- **行为变化（故意收紧，如实记录）**：
+  1. **root 内的绝对符号链接改为拒绝**（`abs-in -> /…/sub` 即便指向 root 内部也判越界）。理由是 `os.Root` 的立场：绝对路径表达的是宿主机命名空间，不是 root 内的位置。旧实现能把它解析回 root 内放行——代价是那条自研链。测试 `TestAbsoluteSymlinkRejected` 固化了这条规则。
+  2. **`Within` 返回归一化后的逻辑路径，不再回写解析后的真实路径**。调用方（插件 / 远端服务端）在目标系统上自行解析；宿主不再"替目标系统算一遍路径"，这正是 §2.3 边界。
+  3. Windows 8.3 短名、大小写不敏感、`/var` 软链的误报**自然消失**（由 OS 判定），不再需要"两边换真实形态再比"的补丁。
+- **同时修掉的真缺陷**：`hasPrefixPath` 原实现无条件 `strings.ToLower` 两侧，在 POSIX / SFTP 上把边界放宽一格（root=`/srv/a` 放行 `/srv/A/x`，而后者是另一个目录）。改为**只有 Windows 折叠大小写**，POSIX 逐字节比较（`TestCaseSensitivePrefix` + `pathroot_windows_test.go`）。
+- **被否决的候选库（§4.2 第 4 条要求登记）**：
+  - `github.com/cyphar/filepath-securejoin`（v0.7.0）：实测 `SecureJoin(root,"link-abs/new.txt")` 对外部绝对软链**静默夹成** `root/<绝对路径各段>`，不报错；内部路径未越界的软链也被夹成无意义路径。夹而不报会把 `PATH_VIOLATION` 退化成"路径不存在"，且无法返回真实路径。
+  - `os.Root` 的替代用法（只查不解析）：已采用，见上。
+  - `gofrs/flock`（`internal/audit` 的锁）：按 path 加锁，而我们锁的是已打开的 `*os.File` 描述符，语义不同，不换。
+- **代价**：root 内绝对软链的用户需要改成相对软链（失败信息是 `PATH_VIOLATION`，可定位）。代码量：`pathroot.go` 减少一条解析链（`resolveExisting` 及双形态比对全部删除）。
+- **验证**：`go test ./internal/pathroot -v`（11 项 + Fuzz seeds 全 PASS，含 `TestSymlinkEscape` / `TestSymlinkParentEscapeNewFile` / `TestCaseSensitivePrefix` / `TestAbsoluteSymlinkRejected`）；`GOWORK=off go test ./...` 宿主 8 包全绿；`bash scripts/acceptance-db.sh sqlite` 53 PASS。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

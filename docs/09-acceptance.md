@@ -2604,6 +2604,17 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 
 **未做**：不为缩体积裁剪 go-plugin 依赖树；不把自研客户端留成可切换后端（§6 禁止无删除计划的双路径）。
 
+### 8.64 路径边界交给标准库 `os.Root`，自研解析链删除（ADR-086，2026-12-08）
+
+- **为什么记这一条**：`internal/pathroot` 的真实层复核此前是自研的（`EvalSymlinks` + "最近已存在祖先"回退 + 双形态前缀比对），且已真实漏判过一次（§7 #18）。这次把整段解析交给 `os.Root`，并顺带修掉 POSIX 上的大小写边界放宽。
+- **实测（linux/amd64, go1.26.11）**：
+  - `go test ./internal/pathroot -v`：`TestWithinRemote` / `TestEscapeRejected` / `TestArgErrors` / `TestWithinLocal` / `TestSymlinkEscape` / `TestSymlinkParentEscapeNewFile` / `TestSymlinkInsideAllowed` / `TestAbsoluteSymlinkRejected` / `TestCaseSensitivePrefix` / `TestRemoteRootStaysSyntactic` / `TestRootSymlinkAccepted` / `FuzzWithin`(6 seeds) 全 PASS。
+  - `GOWORK=off go test ./...`：宿主 8 包全绿（`internal/cli` 18.8s、`internal/pathroot` 0.02s）。
+  - `bash scripts/acceptance-db.sh sqlite`：**53 PASS / 0 FAIL / 0 SKIP / 0 N/A**。
+  - `bash scripts/check-host-deps.sh`：通过（8 项直接依赖，未新增依赖）。
+- **逃逸实测（探针 `/tmp/pj3`）**：`os.Root.Lstat` 对 `rel-out/new.txt`（相对软链指向 root 外）返回 `path escapes from parent`（未导出哨兵，`errors.Is` 到 `fs.ErrInvalid` 为 false）→ 按 fail-closed 判 `PATH_VIOLATION`；对 `sub/new.txt`（新文件）返回 `fs.ErrNotExist` → 判在 root 内。**`abs-in/new.txt`（绝对软链指向 root 内部）同样报逃逸**——这是 ADR-086 记录的行为收紧，`TestAbsoluteSymlinkRejected` 固化。
+- **剩下的自研判定（不改）**：`hasPrefixPath` / `isAbs` / `normalizeSlash` 是 15 行的纯字符串规则，用于**远端 root**（本机看不到的目录树，任何库都无法复核）；远端真实安全由服务端 chroot/jail 负责，宿主语法层只做"别把明显越界的路径发出去"。
+
 ## 未实测能力清单（声明 vs 验证状态）
 
 契约要求"声明即承诺"，但验证状态必须可查——否则读者会把"能自省"误读成"跑通过"。
