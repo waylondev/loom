@@ -62,15 +62,15 @@ func buildManifest() manifest {
 // httpOutputSchema 是两个能力共用的出参形状。
 //
 // 为什么统一成一层：agent 只认一次结构就够（10 §3.2 的"8 种形状"问题的止损点）。
-// status 是数据（4xx/5xx 不转错误）；body 与 json 同时给（解析失败不丢原文）。
+// status 是数据（4xx/5xx 不转错误）；body 是**原文透传**——插件不解析、不重排、不另给结构化副本
+// （ADR-088：JSON 响应不再重复输出一份解析结果）。
 var httpOutputSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
     "status": {"type": "integer", "description": "HTTP 状态码；3xx/4xx/5xx 照实返回，不转成 error"},
     "headers": {"type": "object", "description": "响应头（键小写，多值以 \", \" 连接）", "additionalProperties": {"type": "string"}},
-    "body": {"type": "string", "description": "响应体：encoding=utf8 时为原文，base64 时为原文字节的 base64"},
+    "body": {"type": "string", "description": "响应体原文：encoding=utf8 时为原样文本（JSON/XML/HTML 都不改写），base64 时为原文字节的 base64"},
     "encoding": {"type": "string", "description": "utf8 | base64"},
-    "json": {"type": ["object", "array", "string", "number", "boolean", "null"], "description": "body 可解析为 JSON 时的结果，否则 null"},
     "size": {"type": "integer", "description": "返回的字节数（截断后）"},
     "truncated": {"type": "boolean", "description": "是否因 max_bytes 截断"},
     "request": {"type": "object", "description": "实际发出的请求（凭据已脱敏）",

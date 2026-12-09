@@ -2,6 +2,16 @@
 
 ## 未发布
 
+### `http.*` 出参删除 `json` 副本，body 回归纯透传（2026-12-09，ADR-088）
+
+起因是真实测量，不是审美：Apache Jenkins `/api/json`（body 14,594 B）的信封 **31,731 B**，其中 `body` 14,594 B、`json` 14,550 B——同一份响应被发了两遍，占 46%。
+
+- **破坏性变更**：`http.get` / `http.send` 的 `result` 不再有 `json` 键（`required` 只剩 `status`/`headers`/`body`/`encoding`/`size`/`truncated`/`request`）。读 `result.json` 的调用方会拿到 nil，这是有意的——宁可立刻报错，也不继续喂一份被改写过的数据。
+- **为什么必须删而不是留着**：`body` 本来就是 JSON 文本，客户端再 `Unmarshal` + 序列化出来的副本没有新增信息，却会改字节：`1.0` → `1`、超 `int64` 走 `float64` 掉精度、重复 key 被合并、缩进与字段顺序全变。实测同一份 Jira issue 响应，`body` 47 B、重排后 44 B，**两者不逐字节相等**——那不是"原文副本"，是第二手数据。
+- **口径统一**：JSON / XML / HTML / 文本 / 二进制一律同样处理，`body` 逐字节等于服务端响应（`size` 亦为原文长度）；要结构化由 agent 自己解析一次。非 UTF-8 仍走 `encoding=base64`。
+- **真机复测**：同一 URL 31,731 B → **17,181 B**（-45.8%）；Jira/Confluence 与真实 Jenkins 三个业务场景三个工具（loom / python / curl）成功率与答案不变。
+- **测试**：`plugins/http` 新增 `TestBodyIsTransparentNoJSONCopy`——断言结果无 `json` 键、body 与原文逐字节一致（含空格、字段顺序、`1.0`、19 位整数）、`size` 等于原文字节数。
+
 ### 失败信封带机器可读修正位 + stderr 彻底静音（2026-12-09）
 
 来源是第三轮 Windows 真机对比实测的两个缺口（不是设想）：10 个错误场景 0 个带可执行修正、参数解析路径仍向 stderr 打 31 B。

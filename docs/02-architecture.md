@@ -816,7 +816,7 @@ instances:
   1. **新增 kind `http`，driver `raw`，两个能力**：`http.get`（audit_class=read）/ `http.send`（任意方法，audit_class=write）。不做一个 `http.request`：`write_capabilities` 是**静态声明**，一个能力同时承载 GET 与 POST 就无法诚实分类——拆开是把方法语义放回声明面，而不是让宿主 `if method == "POST"`。
   2. **传输用标准库 `net/http`**（Library-First：标准库就是事实标准；不引第三方 HTTP 客户端，更不自研）。`CheckRedirect` 返回 `ErrUseLastResponse`（不跟随 3xx）、无 cookie jar、不重试。
   3. **认证按五个正交维度拆解**：材料（credentials 里的 token/username/password/私钥）、派生（base64/HMAC/JWT…）、位置（Authorization / 自定义头 / query / body）、前置往返（OAuth2 交换 / CSRF crumb / cookie 会话）、失败语义。v1 实现 `none|basic|bearer|header|query` 五种位置×派生组合，前置只做 `jenkins-crumb`。**signer 只认协议名，不认产品名**；凭据解析仍归宿主（`env:`/`file:`/`keyring:`，session.connConfig），插件只决定"往哪放、怎么派生"。
-  4. **出参统一一层 8 键**：`status` / `headers` / `body` / `encoding` / `json` / `size` / `truncated` / `request`。`status` 是**数据不是错误**——3xx/4xx/5xx 照实返回、`ok:true`，由 agent 决定下一步（Nexus 那类"用 404 遮掩未授权"的系统，宿主没有能力判定它意味着什么，§1.1）。`body` 与 `json` 同时给（解析失败不丢原文）；非 UTF-8 走 `encoding=base64`，不猜、不丢字节。
+  4. **出参统一一层 7 键**：`status` / `headers` / `body` / `encoding` / `size` / `truncated` / `request`。`status` 是**数据不是错误**——3xx/4xx/5xx 照实返回、`ok:true`，由 agent 决定下一步（Nexus 那类"用 404 遮掩未授权"的系统，宿主没有能力判定它意味着什么，§1.1）。`body` 是**原文透传**：JSON / XML / HTML / 二进制一个不改，agent 要结构化就自己解析一次；非 UTF-8 走 `encoding=base64`，不猜、不丢字节。**不再有 `json` 键**——见 ADR-088。
   5. **边界是声明式的**：`base_url` 是可达范围，`path` 只能拼在它后面（含 scheme → `BAD_ARGUMENT`）；认证头覆盖 agent 传入的同名头；`result.request.url` 与所有错误文本都过脱敏（凭据→`***`，I4 的唯一例外）。
   6. **OpenAPI 不进运行期**，只作为作者侧 codegen 的输入（`plugin spec` 生成 capabilities / `config_schemas` / `output_schemas` / 一张紧凑 ops 表，`go:embed` 进二进制，运行期只读数据不解析 spec）。本期**不实现**；触发条件：出现"需要每个 operation 一个命令"的真实需求。
   7. **不抽 `plugins/kit/httpc`**：抽象只服务一个调用点时不抽（AGENTS §6.2）。提取条件写死——出现**第二个**需要同一套 transport（连接参数、认证、脱敏、有界 body）的插件时，抽成 `plugins/kit/httpc` 并另补一条 ADR。
@@ -1446,6 +1446,15 @@ instances:
   - 只丢 `plugin:` 前缀的生命周期噪音；插件作者自己的日志原样透传。`LOOM_PLUGIN_DEBUG=1` 关闭过滤（调试用，不影响信封）。
   - **不做的事**：不把 stderr 改成"结构化日志流"，也不给 `warnings` 加"噪音计数"——信封承载可观测信息，stderr 只该留给真异常。
 - **验证**：`go test ./internal/runtime ./sdk/plugin`（新增 `TestNoiseWriterHostBackstop` / `TestNoiseFilterDropsGoPluginLifecycle`）；`plugins/db-file` 新增"缺省上限"用例（1200 行 → `row_count=1000`、`truncated=true`、`row_limit=1000`；`max_rows=0` → 1200 行、`truncated=false`）；Windows 真机 200 次连续成功调用 stderr 字节数为 0。
+
+### ADR-088 `http.*` 出参去掉 `json` 副本：body 只透传一次
+
+- **背景**：`http.get` / `http.send` 原本出参 8 键，除 `body` 外还把 body 解析后再序列化成 `json` 一起给。真实测量（Apache Jenkins `/api/json`，body 14,594 B）：信封 31,731 B，其中 `body` 14,594 B、`json` 14,550 B——**同一份数据发了两遍，占 46%**。
+- **决策**：删除 `json` 键。`body` 是唯一真相，插件不解析、不重排、不提供"结构化副本"；要结构化，agent 自己解析 body 一次（它本来就是 JSON 文本，不需要谁替它转）。
+- **为什么不是"保留但可选"**：① JSON 响应本来就只有一份，转出来的副本没有新增信息；② 重排会改字节——`1.0` 变 `1`、超 `int64` 走 `float64` 掉精度、重复 key 被合并成最后一个，agent 拿到的是"看起来一样、其实不是原文"的第二手数据，违反透传原则；③ 开关会让每个调用点都要决策，而正确选择只有一个。
+- **代价**：老调用方若读 `result.json` 会拿到 nil。这是有意的破坏性变更：宁可让它立刻报错，也不继续喂它一份被改写过的数据。`body` 逐字节等于服务端响应（`size` 亦为原文长度），可自行 `json.Unmarshal`。
+- **不做的事**：不按 content-type 做分支（XML / HTML / 文本 / 二进制一律同样处理）；不加 `--with-json`（要结构化不是插件的事）。
+- **验证**：`plugins/http` 新增 `TestBodyIsTransparentNoJSONCopy`（断言：结果无 `json` 键、body 与原文逐字节一致（含空格/字段顺序/`1.0`/19 位整数）、`size` 等于原文字节数）；真机复测 Jenkins 大响应 31,731 B → 17,181 B。
 
 ## 6. 架构对需求的覆盖自查
 

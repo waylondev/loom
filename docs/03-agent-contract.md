@@ -98,7 +98,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ### 2.5 HTTP 语义：状态码不是 CLI 错误
 
-`http.get` / `http.send` 的 `result` 恒有 `status` / `headers` / `body` / `encoding` / `size` / `truncated`，**HTTP 状态码不折叠成 `error.code`**：
+`http.get` / `http.send` 的 `result` 恒有 `status` / `headers` / `body` / `encoding` / `size` / `truncated` / `request`，**HTTP 状态码不折叠成 `error.code`**。`result.body` 是**响应原文**，逐字节透传：JSON 就是 JSON 文本、XML 就是 XML、HTML 就是 HTML，插件不解析、不重排、也不另给一份"结构化副本"（ADR-088：要结构化请自己解析 body 一次）。
 
 | 情形 | 信封 | agent 该怎么判 |
 |---|---|---|
