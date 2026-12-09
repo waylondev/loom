@@ -1,0 +1,166 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// 03 §3.2：error 的机器可读修正位（hint / expected）。
+//
+// 这组断言锁的是**给 agent 的可执行性**：失败信封必须能让调用方一次改对下一次
+// 调用（哪个 flag、哪个实例、哪个能力），而不是逼它读自然语言、或再跑一遍 schema。
+// 同时锁反向口径：给不出可执行修正的场景**不得**凭空造 hint（否则等于噪音）。
+
+func errObj(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var env map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &env); err != nil {
+		t.Fatalf("信封不是合法 JSON: %v\n%s", err, out)
+	}
+	e, _ := env["error"].(map[string]any)
+	if e == nil {
+		t.Fatalf("失败信封缺 error 对象: %s", out)
+	}
+	return e
+}
+
+// hintHome 造一台带 db 实例的宿主（db:file + 已安装插件 + 临时 DSN），
+// 这样 `db` 命令树才存在（命令树由配置里的实例 + 插件目录共同决定）。
+func hintHome(t *testing.T) string {
+	t.Helper()
+	home := newTestHome(t)
+	installPlugin(t, home, "db-file")
+	dsn := strings.ReplaceAll(filepath.Join(home, "hint.db"), `\`, `/`)
+	writeConfig(t, home, fmt.Sprintf(`version: 1
+instances:
+  - id: app
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+  - id: beta
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+`, dsn, dsn))
+	return home
+}
+
+// 下划线 ↔ 连字符是 agent 最常犯的 flag 手误，必须命中最接近的合法 flag。
+func TestHintUnknownFlagSuggestsNearest(t *testing.T) {
+	home := hintHome(t)
+	out, code := runCLI("--home", home, "db", "query", "--instance", "app", "--max_rows", "5", "--sql", "select 1")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	if e["code"] != "BAD_ARGUMENT" {
+		t.Fatalf("code=%v want BAD_ARGUMENT", e["code"])
+	}
+	hint, _ := e["hint"].(string)
+	if !strings.Contains(hint, "--max-rows") {
+		t.Fatalf("hint 未指向 --max-rows: %q", hint)
+	}
+	exp, _ := e["expected"].(map[string]any)
+	if exp == nil || exp["flag"] != "--max-rows" || exp["given"] != "--max_rows" {
+		t.Fatalf("expected 结构不对: %#v", e["expected"])
+	}
+}
+
+// 实例拼错要给清单 + 最近项：agent 改一次就能跑对。
+func TestHintUnknownInstanceListsInstances(t *testing.T) {
+	home := hintHome(t)
+	out, code := runCLI("--home", home, "db", "query", "--instance", "ape", "--sql", "select 1")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	if e["code"] != "UNKNOWN_INSTANCE" {
+		t.Fatalf("code=%v want UNKNOWN_INSTANCE", e["code"])
+	}
+	exp, _ := e["expected"].(map[string]any)
+	ids, _ := exp["instances"].([]any)
+	if len(ids) != 2 {
+		t.Fatalf("expected.instances 应列全部实例: %#v", exp)
+	}
+	if exp["instance"] != "app" {
+		t.Fatalf("就近匹配应为 app: %#v", exp)
+	}
+}
+
+// 能力名拼错要给候选能力清单。
+func TestHintUnknownCapabilityListsCommands(t *testing.T) {
+	home := hintHome(t)
+	out, code := runCLI("--home", home, "db", "qery", "--instance", "app")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	exp, _ := e["expected"].(map[string]any)
+	cmds, _ := exp["commands"].([]any)
+	if len(cmds) == 0 {
+		t.Fatalf("expected.commands 为空: %#v", exp)
+	}
+	for _, want := range []string{"query", "schema", "write"} {
+		found := false
+		for _, c := range cmds {
+			if c == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected.commands 缺 %s: %#v", want, cmds)
+		}
+	}
+}
+
+// 反向口径：给不出可执行修正时不得有 hint 键（保持"按需出现"的语义）。
+func TestNoHintWhenNoActionableFix(t *testing.T) {
+	home := hintHome(t)
+	out, _ := runCLI("--home", home, "version", "--output", "yaml")
+	e := errObj(t, out)
+	if _, ok := e["hint"]; ok {
+		t.Fatalf("想不出修正就不该有 hint: %s", out)
+	}
+	if _, ok := e["expected"]; ok {
+		t.Fatalf("想不出修正就不该有 expected: %s", out)
+	}
+}
+
+// stderr 不得复述错误：成功与失败路径都只留信封（配合 §3 的"脏 stderr"口径）。
+func TestFailureKeepsStderrClean(t *testing.T) {
+	home := hintHome(t)
+	_, code, errOut := runCLI3("--home", home, "db", "query", "--instance", "app", "--max_rows", "5")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d", code)
+	}
+	if strings.TrimSpace(errOut) != "" {
+		t.Fatalf("参数错误路径仍向 stderr 写入了 %q", errOut)
+	}
+}
+
+// runCLI3 与 runCLI 同构，额外捕获 stderr（信封走 stdout，人类信息走 stderr）。
+func runCLI3(args ...string) (string, int, string) {
+	var outBuf, errBuf bytes.Buffer
+	oldOut, oldErr := os.Stdout, os.Stderr
+	rOut, wOut, _ := os.Pipe()
+	rErr, wErr, _ := os.Pipe()
+	os.Stdout, os.Stderr = wOut, wErr
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(&outBuf, rOut); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(&errBuf, rErr); done <- struct{}{} }()
+	code := Run(args)
+	_ = wOut.Close()
+	_ = wErr.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	<-done
+	<-done
+	_ = rOut.Close()
+	_ = rErr.Close()
+	return outBuf.String(), code, errBuf.String()
+}

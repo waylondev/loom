@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/waylondev/loom/internal/config"
 	"github.com/waylondev/loom/internal/envelope"
 )
@@ -64,9 +66,14 @@ func RunWith(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if err := root.Execute(); err != nil {
 		// 未发信封的错误路径（未知子命令 / flag 解析失败）→ 兜底失败信封。
 		// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
+		//
+		// 这里**不再**往 stderr 复述错误（旧版打印 `loom: unknown flag: --max_rows`
+		// 共 31 B）：message 已在信封里，复述只会污染"只读 stderr 判健康"的
+		// agent harness，也让"stderr 恒 0 字节"这条口径在参数错误时失效。
 		if !envelope.Emitted() {
-			fmt.Fprintln(errOut, "loom:", err)
-			envelope.Emit(execFailure(root, args, treeErr, err))
+			env := execFailure(root, args, treeErr, err)
+			applyArgHint(root, args, err, env)
+			envelope.Emit(env)
 		}
 	}
 	// 被信号打断且未产生信封（空闲态）→ 优雅退出 0（03 §3.1 中断语义）
@@ -113,6 +120,152 @@ func commandForArgs(root *cobra.Command, args []string) string {
 		return "loom"
 	}
 	return strings.ReplaceAll(path, " ", ".")
+}
+
+// applyArgHint 为"cobra 还没进 RunE 就失败"的信封补机器可读修正位（03 §3.2）。
+//
+// 目标很具体：让 agent 一次读信封就能改对下一次调用，而不是拿 message 里的
+// 自然语言去猜，或者再跑一遍 `loom schema`。只覆盖两类**调用方自己就能修**的错，
+// 其余场景（配置坏、插件缺）保持无 hint——给不出可执行的修正就别给。
+//
+//	unknown flag: --max_rows   → 找到最近的合法 flag（含"下划线 vs 连字符"这一最常见手误）
+//	unknown command "qery"    → 列出本层的可用子命令
+func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.Envelope) {
+	if env == nil || err == nil {
+		return
+	}
+	msg := err.Error()
+
+	if given, ok := strings.CutPrefix(msg, "unknown flag: "); ok {
+		given = strings.TrimSpace(given)
+		flags := knownFlags(root, args)
+		if best, ok := nearestMatch(given, flags); ok {
+			env.WithHint(
+				fmt.Sprintf("%s 不是本命令的 flag；最接近的是 %s。宿主 flag 一律用连字符（--max-rows），不用下划线", given, best),
+				map[string]any{"given": given, "flag": best})
+			return
+		}
+		env.WithHint(fmt.Sprintf("%s 不是本命令的 flag；可用 flag 见 expected.flags，或运行 <命令> --help", given),
+			map[string]any{"given": given, "flags": flags})
+		return
+	}
+
+	if rest, ok := strings.CutPrefix(msg, "unknown command "); ok {
+		// cobra 的形态是 `unknown command "qery" for "loom"`。
+		given := rest
+		if i := strings.Index(rest, "\" "); i > 0 {
+			given = strings.Trim(rest[:i+1], "\"")
+		} else {
+			given = strings.Trim(strings.Fields(rest)[0], "\"")
+		}
+		c, _, ferr := root.Find(args)
+		if ferr != nil || c == nil {
+			c = root
+		}
+		var names []string
+		for _, sub := range c.Commands() {
+			if sub.Hidden || sub.Name() == "help" {
+				continue
+			}
+			names = append(names, sub.Name())
+		}
+		sort.Strings(names)
+		if best, ok := nearestMatch(given, names); ok {
+			env.WithHint(fmt.Sprintf("子命令 %s 不存在；最接近的是 %s", given, best),
+				map[string]any{"given": given, "command": best, "commands": names})
+			return
+		}
+		env.WithHint(fmt.Sprintf("子命令 %s 不存在；本层可用子命令见 expected.commands", given),
+			map[string]any{"given": given, "commands": names})
+	}
+}
+
+// knownFlags 收集目标命令可用的一级 flag（本地 + 继承），形如 `--max-rows`。
+func knownFlags(root *cobra.Command, args []string) []string {
+	c, _, err := root.Find(args)
+	if err != nil || c == nil {
+		c = root
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(fs *pflag.FlagSet) {
+		fs.VisitAll(func(f *pflag.Flag) {
+			if f.Hidden {
+				return
+			}
+			n := "--" + f.Name
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		})
+	}
+	add(c.Flags())
+	add(c.InheritedFlags())
+	sort.Strings(out)
+	return out
+}
+
+// nearestMatch 在候选里找最接近的名字。
+//
+// 归一化后再比：把 `_` 视为 `-`、忽略大小写——"`--max_rows` 应为 `--max-rows`"
+// 这类手误在编辑距离上差 1 个字符，但语义上其实是同一个 flag，必须命中。
+// 门槛：归一化后相等，或编辑距离 ≤ 2 且不超过候选长度的 1/3（避免乱认）。
+func nearestMatch(given string, candidates []string) (string, bool) {
+	g := normalizeName(given)
+	best := ""
+	bestDist := 1 << 30
+	for _, c := range candidates {
+		nc := normalizeName(c)
+		if nc == g {
+			return c, true
+		}
+		d := editDistance(g, nc)
+		if d < bestDist {
+			bestDist, best = d, c
+		}
+	}
+	if best != "" && bestDist <= 2 && bestDist <= len(g)/3 {
+		return best, true
+	}
+	return "", false
+}
+
+func normalizeName(s string) string {
+	s = strings.TrimLeft(s, "-")
+	s = strings.ReplaceAll(s, "_", "-")
+	return strings.ToLower(s)
+}
+
+// editDistance 是标准 Levenshtein（名字都很短，O(n*m) 足够）。
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min3(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
+}
+
+func min3(a, b, c int) int {
+	if b < a {
+		a = b
+	}
+	if c < a {
+		a = c
+	}
+	return a
 }
 
 // env 收集宿主运行环境。

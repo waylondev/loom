@@ -102,8 +102,23 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	s.inst = findInstance(s.cfg, instance)
 	if s.inst == nil {
 		// 03 §3.1：实例不存在 → UNKNOWN_INSTANCE（exit 2）
-		return nil, s.fail("UNKNOWN_INSTANCE",
-			fmt.Sprintf("instance %q not configured", instance))
+		//
+		// 带上机器可读的实例清单（03 §3.2 修正位）：agent 拼错实例名时最需要的就是
+		// "这台机器上到底有哪些"，让它一次改对，而不是再跑一次 status/schema。
+		var ids []string
+		for i := range s.cfg.Instances {
+			ids = append(ids, s.cfg.Instances[i].ID)
+		}
+		sort.Strings(ids)
+		env := s.fail("UNKNOWN_INSTANCE", fmt.Sprintf("instance %q not configured", instance))
+		if best, ok := nearestMatch(instance, ids); ok {
+			return nil, env.WithHint(
+				fmt.Sprintf("实例 %s 未配置；最接近的是 %s。可用实例清单见 expected.instances", instance, best),
+				map[string]any{"given": instance, "instance": best, "instances": ids})
+		}
+		return nil, env.WithHint(
+			fmt.Sprintf("实例 %s 未配置；可用实例清单见 expected.instances", instance),
+			map[string]any{"given": instance, "instances": ids})
 	}
 
 	var k, d string
