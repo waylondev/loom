@@ -286,8 +286,10 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 | 面 | 载体 | 稳定承诺 | 怎么用 |
 |---|---|---|---|
 | ① CLI 信封 | `loom` 二进制 + stdout 一行 JSON | `envelope_version` 只在破坏性变更时递增；`error.code` 只增不改语义；退出码表（§3.1）不动 | 跨语言都走这条：读 stdout + 退出码，**不解析 `message`、不解析 `--help`** |
-| ② SDK 模块 | 独立 module `github.com/waylondev/loom/sdk`，tag `sdk/vX.Y.Z` | 只依赖 `sdk/*` 自身，永不 import `internal/*`（`scripts/check-sdk-external.sh` 守着）；`SDKVersion` 握手与 manifest `sdk_version` 对齐 | 写插件：`loom plugin init` → `go mod tidy` → `loom plugin build/install` |
+| ② SDK 模块 | 独立 module `github.com/waylondev/loom/sdk`，tag `sdk/vX.Y.Z`（当前 `sdk/v0.3.1`） | 只依赖 `sdk/*` 自身，永不 import `internal/*`（`scripts/check-sdk-external.sh` 守着）；`SDKVersion` 握手与 manifest `sdk_version` 对齐 | 写插件：`loom plugin init` → `go mod tidy` → `loom plugin build/install` |
 | ③ 宿主进程内嵌入 | `pkg/loomhost`（可选能力，不是契约的一部分） | 无承诺（随主模块走），因为它耦合宿主的内部生命周期 | 只有"一轮里要跑几十个命令"才值得；默认走 ① |
+
+**两个版本号不要合并**：`sdk/vX.Y.Z` 是**模块版本**（管 `go get` 解析，Go 的子模块语义，已发布的号不能回收）；`types.SDKVersion`（=0.2.0）是**握手版本**（管插件二进制与宿主协议自洽）。混用只会二选一地出问题：动握手号会打断所有已装插件，动模块号回退则让 go.mod 指向旧代码。骨架 `go.mod` 写模块版本，manifest 写握手版本。
 
 **发布节奏是硬约束**：SDK tag 与宿主 release 必须**成对**。宿主 `SDK_VERSION` 常量做握手，插件声明不一致直接 `SDK_VERSION_MISMATCH`(4)——这不是灵活性缺失，是"插件二进制与宿主协议必须自洽"的唯一可执行表达。
 

@@ -36,15 +36,16 @@ const (
 // 猜怎么改，这是脚手架自己制造的门槛。离线/仓库内开发才需要 replace，所以 replace
 // 留着但注释掉（本仓第一方插件正是靠它 + go.work 工作）。
 func goModTemplate(kind, driver string) string {
-	return strings.NewReplacer(phKind, kind, phDriver, driver, phSDKV, sdkVersionConst(),
+	return strings.NewReplacer(phKind, kind, phDriver, driver, phSDKV, sdkModuleVersion,
 		"{GOVER}", goDirectiveVersion()).Replace(`module example.com/loom-plugin-{KIND}-{DRIVER}
 
 go {GOVER}
 
 require github.com/waylondev/loom/sdk v{SDKV}
 
-// SDK 走模块版本（tag sdk/v{SDKV}）。manifest 的 sdk_version 必须与本行版本一致：
-// 宿主用 SDK_VERSION 常量做握手，不一致即 PLUGIN_UNAVAILABLE/SDK_VERSION_MISMATCH(4)。
+// 这一行是 SDK 的**模块版本**（tag sdk/v{SDKV}），不是握手号：manifest 的 sdk_version
+// 取的是 types.SDKVersion（0.2.0），两套号分开演进——模块版本管 go get 解析，
+// 握手版本管"插件与宿主协议自洽"，混用会打断已装插件。
 //
 // 离线 / 在 loom 仓库内开发时改成本地目录（此时 require 的版本号只是为了满足语法）：
 // replace github.com/waylondev/loom/sdk => /path/to/loom/sdk
