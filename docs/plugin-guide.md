@@ -11,13 +11,14 @@
 # 1. 生成骨架（db 类，driver 名 mydb）
 loom plugin init --kind db --driver mydb --dir ./mydb
 
-# 2. 补依赖（SDK 两种接法，选一种）
+# 2. 依赖：骨架里已经是真实版本（require .../sdk v0.2.0，tag 为 sdk/v0.2.0），
+#    走你自己的 GOPROXY 直接 tidy 即可，无需 clone loom。
 cd mydb
-#   a) 依赖已发布版本（走你的 GOPROXY，无需 clone loom）：
-#      go mod edit -require=github.com/waylondev/loom/sdk@v0.3.0
-#   b) 指向本机 clone 的 loom/sdk（要改 SDK 或离线时用）：
-#      把 go.mod 里注释的 replace 取消注释并改成 replace github.com/waylondev/loom/sdk => /path/to/loom/sdk
 go mod tidy
+#    只有两种情况才动它：
+#    a) 要改 SDK 本体 / 完全离线 → 取消注释 replace 指到 /path/to/loom/sdk；
+#    b) SDK 发布了新版本 → 同步改 require 版本号，并把 manifest 的 sdk_version 一起改
+#       （宿主用 SDK_VERSION 常量握手，不一致 → SDK_VERSION_MISMATCH(4)）。
 
 # 3. 构建（CGO_ENABLED=0，-ldflags "-s -w"）
 cd ..
@@ -39,7 +40,7 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 | 文件 | 作用 | 你要改吗 |
 |---|---|---|
 | `plugin.yaml` | 作者侧工程文件（kind/driver/version/capabilities） | 改 capabilities/description |
-| `go.mod` | module + require loom-sdk + replace 占位 | 改 replace 路径、加驱动依赖 |
+| `go.mod` | module + require loom-sdk（真实版本 v0.2.0） | 加驱动依赖；只在离线/改 SDK 时动 replace |
 | `main.go` | `validate` 子命令 + go-plugin `Serve` + **mock 实现** | **必改**：替换 mock 为真实驱动 |
 | `main_test.go` | 用 `sdk/testing` 的 mock host 跑单测 | 补你的用例 |
 | `plugin.example.yaml` | capabilities 的 config_schemas 完整写法参考 | 参考后删 |
@@ -102,7 +103,7 @@ mock host 的分派与真实宿主一致：未实现的能力由插件自身的 
 
 ## 6. 常见坑
 
-- **go.mod 的 replace 没指对**：`go vet` 报 `missing go.sum entry`。把 replace 指向 loom/sdk 后 `go mod tidy`。
+- **go.sum 缺条目 / 模块拉不下来**：先在能联外网的环境 `go mod tidy`；完全离线时取消注释 replace 指向本机 `loom/sdk`（版本号保留即可）。CI 里有 `scripts/check-sdk-external.sh` 盯着这条路径，sdk 一旦 import `internal/` 外部就编不过。
 - **capabilities 声明了但没实现**：SDK 不会拦（声明≠实现），但宿主调用未实现能力会得
   `SERVICE_NOT_AVAILABLE`。声明要如实。
 - **manifest 的 capabilities 前缀**：必须是 `<kind>.<name>` 且前缀 = 你的 kind（`db` 插件只能声明 `db.*`），

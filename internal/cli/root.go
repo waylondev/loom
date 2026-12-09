@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,14 +30,33 @@ var rootCtx = context.Background()
 func Run(args []string) int {
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rootCtx = sigCtx
-	envelope.Reset() // 同进程内重复执行（集成测试）时重置投递状态
+	return RunWith(sigCtx, args, os.Stdout, os.Stderr)
+}
+
+// RunWith 是同进程执行版入口（库化嵌入用，pkg/loomhost 的唯一依赖点）。
+//
+// 与 Run 的差别只有三处，且都不改变契约：
+//  1. ctx 由调用方给——**不装信号处理器**（父进程的信号归父进程，库不许抢）；
+//  2. 信封写到调用方给的 out（默认仍是 os.Stdout，一行 JSON 不变）；
+//  3. 帮助/人类信息写到 errOut。
+//
+// 并发约束：命令树会改包级状态（rootCtx / envelope 投递状态 / 动态命令树），
+// 因此**同一进程内不可并发调用**；需要并发请各建一个宿主进程，或在 pkg/loomhost
+// 外层串行化（它已经替你做了）。
+func RunWith(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rootCtx = ctx
+	envelope.Reset() // 同进程内重复执行（集成测试 / 库化嵌入）时重置投递状态
+	restore := envelope.SetOutput(out)
+	defer restore()
 
 	root, treeErr := newRootCmd(args)
 	root.SetArgs(args)
 	// 帮助与使用信息只进 stderr；stdout 只可能是信封
-	root.SetOut(os.Stderr)
-	root.SetErr(os.Stderr)
+	root.SetOut(errOut)
+	root.SetErr(errOut)
 
 	root.SilenceUsage = true
 	root.SilenceErrors = true
@@ -45,7 +65,7 @@ func Run(args []string) int {
 		// 未发信封的错误路径（未知子命令 / flag 解析失败）→ 兜底失败信封。
 		// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
 		if !envelope.Emitted() {
-			fmt.Fprintln(os.Stderr, "loom:", err)
+			fmt.Fprintln(errOut, "loom:", err)
 			envelope.Emit(execFailure(root, args, treeErr, err))
 		}
 	}

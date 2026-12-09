@@ -279,6 +279,18 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 3. **破坏性变更**：必须走 ADR + 文档变更（N12）+ 主版本号提升（SemVer），并**递增 `envelope_version`**（ADR-050）。切换是原子的：同一次发布里旧字段删除、新形状到位，**不留 `$comment` 弃用注释、不留兼容分支、不留"读旧写新"**。
 4. **Agent 端建议**：只解析你需要的字段；对未知字段保持容忍（`additionalProperties` 允许）；升级时以 `envelope_version` 判断代数，而非探测字段是否存在。
 
+### 6.1 对外可依赖的三个面（给"把 loom 当依赖"的项目）
+
+别人可以依赖 loom 的只有这三层，且每层的稳定承诺不同——别把第三层当成第一层用：
+
+| 面 | 载体 | 稳定承诺 | 怎么用 |
+|---|---|---|---|
+| ① CLI 信封 | `loom` 二进制 + stdout 一行 JSON | `envelope_version` 只在破坏性变更时递增；`error.code` 只增不改语义；退出码表（§3.1）不动 | 跨语言都走这条：读 stdout + 退出码，**不解析 `message`、不解析 `--help`** |
+| ② SDK 模块 | 独立 module `github.com/waylondev/loom/sdk`，tag `sdk/vX.Y.Z` | 只依赖 `sdk/*` 自身，永不 import `internal/*`（`scripts/check-sdk-external.sh` 守着）；`SDKVersion` 握手与 manifest `sdk_version` 对齐 | 写插件：`loom plugin init` → `go mod tidy` → `loom plugin build/install` |
+| ③ 宿主进程内嵌入 | `pkg/loomhost`（可选能力，不是契约的一部分） | 无承诺（随主模块走），因为它耦合宿主的内部生命周期 | 只有"一轮里要跑几十个命令"才值得；默认走 ① |
+
+**发布节奏是硬约束**：SDK tag 与宿主 release 必须**成对**。宿主 `SDK_VERSION` 常量做握手，插件声明不一致直接 `SDK_VERSION_MISMATCH`(4)——这不是灵活性缺失，是"插件二进制与宿主协议必须自洽"的唯一可执行表达。
+
 ## 7. 与 05/08 的一致性锚点
 
 - 信封 `exit_code` 常量定义在 [08 §4](08-implementation.md)（Go 常量表）；05/03 引用同一表。

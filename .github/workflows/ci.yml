@@ -102,6 +102,12 @@ jobs:
         shell: bash
         run: bash scripts/check-host-deps.sh
 
+      # SDK 是独立 module：仓库内靠 go.work 看不出问题，必须在"外部作者视角"
+      # （无 go.work、无 replace）下真编一次，否则 sdk 悄悄 import internal 也全绿。
+      - name: SDK external dependency smoke
+        shell: bash
+        run: bash scripts/check-sdk-external.sh local
+
       - name: Build host (CGO_ENABLED=0, strip)
         shell: bash
         run: |
