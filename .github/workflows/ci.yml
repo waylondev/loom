@@ -108,6 +108,15 @@ jobs:
         shell: bash
         run: bash scripts/check-sdk-external.sh local
 
+      # 示例目录是独立 module（不进 go.work）：它就是"外部作者"的真实形态，
+      # 单独编一遍 + 跑 validate，防止文档里贴的用法随代码漂移。
+      - name: Example external module (examples/sdk-plugin)
+        shell: bash
+        run: |
+          cd examples/sdk-plugin
+          GOWORK=off go build ./...
+          GOWORK=off go run . validate
+
       - name: Build host (CGO_ENABLED=0, strip)
         shell: bash
         run: |

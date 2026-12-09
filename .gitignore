@@ -49,3 +49,7 @@ yarn-error.log*
 .workbuddy/
 # ── 本地录屏/素材（宣传与演示用，体积大、与代码无关；需要时单独交付） ──
 /videos/
+
+# 示例模块的本地构建产物
+/examples/sdk-plugin/*.exe
+

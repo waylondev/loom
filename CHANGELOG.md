@@ -10,6 +10,7 @@
 - **SDK 打独立子模块 tag `sdk/v0.3.1`**：`sdk/` 有自己的 `go.mod`，Go 的子模块版本必须走 `sdk/vX.Y.Z` tag；宿主 `types.SDKVersion` 与 manifest `sdk_version` 靠握手对齐，不一致 → `SDK_VERSION_MISMATCH`(4)。SDK tag 与宿主 release 成对发布。**`sdk/v0.3.0` 已发布且模块代理上可 `go get`（更早的 `sdk/v0.2.0` 早已作废），所以本批只能往后排 v0.3.1；而 `types.SDKVersion` 仍是 0.2.0——模块版本管解析、握手版本管兼容，两套号分开演进（03 §6.1）。**
 - **外部依赖 smoke 门禁** `scripts/check-sdk-external.sh`：临时模块 + 最小探针，`GOWORK=off` 下只依赖公开 sdk 包编译；三条判据（外部能编过 / 外部闭包无 `loom/internal/` / sdk 模块自身也不import internal）。`local` 模式已接入 CI（`build-vet-test`，紧跟依赖方向断言）；`remote` 模式走模块代理，tag 未推送时显式跳过（避免 `go get` 退化成"主模块里找 sdk 包"的误导报错）。
 - **对外契约写进文档**（03 §6.1）：可依赖的只有三面——① CLI 信封（`envelope_version` 仅破坏性递增、`error.code` 只增不改语义）；② SDK 模块（独立 module + tag + 永不 import internal）；③ `pkg/loomhost`（**无承诺**的可选能力，只适合"一轮跑几十条命令"）。
+- **示例收进仓库** `examples/sdk-plugin/`：一个独立 module 只依赖 SDK，118 行新增 kind `sys:env`（宿主 0 改动）；CI 的 `build-vet-test` 单独 `GOWORK=off go build` + `go run . validate`，避免示例腐烂。
 - **顺带**：`internal/envelope` 增加 `SetOutput`、`internal/cli` 拆分出 `RunWith(ctx, args, out, errOut)`（`Run` 保留信号处理），为同进程嵌入/测试铺路；本批不影响 CLI 行为。
 
 ### 缺省行数上限 + 插件 stderr 噪音过滤（ADR-087，2026-12-09）
