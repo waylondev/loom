@@ -2,6 +2,16 @@
 
 ## 未发布
 
+### 插件缺件归因成 `PLUGIN_UNAVAILABLE`，不再伪装成"命令不存在"（2026-12-10，ADR-089）
+
+来源是宿主层真机矩阵（19 项）里的高严重度缺口，不是设想：驱动插件没装时命令树缺节点，cobra 只能报 `unknown command "http"`、exit 2（`BAD_ARGUMENT`），agent 会去改调用名而不是装插件。
+
+- **建树期二次归因**：顶层名字等于 config 里声明的 kind、且该 kind 下所有实例的 driver 都不可用（二进制找不到，或 manifest 读不出）→ `PLUGIN_UNAVAILABLE`、**exit 4**，`hint` 给修复动作，`expected` 给 `{kind, drivers, instances, plugin_dir, builtin_drivers}`。三种破坏方式实测同一条路径：整目录删、只删 `loom-plugin-http-raw.exe`、exe 被非插件二进制冒充（后者此前要 20.8 s 才报）。
+- **提示不再被降级**：`applyArgHint` 的通用"子命令不存在"提示在 `error.hint` 已存在时不再覆盖，根因不会被改写成手误。
+- **`schema` 兜底能力补 `plugin` 字段**：宿主兜底的 `file.*`（插件未装，ADR-020 L2）原先缺 `plugin`（8/18 条），agent 会读成"不需要插件"。现恒给 `<kind>:builtin` + `builtin: true`。
+- **契约文档**：03 §2.6 新增 `PLUGIN_UNAVAILABLE` 归因规则、§4.2 补 `plugin` 恒出现、§5.1 把"--help 在缺件时"的三种 code 分开写清。
+- **测试**：`internal/cli/plugin_missing_test.go`（缺插件→`PLUGIN_UNAVAILABLE`+hint+expected+stderr 0 B；真拼错→仍 `BAD_ARGUMENT`；schema 每项都有 `plugin`，兜底项 `builtin=true`）。全量 `go test ./internal/...` 绿。
+
 ### `http.*` 出参删除 `json` 副本，body 回归纯透传（2026-12-09，ADR-088）
 
 起因是真实测量，不是审美：Apache Jenkins `/api/json`（body 14,594 B）的信封 **31,731 B**，其中 `body` 14,594 B、`json` 14,550 B——同一份响应被发了两遍，占 46%。

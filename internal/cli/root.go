@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/waylondev/loom/internal/config"
 	"github.com/waylondev/loom/internal/envelope"
+	"github.com/waylondev/loom/internal/registry"
 )
 
 // rootCtx 是全部命令 ctx 的父（N14：收到 SIGINT/SIGTERM → 取消在途调用）。
@@ -72,7 +73,11 @@ func RunWith(ctx context.Context, args []string, out, errOut io.Writer) int {
 		// agent harness，也让"stderr 恒 0 字节"这条口径在参数错误时失效。
 		if !envelope.Emitted() {
 			env := execFailure(root, args, treeErr, err)
-			applyArgHint(root, args, err, env)
+			// 已给出根因级修正位（如插件缺失的 expected.drivers）时不再被
+			// "子命令不存在"的通用提示覆盖：通用提示会把根因降级成手误。
+			if env != nil && env.Error != nil && env.Error.Hint == "" {
+				applyArgHint(root, args, err, env)
+			}
 			envelope.Emit(env)
 		}
 	}
@@ -96,6 +101,15 @@ func execFailure(root *cobra.Command, args []string, treeErr, execErr error) *en
 			"配置文件无法解析（命令树为空，任何能力命令都会表现为未知命令）: "+treeErr.Error(),
 			envelope.ExitBadArgs, 0)
 	}
+	// 插件缺失/损坏也会让命令树缺节点，表现为 `unknown command "http"`。若报 BAD_ARGUMENT，
+	// agent 会去改调用名，而正确动作是装/修插件（与 CONFIG_INVALID 同一个道理，09 §7 #13）。
+	if isUnknownCommandErr(execErr) {
+		if msg, hint, expected, ok := pluginMissing(args, unknownCommandName(execErr.Error())); ok {
+			e := envelope.Fail(commandForArgs(root, args), "PLUGIN_UNAVAILABLE", msg,
+				envelope.ExitPluginUnavailable, 0)
+			return e.WithHint(hint, expected)
+		}
+	}
 	// 未发信封的错误路径（未知子命令 / flag 解析失败 / 契约 flag 校验）→ 兜底失败信封。
 	// 03 §1：失败绝不静默无输出（"stdout 恰好一个信封"对失败同样成立）。
 	return envelope.Fail(commandForArgs(root, args), "BAD_ARGUMENT", execErr.Error(), envelope.ExitBadArgs, 0)
@@ -104,6 +118,104 @@ func execFailure(root *cobra.Command, args []string, treeErr, execErr error) *en
 // isUnknownCommandErr 判断 cobra 的报错是否属"命令不存在"（含子命令）。
 func isUnknownCommandErr(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "unknown command")
+}
+
+// unknownCommandName 从 cobra 的 `unknown command "x" for "loom"` 里取出名字。
+func unknownCommandName(msg string) string {
+	rest, ok := strings.CutPrefix(msg, "unknown command ")
+	if !ok {
+		return ""
+	}
+	if i := strings.Index(rest, "\" "); i > 0 {
+		return strings.Trim(rest[:i+1], "\"")
+	}
+	f := strings.Fields(rest)
+	if len(f) == 0 {
+		return ""
+	}
+	return strings.Trim(f[0], "\"")
+}
+
+// pluginMissing 判定"顶层子命令缺失"是否其实是**驱动插件不可用**（ADR-020 L3 归因）。
+//
+// 命令树由 config 声明的 driver 生成；插件没装（或二进制损坏、manifest 读不出）时该 kind
+// 的节点根本不存在，cobra 只能报 `unknown command "http"`。这与"我把命令名打错了"是两件
+// 事，处置动作不同（装/修插件 vs 改调用），所以必须在信封里分开。
+//
+// 只在以下条件同时成立时才归因：① 顶层名字等于 config 里某个实例声明的 kind；
+// ② 该 kind 下所有实例的 driver 都不可用（任一可用则节点会在，走不到这里）。
+func pluginMissing(args []string, given string) (msg, hint string, expected map[string]any, ok bool) {
+	if given == "" {
+		return "", "", nil, false
+	}
+	e := envFromArgs(args)
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil {
+		return "", "", nil, false
+	}
+	insts := map[string][]string{} // driver → 用它的实例
+	for _, inst := range cfg.Instances {
+		kind, driver, perr := parseRef(inst.Plugin)
+		if perr != nil || kind != given {
+			continue
+		}
+		insts[driver] = append(insts[driver], inst.ID)
+	}
+	if len(insts) == 0 {
+		return "", "", nil, false
+	}
+	var broken []string
+	states := map[string]string{} // driver 引用 → missing / manifest_unreadable
+	for driver := range insts {
+		ref := given + ":" + driver
+		bin, ferr := registry.Find(given, driver, e.pluginDir)
+		if ferr != nil {
+			broken = append(broken, ref)
+			states[ref] = "missing"
+			continue
+		}
+		if _, merr := registry.ReadManifestCached(e.home, bin, []string{}); merr != nil {
+			broken = append(broken, ref)
+			states[ref] = "manifest_unreadable"
+		}
+	}
+	if len(broken) != len(insts) {
+		return "", "", nil, false
+	}
+	sort.Strings(broken)
+	allInst := []string{}
+	for _, ids := range insts {
+		allInst = append(allInst, ids...)
+	}
+	sort.Strings(allInst)
+	// message 只点名前 3 个实例，全量清单在 expected.instances 里——避免把 10 个
+	// 实例名塞进一句话，agent 需要全量时读结构字段。
+	instText := fmt.Sprintf("实例 %s", strings.Join(allInst, ","))
+	if len(allInst) > 3 {
+		instText = fmt.Sprintf("实例 %s 等 %d 个实例", strings.Join(allInst[:3], ","), len(allInst))
+	}
+	// 缺件原因（二进制没有 / manifest 读不出）不进 message 与 drivers（drivers 是
+	// 稳定的驱动标识，混原因会让 agent 无法直接拿去比对手册），单独放 driver_states。
+	return fmt.Sprintf("%s 能力不可用：%s声明的驱动 %s 没有可用插件",
+			given, instText, strings.Join(broken, ", ")),
+		fmt.Sprintf("%s 不是命令名打错，是插件不可用；修复：loom plugin install / loom doctor 查插件目录 %s",
+			given, e.pluginDir),
+		map[string]any{
+			"kind": given, "drivers": broken, "driver_states": states,
+			"instances":       allInst,
+			"plugin_dir":      e.pluginDir,
+			"builtin_drivers": builtinDriverNames(),
+		}, true
+}
+
+// builtinDriverNames 供 expected 用：哪些 kind 即使插件缺也保留了兜底命令（ADR-020 L2）。
+func builtinDriverNames() []string {
+	out := []string{}
+	for kind := range builtinFallbacks {
+		out = append(out, kind)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // commandForArgs 解析信封 command 字段（仅用于 cobra 未进入 RunE 时的错误兜底）。
@@ -150,14 +262,9 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 		return
 	}
 
-	if rest, ok := strings.CutPrefix(msg, "unknown command "); ok {
+	if _, ok := strings.CutPrefix(msg, "unknown command "); ok {
 		// cobra 的形态是 `unknown command "qery" for "loom"`。
-		given := rest
-		if i := strings.Index(rest, "\" "); i > 0 {
-			given = strings.Trim(rest[:i+1], "\"")
-		} else {
-			given = strings.Trim(strings.Fields(rest)[0], "\"")
-		}
+		given := unknownCommandName(msg)
 		c, _, ferr := root.Find(args)
 		if ferr != nil || c == nil {
 			c = root
