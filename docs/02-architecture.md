@@ -1433,6 +1433,20 @@ instances:
 - **代价**：root 内绝对软链的用户需要改成相对软链（失败信息是 `PATH_VIOLATION`，可定位）。代码量：`pathroot.go` 减少一条解析链（`resolveExisting` 及双形态比对全部删除）。
 - **验证**：`go test ./internal/pathroot -v`（Linux 10 项 + Fuzz 1 项，Windows 追加 `TestCaseInsensitivePrefix` 共 11 项，全 PASS；含 `TestSymlinkEscape` / `TestSymlinkParentEscapeNewFile` / `TestAbsoluteSymlinkRejected` / `TestRootSymlinkAccepted`）；`GOWORK=off go test ./...` 宿主全部 9 包全绿；`bash scripts/acceptance-db.sh sqlite` 53 PASS（ADR-084 定稿并入后为 54，见 09 §8.62）。
 
+### ADR-087 缺省行数上限与插件 stderr 噪音过滤（Agent 友好度的两处硬修）
+
+背景是同一件事：**agent 会把"输出"当成事实依据**——stderr 非空当故障、结果给多少当全部。两处都会造成误判，且都不属于性能问题，所以单独成 ADR，不做静默兼容。
+
+- **决策一：`db.query` 类能力在缺省参数下按 `defaultMaxRows=1000` 返回**（`db-file` / `db-mysql` / `db-postgres` / `db-oracle` / `db-mongo` 同步），`result` 增 `row_limit` 回显生效上限，`truncated` 语义不变（"还有没返回的行"）。显式 `max_rows=0` 仍表示不限。
+  - **为什么不放在宿主**：宿主对结果零解释（ADR-013/027/031、02 §7.4），把默认上限写进宿主就等于让宿主理解结果规模。放在插件里，能力自述（`schema` 的 `default: 1000`）与运行期行为同源。
+  - **为什么不是"不改"**：十万行 JSON 进上下文是实打实的预算事故，而"照你说的全给"和"悄悄截断"都不是诚实答案；给默认上限 + `truncated` + `row_limit` 才既诚实又可恢复。
+- **决策二：go-plugin 的 RPC 关闭噪音在**插件进程内**丢弃（`sdk/plugin`），宿主侧再兜一层（`internal/runtime.PluginStderr`）**。
+  - 根因：`plugin/rpc_server.go` 用**标准库 `log.Printf`** 写 `plugin: plugin server: accept unix /tmp/plugin…: use of closed network connection`，**不经过** `ServeConfig.Logger`（hclog），因此 `hclog.NewNullLogger()` 关不掉；Linux 上 50–64% 的成功调用都带着这一行。
+  - 双层理由：SDK 过滤覆盖新插件（在产生地丢，最省事）；宿主过滤覆盖工作目录里的**老插件二进制**（用户不会为了这个噪音重装插件）。
+  - 只丢 `plugin:` 前缀的生命周期噪音；插件作者自己的日志原样透传。`LOOM_PLUGIN_DEBUG=1` 关闭过滤（调试用，不影响信封）。
+  - **不做的事**：不把 stderr 改成"结构化日志流"，也不给 `warnings` 加"噪音计数"——信封承载可观测信息，stderr 只该留给真异常。
+- **验证**：`go test ./internal/runtime ./sdk/plugin`（新增 `TestNoiseWriterHostBackstop` / `TestNoiseFilterDropsGoPluginLifecycle`）；`plugins/db-file` 新增"缺省上限"用例（1200 行 → `row_count=1000`、`truncated=true`、`row_limit=1000`；`max_rows=0` → 1200 行、`truncated=false`）；Windows 真机 200 次连续成功调用 stderr 字节数为 0。
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

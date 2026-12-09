@@ -2,6 +2,15 @@
 
 ## 未发布
 
+### 缺省行数上限 + 插件 stderr 噪音过滤（ADR-087，2026-12-09）
+
+面向 agent 的两处硬修，都不属于性能问题：
+
+- **`db.query` 缺省上限 1000 行**（`db-file` / `db-mysql` / `db-postgres` / `db-oracle` / `db-mongo` 同步）：未显式给 `max_rows` 时按 1000 封顶，`result` 增 `row_limit` 回显生效上限，`truncated` 语义不变；显式 `max_rows=0` 仍不限。理由：十万行 JSON 是上下文预算事故，而"照你说的全给"和"悄悄截断"都不诚实。**放在插件不放在宿主**——宿主对结果零解释（ADR-013/027/031、02 §7.4），能力自述（`schema` 的 `default: 1000`）与运行期行为同源。
+- **go-plugin 的 RPC 关闭噪音双层过滤**：`plugin/rpc_server.go` 用标准库 `log.Printf` 打 `plugin: plugin server: … use of closed network connection`，绕过 `hclog.NullLogger`。SDK 侧在插件进程内丢弃（覆盖新插件），宿主侧 `runtime.PluginStderr` 再兜一层（覆盖工作目录里的老二进制）。只丢 `plugin:` 前缀的生命周期噪音，作者日志原样透传；`LOOM_PLUGIN_DEBUG=1` 可关。
+- **文档补齐两条口径**（03 §2.5 / §2.6）：① HTTP 4xx/5xx 是 `ok=true` + `result.status`，只有连不上才是 `CONNECT_FAILED`(5)——“接口报错”和“命令挂了”不能混；② `unknown command` 的三层归因（`BAD_ARGUMENT`(2) / `PLUGIN_UNAVAILABLE`(4) / `CONFIG_INVALID`(2)）。
+- **验证**：`internal/cli` 120.7s 全绿、`internal/*` 9 包全绿、`sdk/*` 绿；`plugins/db-file` 新增 `TestQueryDefaultMaxRows`（1200 行 → 1000 + `truncated=true` + `row_limit=1000`；`max_rows=0` → 1200）；`sdk/plugin` 新增 `TestNoiseFilterDropsGoPluginLifecycle`、`internal/runtime` 新增 `TestNoiseWriterHostBackstop`。Linux 真机 1200 行查询：`row_count=1000`、信封 7,197 B（未截断时约 22k B）。
+
 ### 宿主依赖漏洞归零：grpc v1.83.1 / x/net v0.60.0（2026-12-08）
 
 - ADR-085 引入的 `go-plugin v1.7.0` 默认带 `grpc v1.61.0` 与 `x/net v0.38.0`，CI 的 `govulncheck` 报出 **6 个可达漏洞**（GO-2026-6348/6061/6617/6612/6611/6603）。升级到 `grpc v1.83.1` + `x/net v0.60.0` 后归零，宿主代码未改。

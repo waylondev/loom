@@ -186,6 +186,20 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 
 // query 等价于 coll.find(filter).project(projection).sort(sort).limit(n)。
 //
+// defaultMaxRows 是未显式给 max_rows 时的默认行数上限（ADR-087）。
+//
+// 理由：agent 拿到十万行 JSON 会把上下文撑爆，而"不声不响截断"又是撒谎。
+// 所以给一个保守默认上限 + 如实标注 truncated/row_limit；显式 max_rows=0 仍表示不限。
+const defaultMaxRows = 1000
+
+// effectiveMaxRows 区分"没给"与"显式给 0"：前者落到默认上限，后者不限。
+func effectiveMaxRows(params map[string]any) int {
+	if _, ok := params["max_rows"]; ok {
+		return intParam(params, "max_rows")
+	}
+	return defaultMaxRows
+}
+
 // max_rows 用 limit(max_rows+1) 实现"读满即停 + 如实标注 truncated"：多取一条只为
 // 知道"后面还有"，那一条不返回（与 ADR-061 同一口径，不静默截断）。
 func (i *impl) query(ctx context.Context, instanceID string, params map[string]any) (any, error) {
@@ -205,7 +219,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, err
 	}
-	maxRows := intParam(params, "max_rows")
+	maxRows := effectiveMaxRows(params)
 	op := options.Find()
 	if projection != nil {
 		op.SetProjection(projection)
@@ -266,6 +280,7 @@ func drain(ctx context.Context, cur *mongo.Cursor, maxRows int) (map[string]any,
 		"documents":      docs,
 		"document_count": len(docs),
 		"truncated":      truncated,
+		"row_limit":      maxRows,
 	}, nil
 }
 
@@ -710,7 +725,7 @@ func buildManifest() manifest {
 					"filter":     { "type": "object", "description": "查询条件（JSON 对象文本；缺省 {} = 全部）" },
 					"projection": { "type": "object", "description": "投影（JSON 对象文本，如 {\"a\":1,\"_id\":0}）" },
 					"sort":       { "type": "object", "description": "排序（JSON 对象文本，如 {\"n\":-1}）" },
-					"max_rows":   { "type": "integer", "minimum": 0, "description": "最多返回的文档数（0=不限）；达到上限时 truncated=true，不静默截断" }
+					"max_rows":   { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的文档数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不静默截断（ADR-087）" }
 				},
 				"additionalProperties": false
 			}`),

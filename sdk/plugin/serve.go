@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/rpc"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -201,6 +203,45 @@ var Handshake = plugin.HandshakeConfig{
 	MagicCookieValue: types.MagicCookieValue,
 }
 
+
+// ---- 插件侧 stderr 噪音过滤（ADR-087） ----
+
+// pluginNoise 是 go-plugin 自身写到标准库 log 的生命周期噪音特征。
+//
+// 为什么必须在这里丢：go-plugin 的 rpc_server.go 在 RPC 服务关闭时直接
+// `log.Printf("plugin: plugin server: accept unix /tmp/plugin…: use of closed network connection")`，
+// 这一行**不经过** ServeConfig.Logger（hclog），所以 hclog.NewNullLogger() 关不掉它。
+// 对 agent 而言 "stderr 非空 ≈ 这次调用出事了"，一行假告警就足以让上层误判，
+// 甚至触发不必要的重试。在产生地过滤，比要求每个消费方各自白名单更可靠。
+//
+// 只丢"插件运行期内部生命周期"这一类；插件作者自己的 log 输出原样透传。
+// 调试期可用 LOOM_PLUGIN_DEBUG=1 关闭过滤（只影响插件自身，不影响信封）。
+var pluginNoise = []string{
+	"plugin: plugin server:",
+	"use of closed network connection",
+}
+
+// noiseFilter 是一个极小写入器：命中噪音特征的行丢弃，其余原样透传。
+type noiseFilter struct{ w io.Writer }
+
+func (f noiseFilter) Write(p []byte) (int, error) {
+	line := string(p)
+	for _, n := range pluginNoise {
+		if strings.Contains(line, n) && strings.Contains(line, "plugin") {
+			return len(p), nil
+		}
+	}
+	return f.w.Write(p)
+}
+
+// stderrSink 返回插件日志该去的目标：默认过滤噪音，LOOM_PLUGIN_DEBUG 时直通。
+func stderrSink() io.Writer {
+	if os.Getenv("LOOM_PLUGIN_DEBUG") != "" {
+		return os.Stderr
+	}
+	return noiseFilter{w: os.Stderr}
+}
+
 // Serve 注册实现并阻塞（标准的 go-plugin 服务端入口）。
 //
 // **stdout 纪律（H8/ADR-006 落地的关键事实）**：
@@ -212,8 +253,9 @@ var Handshake = plugin.HandshakeConfig{
 //   - 真正的 stdout 防线在**宿主**：它读插件独立 StdoutPipe 并校验"恰一行 JSON"，
 //     非信封判 PLUGIN_CRASHED（ADR-006/M1 stdout 混沌测试）。
 func Serve(meta Meta, impls map[string]any) {
-	// app 层日志走 stderr（信封唯一性不靠它，靠宿主防线）
-	log.SetOutput(os.Stderr)
+	// app 层日志走 stderr（信封唯一性不靠它，靠宿主防线），但要滤掉 go-plugin 自身的
+	// RPC 关闭噪音（ADR-087）：agent 拿 stderr 非空当故障信号。
+	log.SetOutput(stderrSink())
 
 	s := newServer(meta, impls)
 	plugin.Serve(&plugin.ServeConfig{

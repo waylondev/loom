@@ -88,13 +88,38 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >
 > **可选字段**：`result` 子结构里带 `omitempty` 的字段（如 `file.open.trunc`/`offset`、`file.list.entries[].size`/`mod_time`）**缺省即零值**，`loom schema` 的 `required` 只列必然出现的键。信封**顶层**字段不受此规则影响——顶层永远齐全。
 >
-> **结果规模由语句/入参决定，不由宿主截断**：`db.query` 不设行数上限（要限制写 `LIMIT`，ADR-032）；
+> **结果规模：插件给缺省上限，但永不静默截断（ADR-087）**：`db.query` / `db.query`(mongo) 在**未显式**给 `max_rows` 时按缺省 `1000` 行返回，`result.truncated=true` 且 `result.row_limit` 回显生效上限；显式 `max_rows=0` 表示"我确实要全量"（ADR-032 的语句级控制仍然有效，写 `LIMIT`/`max_rows` 都行）。这是**插件侧**能力声明，不是宿主裁剪——宿主对结果零解释（02 §7.4）。缺省上限存在的理由只有一个：agent 的上下文是预算，十万行 JSON 会把预算烧光，而"不声不响给全部"和"不声不响截断"两种都是撒谎。
 > 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
-> "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显），而不是靠猜测。
+> "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显、`truncated` + `row_limit`），而不是靠猜测。
 
 ### 2.4 脱敏规则（N9）
 
 信封、warnings、error、stderr 日志、审计记录中**禁止出现** DSN、密码、token、私钥内容；SDK 与宿主对错误消息统一脱敏（`***`）。凭据引用本身（`env:PROD_PG_DSN`）可以出现。
+
+### 2.5 HTTP 语义：状态码不是 CLI 错误
+
+`http.get` / `http.send` 的 `result` 恒有 `status` / `headers` / `body` / `encoding` / `size` / `truncated`，**HTTP 状态码不折叠成 `error.code`**：
+
+| 情形 | 信封 | agent 该怎么判 |
+|---|---|---|
+| 2xx | `ok=true`，`result.status=200/201/…` | 读 `result.body` |
+| 4xx / 5xx（接口返回业务错误） | **`ok=true`、`exit_code=0`**、`result.status=401/404/500` | 按 `result.status` 分支；接口的错误体原样在 `result.body` |
+| 连不上 / DNS 失败 / TLS 握手失败 | `ok=false`、`exit_code=5`、`error.code=CONNECT_FAILED` | 查地址、网络、证书；可稍后重试 |
+| `--timeout` 内没回完整响应 | `ok=false`、`exit_code=6`、`error.code=TIMEOUT` | 放大 `--timeout` 或分页 |
+
+理由：`curl -s` 在 404 时给的是"空 stdout + exit 0"，要拿状态得自己拼 `-w "%{http_code}"`；而"接口 404"和"命令挂了"在处置上是两件事，混成一个退出码会让 agent 做错动作。这不是放宽判定，是把判定放在对的位置。
+
+### 2.6 能力不可用的三层归因
+
+同一个 `unknown command` 现象背后有三个不同原因，处置动作完全不同：
+
+| 现象 | `error.code` | exit | 含义 / 处置 |
+|---|---|---|---|
+| 命令树里没有这个能力（拼错、跨环境、能力未注册） | `BAD_ARGUMENT`（`unknown command "db"`） | 2 | 改调用；用 `loom schema` 查真实能力全集 |
+| 能力**声明了**，但插件二进制/实例缺失、未装配 | `PLUGIN_UNAVAILABLE` / `SERVICE_NOT_AVAILABLE` | 4 | 装插件 / 补 config 实例 |
+| config 读不出来（树为空） | `CONFIG_INVALID`（指出配置路径与解析错误） | 2 | 修配置，不要改调用 |
+
+分界口径：**"能力在不在"由 manifest 决定，"能力能不能用"由实例与插件二进制决定**。两者都对不上时按"更靠近修复动作"的那条报（配置坏了优先报 `CONFIG_INVALID`）。
 
 ## 3. 退出码与错误码
 
