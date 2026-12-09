@@ -652,17 +652,15 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 
 	body, encoding := bodyOf(raw, truncated)
 
-	var parsed any
-	if encoding == "utf8" && !truncated && looksJSON(resp.Header.Get("Content-Type"), body) {
-		_ = json.Unmarshal(raw, &parsed) // 解析失败就留 null：body 原文仍在，不丢数据
-	}
-
+	// 透传原则：body 就是原文，插件不解析、不重排、不另给一份"结构化副本"。
+	// 早先这里还返回过 `json`（body 的重新序列化），实测代价是同一份数据发两遍
+	// （14.6 KB 的响应 → 信封 31.7 KB），且重排会改字节：数字 1.0 变 1、超 int64 走
+	// float64 掉精度、重复 key 被合并。agent 要结构化就自己解析 body 一次。
 	return map[string]any{
 		"status":    resp.StatusCode,
 		"headers":   flatHeaders(resp.Header),
 		"body":      body,
 		"encoding":  encoding,
-		"json":      parsed,
 		"size":      len(raw),
 		"truncated": truncated,
 		"request":   map[string]any{"method": method, "url": redacted},
@@ -1017,14 +1015,6 @@ func trimToValidUTF8(b []byte) []byte {
 		b = b[:len(b)-1]
 	}
 	return b
-}
-
-func looksJSON(contentType, body string) bool {
-	if strings.Contains(strings.ToLower(contentType), "json") {
-		return true
-	}
-	t := strings.TrimSpace(body)
-	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")
 }
 
 // ---- 错误与脱敏 ----

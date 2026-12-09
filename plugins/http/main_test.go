@@ -798,7 +798,7 @@ func TestPrivateCABundle(t *testing.T) {
 		t.Fatalf("ca_file 未被信任: %v", err)
 	}
 	m := res.(map[string]any)
-	if m["status"] != 200 || m["json"].(map[string]any)["tls"] != "ok" {
+	if m["status"] != 200 || !strings.Contains(m["body"].(string), `"tls":"ok"`) {
 		t.Fatalf("status=%v body=%v", m["status"], m["body"])
 	}
 }
@@ -860,7 +860,7 @@ func TestExplicitProxyIsUsed(t *testing.T) {
 	if got, _ := sawHost.Load().(string); got != "upstream.example" {
 		t.Fatalf("代理收到的目标 host=%q", got)
 	}
-	if res.(map[string]any)["json"].(map[string]any)["via"] != "proxy" {
+	if body, _ := res.(map[string]any)["body"].(string); !strings.Contains(body, `"via":"proxy"`) {
 		t.Fatalf("响应不是代理返回的: %v", res)
 	}
 }
@@ -1072,5 +1072,36 @@ func TestCrumbFetchedOnceUnderConcurrency(t *testing.T) {
 	}
 	if got := atomic.LoadInt64(&withCrumb); got != n {
 		t.Fatalf("只有 %d/%d 个请求带上了 crumb", got, n)
+	}
+}
+
+// ADR-088：body 透传，不额外给一份解析过的 json。
+// 这条用例盯三件事：① 结果里没有 `json` 键；② body 与响应原文逐字节一致（空格、字段顺序、
+// 1.0 这种数字形态都不许被改写）；③ 响应头说它是 JSON 也一样不改。
+func TestBodyIsTransparentNoJSONCopy(t *testing.T) {
+	const rawBody = "{\n  \"z\": 1.0,\n  \"a\": \"x\",\n  \"big\": 9223372036854775807\n}\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(rawBody))
+	}))
+	defer srv.Close()
+
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{"base_url": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := in.do(context.Background(), http.MethodGet, map[string]any{"path": "/p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := res.(map[string]any)
+	if _, ok := m["json"]; ok {
+		t.Fatal("result 不应再有 json 键（ADR-088：透传，不解析）")
+	}
+	if got := m["body"].(string); got != rawBody {
+		t.Fatalf("body 被改写了：\n got=%q\nwant=%q", got, rawBody)
+	}
+	if m["size"] != len(rawBody) {
+		t.Fatalf("size=%v want=%d", m["size"], len(rawBody))
 	}
 }
