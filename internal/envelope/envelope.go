@@ -38,9 +38,37 @@ type Envelope struct {
 }
 
 // Err 是信封 error 对象（03 §3.2）。
+//
+// Hint / Expected 是**机器可读的修正位**（03 §6.1 兼容新增，不递增
+// envelope_version）：agent 拿到失败信封后应当能直接改对下一次调用，
+// 而不是拿自然语言 message 去猜、或再跑一遍 schema 才知道哪个 flag/实例名写错。
+// 二者都只在"调用方自己就能改对"的场景出现，无可用修正时省略（omitempty）。
 type Err struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+
+	// Hint 是一句话的修正指令（人类与模型都可直接读），例如
+	// `db query 的行数上限是 --max-rows（连字符，不是 --max_rows）`。
+	Hint string `json:"hint,omitempty"`
+
+	// Expected 是给程序解析的期望值/可用取值，形状随场景固定：
+	//   unknown flag   → {"given":"--max_rows","flag":"--max-rows"}（含候选时再带 "flags":[…]）
+	//   unknown command→ {"given":"qery","commands":["query","write",…]}
+	//   unknown instance→ {"given":"nope","instances":["app","web",…]}
+	// 只在字段名稳定、取值有限时提供；不做自由文本。
+	Expected any `json:"expected,omitempty"`
+}
+
+// WithHint 给已构造的失败信封补修正位，返回同一指针（链式用）。
+//
+// 不改 code/exit 语义，也不改字段集（omitempty 让"无修正"时输出与旧版逐字节一致）。
+func (e *Envelope) WithHint(hint string, expected any) *Envelope {
+	if e == nil || e.Error == nil {
+		return e
+	}
+	e.Error.Hint = hint
+	e.Error.Expected = expected
+	return e
 }
 
 // Metrics 信封耗时（M6 golden 归一化：测试断言忽略 duration_ms）。

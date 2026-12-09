@@ -395,7 +395,10 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 			envelope.Emit(envelope.Fail(kind, "BAD_ARGUMENT",
 				fmt.Sprintf("unknown command %q for %q（可用: %s）",
 					args[0], "loom "+kind, strings.Join(short, " ")),
-				envelope.ExitBadArgs, 0))
+				envelope.ExitBadArgs, 0).WithHint(
+				// 机器可读修正位（03 §3.2）：能力名拼错时直接给出候选，agent 无需再跑 schema。
+				fmt.Sprintf("%s 不是 %s 下的能力；可用能力见 expected.commands", args[0], kind),
+				map[string]any{"given": args[0], "commands": short}))
 			return nil
 		}
 		for _, capName := range names {

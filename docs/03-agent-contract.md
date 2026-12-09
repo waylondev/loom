@@ -153,6 +153,34 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - Agent 只依赖 `error.code` 做分支，不解析 `message`（message 仅人类可读，不保证稳定）。
 - 新增 code 属于**向后兼容新增**（见 §6.2）。
 
+### 3.2.1 error.hint / error.expected（机器可读修正位）
+
+失败信封除了 `code` / `message`，还可以带两个**可选**字段，让 agent 一次改对下一次调用，
+而不是拿自然语言 message 去猜、或再跑一遍 `schema`：
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `error.hint` | string | 一句话修正指令，人和模型都能直接读 |
+| `error.expected` | object | 给程序解析的期望值，形状随场景固定（下表） |
+
+三个已知场景（其余场景**不给**这两个字段——给不出可执行修正就不给，避免噪音）：
+
+| 场景 | code | `hint` | `expected` |
+| --- | --- | --- | --- |
+| flag 名写错（含下划线代替连字符） | `BAD_ARGUMENT` | 指向最接近的合法 flag | `{"given":"--max_rows","flag":"--max-rows"}`；无近似时给 `{"given":…,"flags":[…]}` |
+| 能力名写错 | `BAD_ARGUMENT` | 指向可用能力 | `{"given":"qery","commands":["query","schema","write"]}` |
+| 实例名拼错 | `UNKNOWN_INSTANCE` | 指向最近实例 + 全量清单 | `{"given":"ape","instance":"app","instances":["app","beta",…]}` |
+
+约定：
+
+- 二者是**兼容新增**：不递增 `envelope_version`，无修正时字段整体省略（旧解析器逐字节兼容）。
+- agent 仍应以 `error.code` 做分支主键；`hint` / `expected` 只用来决定"下一次调用怎么改"。
+- **不承诺** `expected` 之外的字段，也不承诺 hint 文案稳定（文案会改，`expected` 的键稳定）。
+
+此外 03 §1 的"失败绝不静默"由**信封本身**承担：宿主不再往 stderr 复述错误
+（旧版 `loom: unknown flag: --max_rows` 那 31 B 已去掉），因此"stderr 恒 0 字节"在成功与
+参数错误路径上都成立（插件自身噪声仍按 `plugins` 侧过滤）。
+
 ## 4. 自省（schema）契约
 
 ### 4.1 命令
