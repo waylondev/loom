@@ -135,7 +135,14 @@ func sdkVersionConst() string { return types.SDKVersion }
 // （v0.3.1…）。而 types.SDKVersion 是**协议兼容口径**，插件二进制与宿主靠它握手，
 // 动它会让已装的插件全部 SDK_VERSION_MISMATCH。两者混用一个常量，要么改握手号
 // 打断存量插件，要么让 go.mod 指向一个已发布/更旧的模块版本，两头都不对。
-const sdkModuleVersion = "0.3.1"
+// 两条约束同时成立才叫"能用"：
+//  1. 必须是**已发布**的 tag —— 指向未发布的号（如 sdk/v0.3.1）时 `go mod tidy` 会失败，
+//     而且 GOPROXY 落空后还会转去 git ls-remote，一路卡到超时（实测 300 s 才报错）。
+//     骨架的价值是"生成即可 tidy"，所以这里只写代理上真能解析的版本。
+//  2. 必须与握手号分开演进（见上）。
+//
+// 发布 sdk/v0.3.1 之后，这里同步 bump 到 "0.3.1"，并把 04 §3.4 与 plugin-guide 的版本串一起改。
+const sdkModuleVersion = "0.3.0"
 
 // defaultCaps 返回该 kind 的默认能力集（`loom plugin init` 生成模板的脚手架起点）。
 // 这是**模板默认值**，不是宿主的能力枚举——插件作者可自由增删能力（ADR-041 元驱动）。

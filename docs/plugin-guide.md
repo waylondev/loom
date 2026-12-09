@@ -11,7 +11,7 @@
 # 1. 生成骨架（db 类，driver 名 mydb）
 loom plugin init --kind db --driver mydb --dir ./mydb
 
-# 2. 依赖：骨架里已经是真实模块版本（require .../sdk v0.3.1，tag 为 sdk/v0.3.1），
+# 2. 依赖：骨架里已经是真实模块版本（require .../sdk v0.3.0，即代理上可解析的 sdk/v0.3.0），
 #    走你自己的 GOPROXY 直接 tidy 即可，无需 clone loom。
 cd mydb
 go mod tidy
@@ -41,7 +41,7 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 | 文件 | 作用 | 你要改吗 |
 |---|---|---|
 | `plugin.yaml` | 作者侧工程文件（kind/driver/version/capabilities） | 改 capabilities/description |
-| `go.mod` | module + require loom-sdk（模块版本 v0.3.1） | 加驱动依赖；只在离线/改 SDK 时动 replace |
+| `go.mod` | module + require loom-sdk（模块版本 v0.3.0） | 加驱动依赖；只在离线/改 SDK 时动 replace |
 | `main.go` | `validate` 子命令 + go-plugin `Serve` + **mock 实现** | **必改**：替换 mock 为真实驱动 |
 | `main_test.go` | 用 `sdk/testing` 的 mock host 跑单测 | 补你的用例 |
 | `plugin.example.yaml` | capabilities 的 config_schemas 完整写法参考 | 参考后删 |
