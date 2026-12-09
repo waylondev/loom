@@ -121,6 +121,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 分界口径：**"能力在不在"由 manifest 决定，"能力能不能用"由实例与插件二进制决定**。两者都对不上时按"更靠近修复动作"的那条报（配置坏了优先报 `CONFIG_INVALID`）。
 
+**`PLUGIN_UNAVAILABLE` 的归因规则（ADR-089）**：驱动插件没装、二进制被删、或用非插件二进制冒充插件时，该 kind 的命令节点根本不会生成，cobra 只能报 `unknown command "http"`。宿主在建树失败路径上二次归因：若这个顶层名字等于 config 里某实例声明的 kind，且该 kind 下**所有**实例的 driver 都不可用（`registry.Find` 找不到，或能找到但 manifest 读不出），就报 `PLUGIN_UNAVAILABLE`（exit 4），`hint` 给修复动作，`expected` 给 `{kind, drivers, instances, plugin_dir, builtin_drivers, driver_states}`——`drivers` 是稳定的驱动引用（`http:raw`），缺件原因单独落在 `driver_states`（`missing` = 二进制找不到，`manifest_unreadable` = 有二进制但 manifest 读不出）；两者不混，agent 才能拿 `drivers` 直接比对手册。与 `CONFIG_INVALID` 同一条道理：**别把"环境缺件"说成"我打错了"**——agent 收到 `unknown command` 会去改调用名，而它其实只需要装/修插件；同时 20 s 级的握手/读 manifest 失败也不再表现为手误。
+
+> 例外：`file` 这类由宿主持有协议边界的 kind，插件缺失也保留兜底命令（ADR-020 L2），所以调用时得到的是 `PLUGIN_UNAVAILABLE`（会话期 bind 报），走不到本规则。
+
 ## 3. 退出码与错误码
 
 ### 3.1 退出码（进程）
@@ -227,7 +231,7 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 
 - `properties`/`required` = **入参**契约，来自插件 manifest 的 `config_schemas`（ADR-016/ADR-043/045：支持 `array`/`object`/`enum`/`default`）。旧插件不声明 → 省略 `properties`。
 - `output` = **出参**契约，来自 manifest 的 `output_schemas`（ADR-041）：插件自述，宿主在运行期对账（ADR-044），不一致进 `warnings`。
-- `audit_class` / `boundaries` / `plugin`（ADR-046）：审计分类、边界参数、能力来源。`boundaries` 里 `param` 是必须落在 instance `root` 内的路径参数。
+- `audit_class` / `boundaries` / `plugin`（ADR-046）：审计分类、边界参数、能力来源。`boundaries` 里 `param` 是必须落在 instance `root` 内的路径参数。**`plugin` 恒出现**：宿主兜底生成的能力（插件未装，ADR-020 L2）标成 `<kind>:builtin` 并附 `builtin: true`——缺字段会被 agent 误读成"这能力不需要插件"（ADR-089）。
 - `plugins`（ADR-060）：**仅当同一能力被多个插件声明**时出现，为逐插件精确声明的数组（`plugin` / `audit_class` / `properties` / `required` / `output` / `boundaries`），按插件引用字典序排列。此时顶层 `plugin` / `required` / `output` 描述的是**确定性 primary**（字典序最小的插件引用）。调用方应按目标实例所属插件取对应项；把兄弟插件的 `required` 套到本插件上会得到假告警。单插件能力不产生该键（输出形状与 v0.2.0 一致）。兄弟插件独有的入参在**显式**传给不声明它的实例时 → `BAD_ARGUMENT`（不静默忽略），未显式给出则不下发。
 - `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）；内建兜底能力（如 `file.*`）在无对应实例时为 `[]`——命令存在、插件/实例缺失，调用会得到 `PLUGIN_UNAVAILABLE`。
 - **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
@@ -250,8 +254,8 @@ loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema
 - agent 的自省入口是 `loom schema`（§4，机读 JSON Schema），**不是 `--help`**。help 的措辞、排版、参数顺序都不承诺稳定，任何自动化不得解析它。
 - 用法错误的信封走正常失败路径（`BAD_ARGUMENT`，exit 2）；help 是显式请求，因此 exit 0 且不出信封——**这两者不要混**：agent 想"看用法"应先 `schema`，想"确认我参数写错"看失败信封的 `error.code`。
 - **命令树是动态的**（ADR-041）：`loom <kind> <capability>` 由 config 实例 + 插件 manifest 生成，所以 `--help` 列出的命令只反映**当前环境已生成的**命令，不是能力全集（能力全集看 `loom schema`）。本机家目录里有没有 config/插件，会改变 `--help` 的清单，这是设计，不是漂移。
-- **help 只对存在的命令成立**：没有对应实例/插件时 `loom db query --help` 是"命令不存在"，得到 `BAD_ARGUMENT`（`unknown command "db" for "loom"`，exit 2）的失败信封，而不是 help——这与上一条"用法错误走失败路径"是同一条规则，不要理解成 help 失效。判断"某能力在此环境可不可用"用 `loom schema`，不是 `--help`。
-- **但"命令不存在"与"config 坏了"必须分开报**：后者同样是空命令树导致的 `unknown command`，宿主归因成 `CONFIG_INVALID`（exit 2）并点明配置路径与解析错误（09 §8.37）。两者 exit 相同、`error.code` 不同——agent 按 code 决定"改调用"还是"修配置"。
+- **help 只对存在的命令成立**：没有对应实例/插件时 `loom db query --help` 不是 help，而是失败信封——分两种：config 里**没有** db 实例 → `BAD_ARGUMENT`（`unknown command "db"`，exit 2）；**有** db 实例但驱动插件不可用 → `PLUGIN_UNAVAILABLE`（exit 4，ADR-089）。判断"某能力在此环境可不可用"用 `loom schema`，不是 `--help`。
+- **"命令不存在""插件缺件""config 坏了"三种必须分开报**：都表现为空命令树下的 `unknown command`，但 `error.code` 不同（`BAD_ARGUMENT` / `PLUGIN_UNAVAILABLE` / `CONFIG_INVALID`）——agent 按 code 决定"改调用 / 装插件 / 修配置"（09 §8.37）。
 - 实测口径（回归测试 `TestHelpGoesToStderr` / `TestHelpOnMissingCommandIsBadArgument`，均跑在隔离 `--home` 下、不依赖跑测机器的家目录）：`loom --help`、`-h`、`plugin --help`（静态命令）、`plugin check --help`（嵌套静态命令）、`file open --help`（动态命令，最小 config 下由内建兜底生成）→ stdout `0` 字节 / stderr 非空 / exit 0；无 `db` 实例时 `db query --help` → 失败信封 / exit 2。
 
 ### 5.2 顺序与确定性

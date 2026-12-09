@@ -1456,6 +1456,16 @@ instances:
 - **不做的事**：不按 content-type 做分支（XML / HTML / 文本 / 二进制一律同样处理）；不加 `--with-json`（要结构化不是插件的事）。
 - **验证**：`plugins/http` 新增 `TestBodyIsTransparentNoJSONCopy`（断言：结果无 `json` 键、body 与原文逐字节一致（含空格/字段顺序/`1.0`/19 位整数）、`size` 等于原文字节数）；真机复测 Jenkins 大响应 31,731 B → 17,181 B。
 
+### ADR-089 插件缺件不许伪装成"命令不存在"：`PLUGIN_UNAVAILABLE` 的建树期归因
+- **背景（实测发现，不是设想）**：命令树由 config 实例 + 插件 manifest 生成（ADR-041）。驱动插件没装时该 kind 的节点根本不存在，cobra 只能报 `unknown command "http"`，宿主归成 `BAD_ARGUMENT`(2)。真机三种破坏方式（插件目录整删、只删 `loom-plugin-http-raw.exe`、把 exe 换成非插件二进制）**一律**报 `unknown command "http" for "loom"`；其中握手失败那条要 **20.8 s** 才报出来。agent 收到 `unknown command` 会去改调用名，而正确动作是装/修插件——这与 ADR-074/09 §7 #13 为 `CONFIG_INVALID` 修的是同一个错：**把环境缺件说成调用方手误**。
+- **决策**：在`execFailure` 的未知命令路径上做二次归因。条件同时成立才归因：① 顶层名字等于 config 里某实例声明的 `kind`；② 该 kind 下**所有**实例的 driver 都不可用（`registry.Find` 找不到二进制，或找到但 `ReadManifestCached` 失败）。满足则报 `PLUGIN_UNAVAILABLE`、`exit 4`，`hint` 给修复动作（`loom plugin install` / `loom doctor`），`expected` 给 `{kind, drivers, instances, plugin_dir, builtin_drivers, driver_states}`（`driver_states` 区分 `missing` / `manifest_unreadable`，`drivers` 只放稳定引用）。
+- **为什么不是"插件缺也生成命令节点"**：没有 manifest 就不知道能力名与入参，只能造一个"任何子命令都报错"的空壳节点，反而把 `BAD_ARGUMENT`（能力名拼错）这条正常路径吞掉。归因放在"命令树缺节点"的结果上，比伪造节点更诚实，也不引入第二份事实。
+- **重叠保护**：`applyArgHint` 的通用"子命令不存在"提示在 `error.hint` 已存在时不再覆盖，避免根因被降级成手误提示。
+- **顺带修的自省不一致**：`loom schema` 里宿主兜底的 `file.*`（插件未装，ADR-020 L2）原先没有 `plugin` 字段，8/18 条缺，agent 会读成"这能力不需要插件"。现在恒给 `<kind>:builtin` + `builtin: true`。
+- **验证**：`internal/cli/plugin_missing_test.go` 三个用例（缺插件→`PLUGIN_UNAVAILABLE`+hint+expected 且 stderr 0 B；真拼错→仍 `BAD_ARGUMENT`；schema 每个能力都有 `plugin`，兜底项 `builtin=true`）。真机 19 项宿主矩阵复测见 ADR 落地后报告。
+- **未做**：截断（`truncated=true` 无 `warnings`、`bytes_total`）属 `http` 插件的出参契约，按"插件是外围"的优先级排后。
+
+
 ## 6. 架构对需求的覆盖自查
 
 | 需求 | 落点 |

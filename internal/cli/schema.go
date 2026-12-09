@@ -208,8 +208,15 @@ func serviceSchema(name string, insts []map[string]any, spec *capabilitySpec) ma
 	// 这次调用会不会进 write 审计，后者决定路径参数必须在哪个 root 内。两者都不是
 	// 授权判定，故不以 readonly/writable 命名，字段名叫 audit_class / boundaries。
 	sch["audit_class"] = ci.auditClass
-	if ci.plugin != "" {
+	switch {
+	case ci.plugin != "":
 		sch["plugin"] = ci.plugin
+	default:
+		// 宿主兜底声明（插件未安装也生成命令，ADR-020 L2）没有来源插件。
+		// 字段不能缺：agent 用 plugin 回答"这个能力要装哪个插件"，缺字段会被读成
+		// "不需要插件"，与事实相反。标成 <kind>:builtin 并显式 builtin=true。
+		sch["plugin"] = spec.kind + ":builtin"
+		sch["builtin"] = true
 	}
 	if list := boundaryList(ci.boundaries); len(list) > 0 {
 		sch["boundaries"] = list
