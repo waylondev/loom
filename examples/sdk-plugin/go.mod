@@ -4,7 +4,7 @@ go 1.26.11
 
 // 与外部作者一致：require 真实模块版本（tag sdk/vX.Y.Z）。
 // 本示例在仓库内，所以用 replace 指向本地 sdk；仓库外请删掉 replace 改走模块代理。
-require github.com/waylondev/loom/sdk v0.3.1
+require github.com/waylondev/loom/sdk v0.3.0
 
 require (
 	github.com/fatih/color v1.13.0 // indirect

@@ -26,12 +26,12 @@ loom sys info --instance hostenv
 
 ## 在仓库外怎么用
 
-把 `go.mod` 里的 `replace` 删掉，`require github.com/waylondev/loom/sdk v0.3.1` 走你配置的 GOPROXY 即可
-（tag 为 `sdk/v0.3.1`）。离线、或要改 SDK 本体时，才把 `replace` 指到本机 `loom/sdk`。
+把 `go.mod` 里的 `replace` 删掉，`require github.com/waylondev/loom/sdk v0.3.0` 走你配置的 GOPROXY 即可
+（tag 为 `sdk/v0.3.0`；本批 SDK 改动对应的 `sdk/v0.3.1` 发布后再 bump）。离线、或要改 SDK 本体时，才把 `replace` 指到本机 `loom/sdk`。
 
 ## 注意两个版本号
 
-- `require ... v0.3.1` 是**模块版本**（Go 子模块 tag，管 `go get` 解析，发过的号不能回收）；
+- `require ... v0.3.0` 是**模块版本**（Go 子模块 tag，管 `go get` 解析，发过的号不能回收）；
 - `plugin.yaml` 的 `sdkVersion: 0.2.0` 是**握手版本**（`types.SDKVersion`，管插件与宿主协议自洽）。
 
 两者不随彼此变动：改握手号会打断所有已装插件，改模块号回退则让 go.mod 指向旧代码。
