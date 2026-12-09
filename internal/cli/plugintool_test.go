@@ -69,13 +69,14 @@ func TestScaffoldPluginGeneratesFiles(t *testing.T) {
 
 	// go.mod 必须锁到真实发布版本（B 方案：外部项目默认能 tidy 通，不靠 replace）
 	// 写成 v0.0.0 会把"没发布"的成本转嫁给每个新作者：tidy 直接失败。
+	// 注意这里断言的是**模块版本**（sdkModuleVersion），不是握手号 types.SDKVersion。
 	gm, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
 		t.Fatalf("read go.mod: %v", err)
 	}
-	wantReq := "github.com/waylondev/loom/sdk v" + sdkVersionConst()
+	wantReq := "github.com/waylondev/loom/sdk v" + sdkModuleVersion
 	if !strings.Contains(string(gm), wantReq) {
-		t.Errorf("go.mod 应 require 真实版本 %q，实际:\n%s", wantReq, gm)
+		t.Errorf("go.mod 应 require 真实模块版本 %q，实际:\n%s", wantReq, gm)
 	}
 
 	// plugin.yaml 不含 readOnly/guard（ADR-027）

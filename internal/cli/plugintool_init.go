@@ -125,8 +125,17 @@ func scaffoldPlugin(dir, kind, driver string) ([]string, error) {
 	return written, nil
 }
 
-// sdkVersionConst 返回骨架声明的 SDK 版本（单一事实源：types.SDKVersion）。
+// sdkVersionConst 返回骨架 manifest 里声明的 SDK 版本（握手口径，单一事实源：types.SDKVersion）。
 func sdkVersionConst() string { return types.SDKVersion }
+
+// sdkModuleVersion 是骨架 go.mod 里 require 的**模块版本**，与握手常量是两个号。
+//
+// 为什么必须分开：模块版本由 `sdk/vX.Y.Z` tag 决定（Go 的子模块版本），已发布过的号
+// 不能回收——仓库里 sdk/v0.3.0 已发、代理上能 `go get`，所以下一次发布只能往后排
+// （v0.3.1…）。而 types.SDKVersion 是**协议兼容口径**，插件二进制与宿主靠它握手，
+// 动它会让已装的插件全部 SDK_VERSION_MISMATCH。两者混用一个常量，要么改握手号
+// 打断存量插件，要么让 go.mod 指向一个已发布/更旧的模块版本，两头都不对。
+const sdkModuleVersion = "0.3.1"
 
 // defaultCaps 返回该 kind 的默认能力集（`loom plugin init` 生成模板的脚手架起点）。
 // 这是**模板默认值**，不是宿主的能力枚举——插件作者可自由增删能力（ADR-041 元驱动）。

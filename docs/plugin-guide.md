@@ -11,14 +11,15 @@
 # 1. 生成骨架（db 类，driver 名 mydb）
 loom plugin init --kind db --driver mydb --dir ./mydb
 
-# 2. 依赖：骨架里已经是真实版本（require .../sdk v0.2.0，tag 为 sdk/v0.2.0），
+# 2. 依赖：骨架里已经是真实模块版本（require .../sdk v0.3.1，tag 为 sdk/v0.3.1），
 #    走你自己的 GOPROXY 直接 tidy 即可，无需 clone loom。
 cd mydb
 go mod tidy
 #    只有两种情况才动它：
 #    a) 要改 SDK 本体 / 完全离线 → 取消注释 replace 指到 /path/to/loom/sdk；
-#    b) SDK 发布了新版本 → 同步改 require 版本号，并把 manifest 的 sdk_version 一起改
-#       （宿主用 SDK_VERSION 常量握手，不一致 → SDK_VERSION_MISMATCH(4)）。
+#    b) SDK 发布了新模块版本 → 只改 require 的版本号；manifest 的 sdk_version 是
+#       **握手号**（types.SDKVersion=0.2.0），不随模块版本走——改它会让已装插件
+#       全部 SDK_VERSION_MISMATCH(4)。
 
 # 3. 构建（CGO_ENABLED=0，-ldflags "-s -w"）
 cd ..
@@ -40,7 +41,7 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 | 文件 | 作用 | 你要改吗 |
 |---|---|---|
 | `plugin.yaml` | 作者侧工程文件（kind/driver/version/capabilities） | 改 capabilities/description |
-| `go.mod` | module + require loom-sdk（真实版本 v0.2.0） | 加驱动依赖；只在离线/改 SDK 时动 replace |
+| `go.mod` | module + require loom-sdk（模块版本 v0.3.1） | 加驱动依赖；只在离线/改 SDK 时动 replace |
 | `main.go` | `validate` 子命令 + go-plugin `Serve` + **mock 实现** | **必改**：替换 mock 为真实驱动 |
 | `main_test.go` | 用 `sdk/testing` 的 mock host 跑单测 | 补你的用例 |
 | `plugin.example.yaml` | capabilities 的 config_schemas 完整写法参考 | 参考后删 |
