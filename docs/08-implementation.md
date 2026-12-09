@@ -141,7 +141,7 @@ const (
 )
 ```
 
-- **code→exit 映射（全部）**：`PATH_VIOLATION`→3；`SERVICE_NOT_AVAILABLE`→4（能力未声明/未实现/kind 不存在，05 §2）；`TIMEOUT`→6；`CANCELLED`→1；`PLUGIN_CRASHED`→4；`CONFIG_INVALID`→2（配置文件不可解析，09 §7 #13）；目标系统/驱动的拒绝与语句失败→`GENERIC`→1。
+- **code→exit 映射（全部，权威实现 `internal/envelope/exit.go`）**：`GENERIC` / `CANCELLED` → 1；`BAD_ARGUMENT` / `UNKNOWN_INSTANCE` / `CONFIG_INVALID` → 2（配置不可解析与「命令/参数不存在」是不同的 code，见 09 §7 #13）；`PATH_VIOLATION` → 3；`PLUGIN_UNAVAILABLE` / `SDK_VERSION_MISMATCH` / `SERVICE_NOT_AVAILABLE`（能力未声明/未实现/kind 不存在，05 §2）/ `CREDENTIAL_NOT_FOUND` / `CREDENTIAL_VERSION_MISMATCH` / `PLUGIN_CRASHED` / `MANIFEST_MISMATCH` → 4；`CONNECT_FAILED` → 5；`TIMEOUT` → 6；`AUTHORIZATION_FAILED` → 7（ADR-066）；未知 code 按 1 兜底。目标系统/驱动的拒绝与语句失败归 `GENERIC` → 1，`message` 为原始报错。
 - 路径相关参数错误（路径为空/非法格式）→ exit 2（`BAD_ARGUMENT`），**不是** `PATH_VIOLATION`。
 
 ## 5. M1–M5 分阶段（每阶段独立可演示）

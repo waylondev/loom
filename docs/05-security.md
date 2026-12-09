@@ -37,13 +37,13 @@ instance 的 `root` 定义该实例可达的文件树。所有 `file.*` 能力�
 
 ```
 分隔符统一为 `/` → Clean（消解 `.`/`..`）→ 相对路径 join(root)
-→ 段边界前缀判定 → 本地 root 存在时复核符号链接（解析"最近已存在祖先"）
+→ 段边界前缀判定 → 本地 root 存在时由标准库 `os.Root` 做真实层判定
 ```
 
 - 越界 → `PATH_VIOLATION`(3)；`root`/`path` 缺失或格式非法 → `BAD_ARGUMENT`(2)。
 - 归一化必须与平台无关（slash 语义）：远端 root（SFTP `/srv/uploads`）在 Windows 上不能被 `filepath.Abs` 拼成盘符路径。
-- 符号链接复核覆盖**写路径**：目标文件尚不存在时，解析最近的已存在祖先再把剩余段拼回
-  （`root/link/new.txt` 里 `link` 指向 root 外 → 直接拒绝；指向 root 内 → 放行并返回真实路径，09 §8.47）。
+- **真实层交给 `os.Root`（ADR-086）**：`os.OpenRoot(root)` + `rt.Lstat(rel)`，解析规则、符号链接跟随、越界拒绝、大小写与写法归一化全部来自标准库（chroot 式根句柄，与 runc/containerd 同语义），宿主不再自研解析链。判定映射：`nil` / `fs.ErrNotExist` → 在 root 内（写新文件的常态，库已逐段解析完毕）；`fs.ErrPermission` → 不属本函数职责（交给目标系统）；**其余一切（含库的 `path escapes from parent` 逃逸哨兵、符号链接环、非法名字）→ `PATH_VIOLATION`**，即不确定时拒绝（fail-closed）。
+- **符号链接口径**：相对软链指向 root 内 → 放行；**root 内的绝对符号链接一律判越界**（绝对路径表达的是宿主机命名空间，不是 root 内的位置）。`Within` 只返回归一化后的逻辑路径，**不**把解析出的真实路径回写——由目标系统在 open 时自行解析。
 - **已知边界**：远端 root 本机不存在 → 只做语法判定；远端符号链接由服务端在 open 时解析，
   宿主本地复核对其无效——远端安全依赖服务端 chroot/jail。
 
