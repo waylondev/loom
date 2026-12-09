@@ -167,6 +167,12 @@ func (m *pluginStdout) RejectReason() string {
 // 那段代码已随 ADR-085 删除）。但"RPC 已返回、污染字节还压在流上"的竞态
 // 依然存在（macOS runner 上 TestEchoChaos 曾偶发漏判），所以用"连续 idle
 // 内无新字节"作为排空判据：先 Kill 再判，最多等 max。
+func (m *pluginStdout) Count() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.n
+}
+
 func (m *pluginStdout) waitQuiet(idle, max time.Duration) bool {
 	deadline := time.Now().Add(max)
 	var seen int64
@@ -319,7 +325,11 @@ func (c *Client) RPC() *sdkclient.Client { return c.rpc }
 //
 // 必须在 Kill 之后调用：先等 stdout 转发静默（最多 2s），再判污染。
 func (c *Client) StdoutOK() (bool, string) {
-	if c.stop != nil {
+	// 只有在**真收到过字节**时才需要等排空（ADR-006 的实现成本，2026-12-09 基准）：
+	// Kill 之后管道已 EOF，静默窗口对"零字节"是纯等待——每次成功调用白付 ~80ms
+	// （占单次耗时的 82%，97ms→18ms）。有字节才走 waitQuiet，污染判定不变：
+	// 仍要求"信封之外无任何字节"，只是不再为没发生的竞态付费。
+	if c.stop != nil && c.stop.Count() > 0 {
 		c.stop.waitQuiet(80*time.Millisecond, 2*time.Second)
 	}
 	if c.stop.EnvelopeOnly() {
