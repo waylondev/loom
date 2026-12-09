@@ -245,9 +245,9 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 		AllowedProtocols: []hplugin.Protocol{hplugin.ProtocolNetRPC},
 		SkipHostEnv:      true,
 		StartTimeout:     startTimeout,
-		Stderr:           os.Stderr, // 插件原始 stderr 直通（统一日志；不污染信封）
+		Stderr:           PluginStderr(), // 插件原始 stderr → 过噪音过滤（ADR-087，兼容老插件）
 		SyncStdout:       stdout,    // 插件 stdout → ADR-006 校验器
-		SyncStderr:       os.Stderr, // swap 后的 stderr 也直通
+		SyncStderr:       PluginStderr(), // swap 后的 stderr 同样过滤
 		// 库的默认日志会把"每插件启动/退出"打成 hclog JSON 到 stderr，
 		// 对使用者只是噪音：信封承载全部可观测信息，故静默。
 		Logger: hclog.NewNullLogger(),

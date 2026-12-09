@@ -81,6 +81,50 @@ func TestQueryMaxRows(t *testing.T) {
 	}
 }
 
+// TestQueryDefaultMaxRows 缺省行数上限（ADR-087）：
+// 不给 max_rows 时按 1000 行封顶并如实标注 truncated/row_limit；显式 0 才是不限。
+//
+// 这条测的不是"性能"，而是 agent 的上下文预算：十万行 JSON 一发出去就是事故。
+func TestQueryDefaultMaxRows(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "r", types.ConnConfig{DSN: filepath.Join(dir, "r.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if _, err := invoke(i, ctx, "r", "db.write", map[string]any{
+		"sql": "CREATE TABLE t (id INTEGER); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<1200) INSERT INTO t SELECT x FROM c",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	res, err := invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id"})
+	if err != nil {
+		t.Fatalf("query(default): %v", err)
+	}
+	if res["row_count"] != 1000 || res["truncated"] != true || res["row_limit"] != 1000 {
+		t.Fatalf("缺省上限期望 1000 行 + truncated=true + row_limit=1000，实际 %+v", res)
+	}
+
+	res, err = invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id", "max_rows": 0})
+	if err != nil {
+		t.Fatalf("query(unlimited): %v", err)
+	}
+	if res["row_count"] != 1200 || res["truncated"] != false || res["row_limit"] != 0 {
+		t.Fatalf("max_rows=0 期望 1200 行 + truncated=false + row_limit=0，实际 %+v", res)
+	}
+
+	res, err = invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id", "max_rows": 5})
+	if err != nil {
+		t.Fatalf("query(5): %v", err)
+	}
+	if res["row_count"] != 5 || res["truncated"] != true || res["row_limit"] != 5 {
+		t.Fatalf("max_rows=5 期望 5 行 + truncated=true + row_limit=5，实际 %+v", res)
+	}
+	if err := i.Close(ctx, "r"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
 // TestQueryBinaryColumnBase64 二进制列的任意字节必须无损进 JSON（ADR-084）。
 //
 // 反例就在本文件的历史里：[]byte 直接 string() 时，x'00FF80FE' 会变成

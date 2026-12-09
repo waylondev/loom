@@ -185,7 +185,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	// nil 切片一旦序列化就是 null，Agent 侧 defensive parsing 的地狱。
 	// max_rows 是显式翻页参数：给定时读满即停，并如实标注 truncated，
 	// 不做静默截断（ADR-061）。0 = 不限，与 psql 一次取完一致。
-	maxRows := intParam(params, "max_rows")
+	maxRows := effectiveMaxRows(params)
 	data := []any{}
 	truncated := false
 	for rows.Next() {
@@ -209,6 +209,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	out["rows"] = data
 	out["row_count"] = len(data)
 	out["truncated"] = truncated
+	out["row_limit"] = maxRows
 	// COPY ... TO STDOUT 的字节流不在 db.query 的信封契约内：pgx 会把它读空，
 	// 结果看起来是 columns=[] / rows=[] 的"成功"——这属于静默降级。
 	// 按服务不可用如实报出，由调用方改用 SELECT。
@@ -217,6 +218,20 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 			"COPY TO STDOUT 的流式结果无法在单次信封内返回；请改用 SELECT")
 	}
 	return out, nil
+}
+
+// defaultMaxRows 是未显式给 max_rows 时的默认行数上限（ADR-087）。
+//
+// 理由：agent 拿到十万行 JSON 会把上下文撑爆，而"不声不响截断"又是撒谎。
+// 所以给一个保守默认上限 + 如实标注 truncated/row_limit；显式 max_rows=0 表示不限。
+const defaultMaxRows = 1000
+
+// effectiveMaxRows 区分"没给"与"显式给 0"：前者落到默认上限，后者不限。
+func effectiveMaxRows(params map[string]any) int {
+	if _, ok := params["max_rows"]; ok {
+		return intParam(params, "max_rows")
+	}
+	return defaultMaxRows
 }
 
 // table 是 schema 结果里的一张表（本地结构，ADR-041 下不再用 types.Table）。
@@ -489,7 +504,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
-					"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true，不会静默截断" },
+					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不会静默截断（ADR-087）" },
 					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（PostgreSQL 用 $1,$2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
@@ -518,7 +533,8 @@ func manifestJSON() manifest {
 					"rows":      { "type": "array", "items": { "type": "array" } },
 					"row_count": { "type": "integer" },
 					"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
-					"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
+					"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
+						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),

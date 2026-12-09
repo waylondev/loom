@@ -193,7 +193,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	}
 	ctypes := columnTypes(rows)
 	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": ctypes}
-	maxRows := intParam(params, "max_rows")
+	maxRows := effectiveMaxRows(params)
 	truncated := false
 	for rows.Next() {
 		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
@@ -215,6 +215,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		out["rows"] = append(out["rows"].([]any), row)
 	}
 	out["row_count"] = len(out["rows"].([]any))
+	out["row_limit"] = maxRows
 	out["truncated"] = truncated
 	return out, rows.Err()
 }
@@ -389,7 +390,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，Oracle 方言）" },
-						"max_rows": { "type": "integer", "minimum": 0, "description": "最多返回的行数（0=不限）；达到上限时 truncated=true" },
+						"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
 					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（Oracle 用 :1,:2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
@@ -418,7 +419,8 @@ func manifestJSON() manifest {
 					"rows":      { "type": "array", "items": { "type": "array" } },
 					"row_count": { "type": "integer" },
 						"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
-						"truncated": { "type": "boolean", "description": "max_rows 给定且仍有后续行时为 true" }
+						"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
+						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),
@@ -462,4 +464,18 @@ func mustJSON(v any) []byte {
 		os.Exit(1)
 	}
 	return b
+}
+
+// defaultMaxRows 是未显式给 max_rows 时的默认行数上限（ADR-087）。
+//
+// 理由：agent 拿到十万行 JSON 会把上下文撑爆，而"不声不响截断"又是撒谎。
+// 所以给一个保守默认上限 + 如实标注 truncated/row_limit；显式 max_rows=0 仍表示不限。
+const defaultMaxRows = 1000
+
+// effectiveMaxRows 区分"没给"与"显式给 0"：前者落到默认上限，后者不限。
+func effectiveMaxRows(params map[string]any) int {
+	if _, ok := params["max_rows"]; ok {
+		return intParam(params, "max_rows")
+	}
+	return defaultMaxRows
 }
