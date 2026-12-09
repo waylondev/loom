@@ -61,6 +61,8 @@ loom schema plugin db:mydb   # 能力与入参 schema 已经能被 agent 自省
 
 接口签名见 [04-plugin-sdk.md §4](04-plugin-sdk.md)；权威类型在 `sdk/types`。
 
+写不出来的时候先看 `examples/sdk-plugin/`：那是一个**独立 module**（不在本仓库 module 里），只 require `loom-sdk v0.3.1`，118 行就新增了一个 kind `sys:env`，宿主 0 改动。它同时被 CI 单独编译，所以文档里的用法不会随代码漂移。
+
 **三条必须守住的规矩**（违反会静默出错或破坏契约）：
 
 - **错误文本原样**：`error.message` 用驱动的原始报错，不加前缀、不"友好化"（04 §9/§10）。
