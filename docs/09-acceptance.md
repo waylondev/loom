@@ -14,9 +14,9 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **不设阈值**（ADR-085 撤销 N3 体积门禁）。ADR-085 前的基线 7,232,000 B ≈ 6.90 MiB；改用官方 go-plugin 客户端后 linux/amd64 实测 **15,245,474 B ≈ 14.54 MiB**（2026-12-08，Go 1.26.11，`CGO_ENABLED=0 -s -w`；Windows 未在本轮重建）（2026-11-30 重建实测，Go 1.26.11；含 `plugin init` 引入的标准库 `go/format`）。发布产物另有 `-trimpath -s -w` + 版本注入，实测 **7,217,314 B ≈ 6.88 MiB**（§8.24）——两个数字同源、只因构建参数不同；2026-12-05 用同一组参数重建为 7,282,688 B（无 trimpath）/ 7,221,760 B（`-trimpath` + 版本注入），仍在门禁内。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
+| 宿主空载体积 | **不设阈值**（ADR-085 撤销 N3 体积门禁，I9 只保留进程模型）。当前实测 linux/amd64：`CGO_ENABLED=0 -s -w` → **15,245,474 B ≈ 14.54 MiB**；发布形态（`-trimpath` + 版本注入）→ **15,495,330 B ≈ 14.78 MiB**（2026-12-09，Go 1.26.11，`version=0.5.2`）。ADR-085 前的基线 7,232,000 B ≈ 6.90 MiB（Windows/amd64，自研 wire 客户端时期），涨约 2 倍即「把协议交还给官方库」的确定成本。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
-| 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.10 / §8.11 的门禁记录（31 PASS） |
+| 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.62 的实测行（**54 PASS / 0 FAIL / 0 SKIP / 0 N/A**） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
 | M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 12 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |

@@ -103,6 +103,7 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ CI `e2e-mq`（真实 Kafka KRaft）：发布 → 回环消费（base64 逐字对账）→ partitions / offsets → 错误原文 → 协议契约（09 §8.28）；另由 `e2e-mq-security` 在真 `SASL_SSL` 监听上验证 PLAIN / SCRAM（证书现生成）+ 缺 CA、错密码、机制串用三类失败原文（09 §8.38） |
 | `mq.*` | `mq-mqtt` | `eclipse/paho.mqtt.golang`（官方） | ✅ CI `e2e-mq`（真实 Mosquitto）：retained 发布 → 回读 → 错误原文 → 协议契约；无 offset 语义如实退化为观测游标（09 §8.28）；另由 `e2e-mq-security` 验证 `username/password` 与匿名被拒（09 §8.38） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ 进程内真实 SSH+SFTP 单测（读写列删 / 截断 / root 越界 / host key pinning）+ CI `e2e-file`（atmoz/sftp 真 sshd）：三次真跑，run `46401497119` 十 job 全绿，并揪出路径语义 bug（`file-sftp` 0.2.1，09 §8.31） |
+| `http.*` | `http:raw` | 标准库 `net/http`（ADR-059） | ✅ CI `e2e-http`（`STRICT=1` 真跑）：`PASS: 14 / SKIP: 0 / N/A: 1`；另用公网真服务验认证与传输（Duende 的 `client_credentials` 令牌端点 + httpbingo 回显，09「HTTP OAuth2 真实验证」，ADR-065）；只属于具体产品的协议前置（Jenkins crumb / Nexus EULA / 401 语义）见 ADR-067 |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌（stdout 污染 → `PLUGIN_CRASHED`） |
 | `cache.*` | `cache-memory` | 进程内 KV（无外部依赖） | ✅ 首个非 db/mq/file 生态 kind，端到端实证「新 kind 接入无需改宿主/SDK」（ADR-041 元驱动）；换 Redis 后端仅改本插件。**注意语义**：loom 每次调用起独立进程（ADR-010），所以 `set` 之后另起一次 `get` 必然 `found:false`——它是扩展模型实证件，不是可用的缓存客户端（09 §8.49） |
 
@@ -120,17 +121,17 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 两条硬规则，agent 侧照做即可：
 
 - **数组恒为 `[]`**，永不是 `null`；
-- **二进制恒为 base64 字符串**（`file.open.data`、`mq.consume.messages[].key|value`）——把任意字节当文本直出会静默损坏成 U+FFFD，所以不做。
+- **二进制恒为 base64**（`file.open.data`、`mq.consume.messages[].key|value` 是 base64 **字符串**；`db.query` 行里的二进制值是 `{"$b64":"…"}` **对象**，与入参 `params` 同构）——把任意字节当文本直出会静默损坏成 U+FFFD，所以不做。
 
 
 ---
 
 ## 安装（发布产物）
 
-每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.4.4](https://github.com/waylondev/loom/releases/tag/v0.4.4)。
+每个 release 提供 `loom-<version>-<os>-<arch>.tar.gz`：**宿主 + 全部第一方插件**打进同一个包，另有 `SHA256SUMS.txt`。当前版本见 [Releases · v0.5.2](https://github.com/waylondev/loom/releases/tag/v0.5.2)。
 
 ```bash
-tar -xzf loom-0.4.4-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
+tar -xzf loom-0.5.2-linux-amd64.tar.gz        # Windows 用 tar -xzf 亦可（Win10+ 自带 tar）
 sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
 mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
 loom init                                      # 生成 $LOOM_HOME/config.yaml 骨架 + plugins/
@@ -139,7 +140,7 @@ loom version && loom status                    # 版本 / 注册状态（JSON �
 
 包内 `INSTALL.txt` 是同一条路径的离线副本。宿主是**纯净版**：不含任何协议实现，能力全部来自 `plugins/`。
 
-从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.4.4 linux arm64`。
+从源码构建：`make release`（当前平台）或 `bash scripts/release-package.sh 0.5.2 linux arm64`。
 
 ---
 

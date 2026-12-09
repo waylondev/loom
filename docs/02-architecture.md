@@ -1431,7 +1431,7 @@ instances:
   - `os.Root` 的替代用法（只查不解析）：已采用，见上。
   - `gofrs/flock`（`internal/audit` 的锁）：按 path 加锁，而我们锁的是已打开的 `*os.File` 描述符，语义不同，不换。
 - **代价**：root 内绝对软链的用户需要改成相对软链（失败信息是 `PATH_VIOLATION`，可定位）。代码量：`pathroot.go` 减少一条解析链（`resolveExisting` 及双形态比对全部删除）。
-- **验证**：`go test ./internal/pathroot -v`（11 项 + Fuzz seeds 全 PASS，含 `TestSymlinkEscape` / `TestSymlinkParentEscapeNewFile` / `TestCaseSensitivePrefix` / `TestAbsoluteSymlinkRejected`）；`GOWORK=off go test ./...` 宿主 8 包全绿；`bash scripts/acceptance-db.sh sqlite` 53 PASS。
+- **验证**：`go test ./internal/pathroot -v`（Linux 10 项 + Fuzz 1 项，Windows 追加 `TestCaseInsensitivePrefix` 共 11 项，全 PASS；含 `TestSymlinkEscape` / `TestSymlinkParentEscapeNewFile` / `TestAbsoluteSymlinkRejected` / `TestRootSymlinkAccepted`）；`GOWORK=off go test ./...` 宿主全部 9 包全绿；`bash scripts/acceptance-db.sh sqlite` 53 PASS（ADR-084 定稿并入后为 54，见 09 §8.62）。
 
 ## 6. 架构对需求的覆盖自查
 
@@ -1440,11 +1440,18 @@ instances:
 | N1 信封 | 单行 JSON + 字段集恒定；数组恒为 `[]`（ADR-030） |
 | N2 纯净 CLI | 单二进制；无服务/UI/Web；go-plugin 仅 localhost 回环 |
 | N3 默认极简 | ADR-085（撤销体积门禁）；依赖方向门禁 `scripts/check-host-deps.sh`（07 §4） |
-| N5 授权模型 | 目标系统授权（DB 账号/ACL/chroot）；loom 只做边界与传输（ADR-027） |
+| N4 授权归目标系统 | 不给 loom 造 ACL/白名单：授权在 DB 账号/ACL/chroot；loom 只做声明式边界与传输（05 §0，ADR-027） |
+| N5 宿主与插件都不做授权判定 | 没有 `policy` / `readonly` / `writable` 字段，也不按语句类型预判：宿主只透传、插件只转发（ADR-013、ADR-027；03 §4.2、05 §0） |
 | N6 故障隔离 | go-plugin 子进程；崩溃退避（04 §6） |
 | N7 跨平台 | 06 平台矩阵；CGO=0 由 ADR-003/ADR-024 的库选型保证 |
 | N8 DRY | ADR-007；宿主依赖方向断言：宿主 go.mod 里没有业务驱动（`scripts/check-host-deps.sh`） |
+| N9 凭据安全 | `internal/credentials`（`env:` / `file:` / `keyring:`，未启用 keyring 构建即明确报错，ADR-003）；信封/日志/审计脱敏（03 §2.4）；配置文件 0600（05 §3） |
+| N10 超时与控制 | 宿主侧 `--timeout`（默认 30s，可 per-command 覆盖）+ RPC 内携带 deadline；超时归 `TIMEOUT`(6) 且归属 host（ADR-010、ADR-077、ADR-078；权威定义 04 §6.4） |
+| N11 现代性（工程基线） | 07 全篇：`CGO_ENABLED=0` 三平台构建、`go vet` / 单测（ubuntu 加 `-race`）、fuzz 冒烟、`govulncheck`、发布 smoke（07 §4） |
+| N12 文档即契约 | 漂移由单测钉住，而不是靠自觉：`TestDocsConsistentWithTree` / `TestDocsBackendStatus` / `TestCapabilityCoverage` / `TestErrorCodeMatrix` / `TestWorkflowJobWiring`（07 §4） |
 | N13 能力声明二分 | ADR-013 + manifest 能力声明 + 宿主按声明装配（04 §4）；已声明即进入执行 |
+| N14 优雅退出与信号 | 命令执行中被信号打断 → `CANCELLED` 信封、退出码恒等；SIGTERM 停插件子进程、不留孤儿（03 §3.1 的 N14 中断语义表、ADR-010 的进程模型） |
+| N15 审计日志 | `internal/audit`：`audit.jsonl` 0600 + prev_hash 链 + 拒绝符号链接目标 + `loom audit verify`；审计是观测不是闸门（ADR-054 / ADR-058，05 §4.2） |
 | N16 错误原样保真 | ADR-028：`code` 表类别、`message` 原文透传 |
 | N17 Library-First | ADR-024 + ADR-085（唯一自研例外已撤销：宿主直接用官方 go-plugin 客户端） |
 

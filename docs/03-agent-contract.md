@@ -80,6 +80,12 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >
 > **二进制恒为 base64**：`result.data`（`file.open`）、`result.messages[].key` / `.value`（`mq.consume`）在 JSON 里是 **base64 字符串**（ADR-031）。这是唯一不损坏数据的选择——按 UTF-8 文本直出会把二进制静默换成 U+FFFD。要文本请自行 base64 解码。
 >
+> **`db` 的二进制值是对象，不是裸 base64**：`db.query` 行向量里的二进制列出成 `{"$b64":"AP+A/g=="}`（ADR-084），与入参 `params` 里的 `{"$b64":...}` 完全同构——读出的字节可以原样写回去。判据由插件侧给出（驱动自述类型是 BLOB/bytea/RAW 一类，**或**类型名缺失且字节不是合法 UTF-8），agent 只认形状：**值是一个只含 `$b64` 键的对象**就是字节，否则是普通值。`file.open` / `mq.consume` 仍是裸字符串（那两处的响应体本身就是一条字节流，没有歧义）。
+>
+> **`db.query` 出参带 `column_types`**（ADR-083）：与 `columns` **同序等长**的驱动自述类型名数组，取不到时是空串而不是省略——它是对结果的**说明**，不是取值判据（取值判据见上一条：形状自己说话）。
+>
+> **`db.query` / `db.write` 的入参 `params`**（ADR-082/084）：JSON 数组文本，元素按位置绑定 SQL 占位符；元素写 `{"$b64":"..."}` 时绑定成字节，其他形状按原样绑定。多带键、base64 非法、值不是字符串一律 `BAD_ARGUMENT`(2) 并给出正确口径——不静默猜。
+>
 > **可选字段**：`result` 子结构里带 `omitempty` 的字段（如 `file.open.trunc`/`offset`、`file.list.entries[].size`/`mod_time`）**缺省即零值**，`loom schema` 的 `required` 只列必然出现的键。信封**顶层**字段不受此规则影响——顶层永远齐全。
 >
 > **结果规模由语句/入参决定，不由宿主截断**：`db.query` 不设行数上限（要限制写 `LIMIT`，ADR-032）；
