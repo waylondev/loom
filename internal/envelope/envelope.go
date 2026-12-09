@@ -60,6 +60,35 @@ var (
 	emitted    bool
 )
 
+// stdout 默认指向进程 os.Stdout；库化嵌入（pkg/loomhost）与测试可以替换它。
+// 契约不变：无论指向谁，写的一定是"恰好一行 JSON 信封"。
+var (
+	outMu  sync.RWMutex
+	stdout io.Writer = os.Stdout
+)
+
+// SetOutput 替换信封输出目标，返回还原函数。
+//
+// 只给两类调用方用：① 库化嵌入（宿主被别人 import 时，信封不能直接写父进程 stdout）；
+// ② 同进程内重复执行命令树的测试。命令行走 CLI 路径时不需要动它。
+func SetOutput(w io.Writer) (restore func()) {
+	outMu.Lock()
+	prev := stdout
+	stdout = w
+	outMu.Unlock()
+	return func() {
+		outMu.Lock()
+		stdout = prev
+		outMu.Unlock()
+	}
+}
+
+func output() io.Writer {
+	outMu.RLock()
+	defer outMu.RUnlock()
+	return stdout
+}
+
 // recordExit 记录信封退出码（Emit 的唯一副作用之一）。
 func recordExit(code int) {
 	lastExitMu.Lock()
@@ -125,7 +154,7 @@ func normalize(env *Envelope) {
 func Emit(env *Envelope) {
 	normalize(env)
 	recordExit(env.ExitCode)
-	_ = Write(os.Stdout, env)
+	_ = Write(output(), env)
 }
 
 func jsonEscape(s string) string {

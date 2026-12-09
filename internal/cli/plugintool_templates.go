@@ -27,25 +27,26 @@ const (
 	phInvoke  = "{INVOKE}"
 )
 
-// goModTemplate 生成骨架 go.mod（module + require loom-sdk + replace 占位）。
+// goModTemplate 生成骨架 go.mod（module + 真实的 SDK 模块版本）。
 //
 // module 路径是占位（`example.com/...`）：作者发布自己的插件时改成自己的仓库路径。
-// SDK 已经是可 `go get` 的 module（ADR-056，tag `sdk/vX.Y.Z`），但骨架默认仍写
-// `v0.0.0` + 注释掉的 `replace` —— 因为 `plugin init` 在离线/仓库内也要能 build，
-// 不能默认依赖去 proxy 拉一个刚打的 tag；要直接依赖已发布版本时把 require 改成
-// `github.com/waylondev/loom/sdk v0.3.0` 并删掉 replace。
+//
+// **默认写真实版本而不是 v0.0.0**：SDK 是独立 module、按 `sdk/vX.Y.Z` 打 tag（ADR-056），
+// 新作者第一件事就是 `go mod tidy` —— 写成 v0.0.0 会让他先撞一次"模块找不到"再回来
+// 猜怎么改，这是脚手架自己制造的门槛。离线/仓库内开发才需要 replace，所以 replace
+// 留着但注释掉（本仓第一方插件正是靠它 + go.work 工作）。
 func goModTemplate(kind, driver string) string {
 	return strings.NewReplacer(phKind, kind, phDriver, driver, phSDKV, sdkVersionConst(),
 		"{GOVER}", goDirectiveVersion()).Replace(`module example.com/loom-plugin-{KIND}-{DRIVER}
 
 go {GOVER}
 
-require github.com/waylondev/loom/sdk v0.0.0
+require github.com/waylondev/loom/sdk v{SDKV}
 
-// SDK 的协议版本在 manifest 的 sdk_version 字段（{SDKV}）里声明；go.mod 的版本号
-// 只是占位。两种接法二选一：
-//   1) 依赖已发布的 SDK：把上面 require 改成 github.com/waylondev/loom/sdk v0.3.0
-//   2) 指向本机 SDK 目录（在 loom 仓库内开发可省略，go.work 会自动解析）：
+// SDK 走模块版本（tag sdk/v{SDKV}）。manifest 的 sdk_version 必须与本行版本一致：
+// 宿主用 SDK_VERSION 常量做握手，不一致即 PLUGIN_UNAVAILABLE/SDK_VERSION_MISMATCH(4)。
+//
+// 离线 / 在 loom 仓库内开发时改成本地目录（此时 require 的版本号只是为了满足语法）：
 // replace github.com/waylondev/loom/sdk => /path/to/loom/sdk
 `)
 }
