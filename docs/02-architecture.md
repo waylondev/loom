@@ -1492,6 +1492,16 @@ instances:
 - **验证**：`internal/cli/missing_instance_test.go`（兜底缺件 → 4 + hint + expected；有实例漏 `--instance` → 2 + `expected.instances=[fs1]`）；插件侧真机 21 项矩阵 21/21（db 8 项 / cache 3 / echo 1 / sys 2 / file 3 / 跨 kind 4），并复跑宿主 19/19、HTTP 15/15 + 8/8 无回归。
 - **不做**：不把 `cache:memory` 做成持久化（见决策 3）；不给 `db.query` 加总行数（见决策 2）；不统一 `file.rename` 的 `--from/--to` 与其它能力的 `--path`（参数名由插件 schema 自述，`expected.flags` 已能自纠）。
 
+### ADR-094 云主机起 Kafka 3.7 KRaft：发给新 topic 的首条消息必然失败、错误分类链被自己的包装截断
+
+- **背景**：接着 ADR-093，把 Kafka 3.7.0（KRaft 单节点，`process.roles=broker,controller`、`num.partitions=2`）就地起在 127.0.0.1:9092/9093——同样没有 docker、没有 root。12 项矩阵（`probe_kafka.py`）修后 12/12。矩阵覆盖 publish/consume 往返、通配不了的多分区语义、offsets 水位、组状态、带 key、16 KB 载荷、三类误用、死 broker。
+- **发现 1（`mq-kafka` 0.4.4，是真缺陷）**：**往一个还不存在的 topic 发第一条消息必然失败**（`GENERIC`(1) `[3] Unknown Topic Or Partition`），第二条就成功。根因：`publish` 在 `DialLeader` 之前先 `readPartitions` 选分区，把"读不到元数据"直接当错误返回——而 Kafka 客户端的正常行为是"先发一条，由 broker 按 `auto.create.topics.enable` 建 topic"。实测 broker（Kafka 3.7 默认 `auto.create.topics.enable=true`）在处理 metadata 请求时就会把 topic 建出来：一次失败的 publish 之后 `partitions` 立刻能看到 2 个分区。修：新增 `readPartitionsRaw`（错误保持原始 `kafka.Error`），publish 在 `UnknownTopicOrPartition` 上短窗重读 3 次（间隔 150 ms），之后仍失败才报错；不做"回退到 0 号分区硬发"的猜测——那会在 broker 关闭自动创建时把错误吞成一次假成功。实测：首条 publish 254–310 ms 成功（含一次 150 ms 重读），`offset=0`。
+- **发现 2（同一次修复里的通用坑）**：`readPartitions` 把驱动错误包成 `*types.PluginError`，而 `PluginError` **没有实现 `Unwrap`**，因此调用方写的 `errors.Is(err, kafka.UnknownTopicOrPartition)` 永远为假——"分类"这层包装一旦挡住原始错误，上层就没有办法再按具体码做决定。修法不是给 `PluginError` 加 `Unwrap`（那会把内部驱动细节泄进线协议的错误链，且跨进程本来只剩文本），而是在需要区分具体码的地方**留一条不经包装的读取路径**（`readPartitionsRaw`）。这条要记住：**"先分类再返回"的函数，无法被上层二次分类**。
+- **发现 3（`mq-kafka` 0.4.4）**：`mq.partitions` 对不存在的 topic 只回 `[3] Unknown Topic Or Partition: the request is for a topic or partition that does not exist on this broker`——Kafka 术语，agent 分不清"topic 还没建（可继续 publish 建出来）"和"broker 坏了"。修：3 号码换成人话 `topic 不存在（broker 上还没有这个 topic）: <topic>`，其余错误仍走 `fail()` 的分类（`CONNECT_FAILED` / `GENERIC`）。原码仍是 `GENERIC`(1)：查询一个不存在的 topic 确实没有结果，不该假装成功。
+- **实测确认的行为**：publish 回真实 `partition`/`offset` 且第二次起 offset 递增；consume 组路径跨分区取回同一 topic 的消息，载荷 base64 解码后逐字节相等（中文/emoji/换行）；空窗给 `messages=[]` + exit 0；`partitions` 两分区带 leader/replicas；`offsets` 按分区给 first/last/available；`groups` 给组状态与已提交 offset；带 key 的消息按 Murmur2 定点（同 key 落同一分区）；16 KB 载荷整份往返；缺 `--value` 与非法 `--wait` 都是 `BAD_ARGUMENT`(2)；死 broker `CONNECT_FAILED`(5) 带系统原文。
+- **两处判红是探针自己的错，不是代码缺陷（写在这里提醒"验收脚本也要对账"）**：① 矩阵拿 `messages[0].value` 直接和明文比，而 consume 的 `value` 是 base64（schema 已声明）——判据要先解码；② 16 KB 用例和前面的小消息共用同一 topic，组消费按最早 offset 先给出那条 23 字节的消息，"拿到的是哪条"变成碰运气——大载荷改用独立 topic。修完 12/12；这两条说明**矩阵红了先分清是产品还是判据**。
+- **留证未修**：`mq.consume` 出参 `value` 恒为 base64，而 `mq.publish` 入参是明文——不对称让 agent 每读一次消息都要自己解码（二进制安全是对的，但"UTF-8 可读内容"这条常路没有直给）；broker 关闭 `auto.create.topics.enable` 时首条仍会失败（此时失败是对的行为，未额外提示"该开关被关了"）；Kafka 的 SASL/TLS 没有真机覆盖。
+
 ### ADR-093 云主机就地起四个真后端：db.query 空 filter 直接报错、死端口被报成 TIMEOUT、redis 无行数上限
 
 - **背景（没有 docker 也没有 root，也要真跑）**：云主机是 Ubuntu 22.04、uid 1234、3 GB/2 核，没有 docker/podman。四个后端全部就地起在 127.0.0.1 的非常用端口：Redis 7.2.5（仓库现有的源码构建）、MongoDB 7.0.14（官方 tar）、MySQL 8.0.40（官方 minimal tar，缺的 `libaio.so.1` 用 `dpkg-deb -x` 解到本地前缀 + `LD_LIBRARY_PATH`）、PostgreSQL 16.4（源码 `./configure --without-readline --without-zlib` 编译，`initdb` + `pg_ctl`）。共 36 项矩阵（`probe_linux.py`），修后 36/36。

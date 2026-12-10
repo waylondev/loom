@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.4.3"
+	version    = "0.4.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -508,9 +508,20 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	// 这是 Kafka "同 key 有序"的前提，不能在插件里自研哈希，ADR-069）。
 	leaderPart := c.partition
 	if !c.partitionSet {
-		parts, perr := c.readPartitions(ctx, topic)
+		parts, perr := c.readPartitionsRaw(ctx, topic)
+		// 新 topic：Kafka 客户端的正常行为是"发一条让 broker 按
+		// auto.create.topics.enable 建"，而不是要求调用方先开 topic。实测 broker 在
+		// metadata 请求时就会建（一次失败的 publish 之后 topic 已在），所以这里给一个
+		// 短窗口重读，而不是让调用方的第一条消息必然失败。
+		for i := 0; i < 3 && errors.Is(perr, kafka.UnknownTopicOrPartition); i++ {
+			time.Sleep(150 * time.Millisecond)
+			parts, perr = c.readPartitionsRaw(ctx, topic)
+		}
 		if perr != nil {
-			return nil, perr
+			return nil, fail(types.ErrGeneric, perr)
+		}
+		if len(parts) == 0 {
+			return nil, types.E(types.ErrGeneric, "topic 无分区: "+topic)
 		}
 		ids := make([]int, 0, len(parts))
 		for _, p := range parts {
@@ -952,15 +963,27 @@ func offsetSpan(first, last int64) int64 {
 	return last - first
 }
 
-// readPartitions 读 topic 的分区元数据（一次连接）。
-func (c *conn) readPartitions(ctx context.Context, topic string) ([]kafka.Partition, error) {
+// readPartitionsRaw 只做"连上 + 读 metadata"，错误保持原样（kafka.Error）。
+// readPartitions 会把错误包成 PluginError，那层包装不带 Unwrap，errors.Is
+// 就此中断——需要区分 UnknownTopicOrPartition 这类具体码的调用方用这个。
+func (c *conn) readPartitionsRaw(ctx context.Context, topic string) ([]kafka.Partition, error) {
 	cl, err := c.dialer.DialContext(ctx, "tcp", c.brokers[0])
 	if err != nil {
-		return nil, fail(types.ErrConnectFailed, err)
+		return nil, connErr(err)
 	}
 	defer cl.Close()
-	parts, perr := cl.ReadPartitions(topic)
+	return cl.ReadPartitions(topic)
+}
+
+// readPartitions 读 topic 的分区元数据（一次连接）。
+func (c *conn) readPartitions(ctx context.Context, topic string) ([]kafka.Partition, error) {
+	parts, perr := c.readPartitionsRaw(ctx, topic)
 	if perr != nil {
+		// Kafka 的 "[3] Unknown Topic Or Partition" 是术语，agent 读不出"是 topic
+		// 还没建还是 broker 坏了"。这里换成人话，其余仍走 fail 的分类。
+		if errors.Is(perr, kafka.UnknownTopicOrPartition) {
+			return nil, types.E(types.ErrGeneric, "topic 不存在（broker 上还没有这个 topic）: "+topic)
+		}
 		return nil, fail(types.ErrGeneric, perr)
 	}
 	if len(parts) == 0 {
