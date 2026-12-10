@@ -2,6 +2,16 @@
 
 ## 未发布
 
+### 云主机起 Kafka 3.7 KRaft：发给新 topic 的首条消息必然失败、错误分类被自己的包装截断（2026-12-10，ADR-094）
+
+同一台云主机（无 docker、无 root）把 Kafka 3.7.0 KRaft 单节点就地起在 127.0.0.1:9092/9093，12 项矩阵修后 12/12。
+
+- **`mq-kafka` 0.4.4**：① 往新 topic 发第一条消息必然 `GENERIC`(1) `[3] Unknown Topic Or Partition`，第二条才成功——`publish` 在 `DialLeader` 前先读分区元数据并把读不到当错误。改为 `readPartitionsRaw` 保留原始 `kafka.Error`，遇 3 号码短窗重读 3 次 ×150 ms（broker 在 metadata 请求时就按 `auto.create.topics.enable` 建 topic，实测如此），首条 254–310 ms 成功。不做"回退 0 号分区硬发"——关闭自动创建时会吞成假成功。② `mq.partitions` 对不存在的 topic 回 `[3] Unknown Topic Or Partition` 术语，换成"topic 不存在（broker 上还没有这个 topic）"。
+- **通用坑**：`readPartitions` 把错误包成 `*types.PluginError`，而它没有 `Unwrap`，上层的 `errors.Is(err, kafka.UnknownTopicOrPartition)` 永远为假——**先分类再返回的函数，无法被上层二次分类**；需要二次判断的地方必须留一条不经包装的读取路径。
+- **实测确认**：publish 回真实 partition/offset 且递增、跨分区组消费、载荷逐字节相等（中文/emoji/换行）、空窗 `messages=[]`+exit 0、两分区带 leader、offsets 水位、组状态、带 key 定点、16 KB 往返、`BAD_ARGUMENT`(2) 两类、死 broker `CONNECT_FAILED`(5)。
+- **判红两处是矩阵自己的错**：consume 的 `value` 是 base64（schema 已声明）而判据按明文比；16 KB 用例与前面的小消息共用 topic，组消费先给出那条 23 字节的。改成"解码后比对" + 大载荷独立 topic 后 12/12。
+- **留证未修**：`mq.consume` 出参恒 base64 而 `mq.publish` 入参是明文（二进制安全但常路要 agent 自己解码）；broker 关闭自动创建时首条仍失败且未提示该开关；SASL/TLS 无真机覆盖。
+
 ### 云主机就地起四个真后端：空 filter 直接报错、死端口报 TIMEOUT、redis 无行数上限（2026-12-10，ADR-093）
 
 云主机没有 docker 也没有 root，四个后端就地起在 127.0.0.1：Redis 7.2.5（源码构建）、MongoDB 7.0.14、MySQL 8.0.40（官方 minimal tar + 本地 libaio）、PostgreSQL 16.4（源码编译）。36 项矩阵修后 36/36。

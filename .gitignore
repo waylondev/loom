@@ -3,6 +3,12 @@
 loom-plugin-*.exe
 # 插件目录里的本地构建产物（Taskfile 的 <driver>.exe，与 plugin.yaml 同级）
 /plugins/*/*.exe
+# Linux/macOS 上同一批产物没有 .exe 后缀：宿主、go-plugin 前缀产物，以及 go build
+# 在包目录里留下的 <包名>。新增裸产物时补一行，别让 git status 一堆噪声。
+/loom
+loom-plugin-*
+/plugins/db-redis/db-redis
+/plugins/mq-kafka/mq-kafka
 *.dll
 *.so
 *.dylib
