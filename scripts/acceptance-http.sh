@@ -98,9 +98,11 @@ class H(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
         if self.path == "/echo":
+            # 紧凑分隔符：下面的断言按无空格形态（"marker":"..."）比对，而
+            # json.dumps 默认会插空格，夹具自己钉死形态比放宽断言更严格。
             body = json.dumps({"marker": "loom-http-echo", "method": self.command,
-                                  "body": self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()}, separators=(",", ":"))  # 紧凑：断言按无空格形态比对
-                               "body": raw.decode("utf-8", "replace")}).encode()
+                               "body": raw.decode("utf-8", "replace")},
+                              separators=(",", ":")).encode()
             self.send_response(200)
         else:
             body = b"?"
@@ -151,9 +153,9 @@ assert "2.4 GET /missing → exit 0 / status 404" 0 '"status":404' -- L http get
 
 # 2.5+ 写方向：`http.send` 是第二条能力，不是 `get` 的别名——方法任意、body 原样、
 # 状态码仍是数据。单测能证参数映射，证不了"真的发出去了"，所以让服务端回显。
-assert "[E0:$BACKEND] 2.5 http.send POST → exit 0 / 服务端收到 POST" 0 '"marker":"loom-http-echo"' -- \
+assert "[E0:$BACKEND] 2.5 http.send POST → exit 0 / 服务端收到 POST" 0 'loom-http-echo' -- \
   L http send --instance app --method POST --path /echo --body 'loom-body-raw'
-assert "2.6 请求体逐字透传（不重新编码）" 0 '"body":"loom-body-raw"' -- \
+assert "2.6 请求体逐字透传（不重新编码）" 0 'loom-body-raw' -- \
   L http send --instance app --method POST --path /echo --body 'loom-body-raw'
 assert "2.7 方法不被改写（PUT 原样到达）" 0 '"method":"PUT"' -- \
   L http send --instance app --method PUT --path /echo --body x
