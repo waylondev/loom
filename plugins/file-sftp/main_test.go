@@ -184,7 +184,7 @@ func TestSFTPRoundTrip(t *testing.T) {
 	if string(data) != "hello sftp" {
 		t.Errorf("data=%q", data)
 	}
-	if rd["trunc"].(bool) {
+	if rd["truncated"].(bool) {
 		t.Error("must not truncate")
 	}
 
@@ -230,8 +230,8 @@ func TestSFTPTruncate(t *testing.T) {
 	}
 	rd := rdres.(map[string]any)
 	data, _ := base64.StdEncoding.DecodeString(rd["data"].(string))
-	if string(data) != "0123" || !rd["trunc"].(bool) {
-		t.Fatalf("data=%q trunc=%v", data, rd["trunc"])
+	if string(data) != "0123" || !rd["truncated"].(bool) {
+		t.Fatalf("data=%q truncated=%v", data, rd["truncated"])
 	}
 }
 
@@ -270,7 +270,7 @@ func TestSFTPOffsetPagination(t *testing.T) {
 		}
 		data, _ := base64.StdEncoding.DecodeString(rd["data"].(string))
 		got = append(got, data...)
-		if !rd["trunc"].(bool) {
+		if !rd["truncated"].(bool) {
 			break
 		}
 		off += int64(len(data))
@@ -521,3 +521,4 @@ func TestSFTPRootIsSubdirOfSessionCwd(t *testing.T) {
 		t.Error("root 之外的路径应当被拒绝")
 	}
 }
+

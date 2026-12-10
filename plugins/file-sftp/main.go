@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.2.2"
+	version    = "0.3.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -386,12 +386,24 @@ func (i *impl) open(ctx context.Context, instanceID string, params map[string]an
 		return nil, fsErr("read", p, rerr)
 	}
 	res := map[string]any{"offset": offset}
+	// 文件总字节数（Stat 与本次 Open 共用同一会话，代价是一次 stat，不额外建连接）。
+	// agent 只看信封就要能算"还差多少"，不必再发一次 file.stat。
+	var total int64 = -1
+	if st, serr := f.Stat(); serr == nil {
+		total = st.Size()
+	}
+	res["bytes_total"] = total
 	if int64(len(buf)) > limit {
 		res["data"] = base64.StdEncoding.EncodeToString(buf[:limit])
-		res["trunc"] = true
+		res["truncated"] = true
+		// 与 http/db 同一标准（ADR-090/091）：截断必须自己说出来，并给出取全量的办法。
+		res["warnings"] = []string{fmt.Sprintf(
+			"内容被截断：本次只返回 offset=%d 起的 %d 字节（max_bytes=%d），文件共 %d 字节；"+
+				"提高 --max-bytes 或按 offset=%d 继续翻页（单次上限 16 MiB）",
+			offset, limit, limit, total, offset+limit)}
 	} else {
 		res["data"] = base64.StdEncoding.EncodeToString(buf)
-		res["trunc"] = false
+		res["truncated"] = false
 	}
 	return res, nil
 }
@@ -705,9 +717,11 @@ func manifestJSON() manifest {
 				"properties": {
 					"offset": { "type": "integer" },
 					"data":   { "type": "string", "description": "base64 编码的文件内容块" },
-					"trunc":  { "type": "boolean" }
+					"truncated": { "type": "boolean", "description": "还有后续字节未返回时为 true（与 http/db 同名同义，ADR-091）" },
+					"bytes_total": { "type": "integer", "description": "文件总字节数（与本次 Open 同会话 Stat 得到）；-1 表示 Stat 失败、大小未知" },
+					"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述，由宿主提升到信封 warnings 并从 result 摘除（ADR-090）" }
 				},
-				"required": ["offset", "data", "trunc"]
+				"required": ["offset", "data", "truncated", "bytes_total"]
 			}`),
 			"file.write": json.RawMessage(`{
 				"type": "object",
@@ -751,3 +765,4 @@ func manifestJSON() manifest {
 		},
 	}
 }
+
