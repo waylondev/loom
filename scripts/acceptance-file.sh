@@ -104,7 +104,7 @@ assert "2.4 file.open 读回 base64" 0 '"data":"aGVsbG8tc2Z0cA=="' -- \
   L file open --instance app --path sub/hello.txt
 # 2.5/2.6 分块读：max-bytes=4 拿到 4 字节且 trunc=true；offset=4 续读剩余且 trunc=false。
 # 这两条一起证明"大文件靠 offset 翻页读完"（ADR-033）在真服务端成立，而不是靠默认 1MB 一次读全。
-assert "2.5 open max-bytes=4 → trunc=true" 0 '"trunc":true' -- \
+assert "2.5 open max-bytes=4 → truncated=true" 0 '"truncated":true' -- \
   L file open --instance app --path sub/hello.txt --max-bytes 4
 assert "2.6 open offset=4 续读尾巴 → trunc=false" 0 '"data":"by1zZnRw"' -- \
   L file open --instance app --path sub/hello.txt --offset 4 --max-bytes 100

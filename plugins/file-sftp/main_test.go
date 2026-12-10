@@ -521,4 +521,3 @@ func TestSFTPRootIsSubdirOfSessionCwd(t *testing.T) {
 		t.Error("root 之外的路径应当被拒绝")
 	}
 }
-

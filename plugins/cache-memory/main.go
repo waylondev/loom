@@ -192,5 +192,3 @@ func main() {
 		"*": &impl{store: map[string]any{}},
 	})
 }
-
-
