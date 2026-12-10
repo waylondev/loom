@@ -879,11 +879,14 @@ jobs:
           set -euo pipefail
           # 只等端口；"TCP 通"不等于"实例可查询"，真正的就绪判断在脚本的 1.x 循环里。
           docker run -d --name loom-oracle -p 1521:1521 -e ORACLE_PASSWORD=loompass gvenzl/oracle-free:23-slim
-          for i in $(seq 1 60); do
-            if (echo > /dev/tcp/127.0.0.1/1521) >/dev/null 2>&1; then echo "oracle port open ($i)"; exit 0; fi
+          # 窗口 300s：runner 上首次拉取并启动 oracle-free 镜像实测约 160–200s
+          # （#177/#178 在 120s 处超时，日志显示 50s 后才 "ALTER DATABASE OPEN"）。
+          # 这里的等待是环境就绪，不是产品行为；窗口太短会把"镜像冷启动慢"判成红。
+          for i in $(seq 1 150); do
+            if (echo > /dev/tcp/127.0.0.1/1521) >/dev/null 2>&1; then echo "oracle port open ($((i*2))s)"; exit 0; fi
             sleep 2
           done
-          echo "::error::oracle 1521 未在 120s 内监听"
+          echo "::error::oracle 1521 未在 300s 内监听"
           docker logs loom-oracle || true
           exit 1
 
