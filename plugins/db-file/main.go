@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.1"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -122,6 +122,25 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 // （ADB 侧"我确实要全量"的意图必须能被表达）。
 const defaultMaxRows = 1000
 
+// effectiveMaxBytes：结果字节上限，缺省 0=不限（ADR-097）。
+func effectiveMaxBytes(params map[string]any) int {
+	if _, ok := params["max_bytes"]; ok {
+		return intParam(params, "max_bytes")
+	}
+	return 0
+}
+
+// appendWarning 追加一条 warnings（不覆盖已有原因）。
+func appendWarning(out map[string]any, msg string) {
+	if w, ok := out["warnings"]; ok {
+		if list, ok2 := w.([]string); ok2 {
+			out["warnings"] = append(list, msg)
+			return
+		}
+	}
+	out["warnings"] = []string{msg}
+}
+
 // effectiveMaxRows 区分"没给"与"显式给 0"：前者落到默认上限，后者不限。
 func effectiveMaxRows(params map[string]any) int {
 	if _, ok := params["max_rows"]; ok {
@@ -136,8 +155,8 @@ func effectiveMaxRows(params map[string]any) int {
 // 首个结果集占顶层字段（形状与单语句时完全一致，向后兼容），
 // 多于一组时另附 result_set_count / result_sets（按语句顺序）。
 // maxRows>0 时每组建满即停并标注 truncated=true（ADR-061，显式翻页而非静默截断）。
-func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
-	first, err := readResultSet(rows, maxRows)
+func rowsToResult(rows *sql.Rows, maxRows, maxBytes int) (map[string]any, error) {
+	first, err := readResultSet(rows, maxRows, maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +165,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	// 把首组也塞进数组会与顶层字段自引用（同一 map 出现两次）。
 	sets := []any{}
 	for rows.NextResultSet() {
-		s, rerr := readResultSet(rows, maxRows)
+		s, rerr := readResultSet(rows, maxRows, maxBytes)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -163,7 +182,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 }
 
 // readResultSet 读**当前**一组结果集（调用前 Rows 已定位到该组）。
-func readResultSet(rows *sql.Rows, maxRows int) (map[string]any, error) {
+func readResultSet(rows *sql.Rows, maxRows, maxBytes int) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -171,6 +190,8 @@ func readResultSet(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	ctypes := columnTypes(rows)
 	out := map[string]any{"columns": cols, "rows": []any{}, "column_types": ctypes}
 	truncated := false
+	used := 0
+	byteCut := false
 	for rows.Next() {
 		if maxRows > 0 && len(out["rows"].([]any)) >= maxRows {
 			truncated = true
@@ -188,18 +209,29 @@ func readResultSet(rows *sql.Rows, maxRows int) (map[string]any, error) {
 		for j, v := range raw {
 			row[j] = norm(v, types.ColumnTypeName(ctypes, j))
 		}
+		rb := types.RowBytes(row)
+		if maxBytes > 0 && used+rb > maxBytes {
+			byteCut = true
+			break
+		}
+		used += rb
 		out["rows"] = append(out["rows"].([]any), row)
 	}
 	out["row_count"] = len(out["rows"].([]any))
-	out["truncated"] = truncated
+	out["truncated"] = truncated || byteCut
 	out["row_limit"] = maxRows
+	if byteCut {
+		appendWarning(out, fmt.Sprintf(
+			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
+			maxBytes, out["row_count"], used))
+	}
 	if truncated {
 		// 与 http 插件同一标准（ADR-090/091）：截断必须自己说出来，且说清"下一步怎么办"。
 		// 宿主会把 result.warnings 提升到信封 warnings（ADR-090），agent 只看信封即可。
 		// 这里**不**再补一次 COUNT：那等于对任意 SQL 再执行一次，代价与副作用都不可控。
-		out["warnings"] = []string{fmt.Sprintf(
+		appendWarning(out, fmt.Sprintf(
 			"结果被截断：只返回前 %d 行（max_rows=%d），还有后续行未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限。",
-			maxRows, maxRows)}
+			maxRows, maxRows))
 	}
 	return out, nil
 }
@@ -296,7 +328,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	defer rows.Close()
-	res, rerr := rowsToResult(rows, effectiveMaxRows(params))
+	res, rerr := rowsToResult(rows, effectiveMaxRows(params), effectiveMaxBytes(params))
 	if rerr != nil {
 		return nil, types.E(types.ErrGeneric, rerr.Error())
 	}
@@ -507,6 +539,7 @@ func buildManifest() manifest {
 						"properties": {
 							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
 								"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
+								"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。大文本列会撑爆信封，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
 							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false

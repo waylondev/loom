@@ -2,6 +2,12 @@
 
 ## 未发布
 
+- **db 族新增 `--max-bytes`（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞大文本/JSONB 列时形同无上限（实测 500 KB 单格、信封 500,279 B、`truncated:false`）。pg/mysql/file/redis/mongo（含 mongo `db.aggregate`）统一加字节预算，缺省 `0`=不限；超预算即停并写 `truncated=true` + `warnings`，单行本身超预算时返回 0 行而不是越界。共用 `sdk/types.BudgetRows`，不新增统一输出层。
+- **审计不再记载荷原值（ADR-098）**：`detail` 里 `params`/`documents`/`update`/`value`/`content` 只写 `<payload N bytes>`；`sql`/`command`/`key`/`path` 等意图字段照常记录。根因是形态脱敏认不出任意 token（`S3cr3t-…` 原样落盘）。
+- **验收：公网对端断言加重试（`assert_net`）**：同一断言重试 3 次，仍 `CONNECT_FAILED` 才记 `SKIP`（环境），其它错误照常 `FAIL`。三轮复跑中 MQTT 第 3 轮 2 条 `CONNECT_FAILED` 首次触发该分支。
+- **业务场景 S4**：大字段不撑爆上下文（无上限复现 500 KB → 加预算 590 B、`truncated=true`、warnings 自述、部分行保留 3/5）。
+- 插件版本：db-postgres/db-mysql 0.1.6、db-file 0.1.2、db-mongo 0.1.3、db-redis 0.6.1。
+
 - **宿主 0.5.3：能力名拼错时的建议改为两条纯结构规则**（`internal/cli/root.go` / `dynamic.go`）：编辑距离最近（`qery` → `query`）与唯一前缀（`q` → `query`）。**不维护任何别名表**——命令树就是能力名（`db.query` → `loom db query`），加别名会让宿主变胖且要长期维护；代价是 `db exec` 这类"同义词幻觉"仍然只落到 `expected.commands` 全清单，不猜。
 - **`echo` 的 `BAD_ARGUMENT` 补 `hint`**：此前只有一句自然语言，是全项目唯一一条"缺少必填参数却不给修正位"的错误（03 §3.2 要求给得出下一步就别让调用方猜）。
 - **`http` 0.3.2：`bytes_total=-1` 自己说出来**：对端未声明长度（chunked）时加一条 `warnings`（"本次实际收到 N 字节，见 size"）。`size`（本次收到）与 `bytes_total`（整份长度，未知为 -1）并列时最容易读错，按 ADR-090 的老规矩不猜、说清楚。

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -239,7 +239,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, queryErr("find", err)
 	}
-	return drain(ctx, cur, maxRows)
+	return drain(ctx, cur, maxRows, effectiveMaxBytes(params))
 }
 
 // aggregate 把 pipeline 逐段原样交给服务端（插件不解释阶段名、不改写）。
@@ -257,16 +257,18 @@ func (i *impl) aggregate(ctx context.Context, instanceID string, params map[stri
 	if err != nil {
 		return nil, queryErr("aggregate", err)
 	}
-	return drain(ctx, cur, maxRows)
+	return drain(ctx, cur, maxRows, effectiveMaxBytes(params))
 }
 
 // drain 把游标读成信封形状：documents/document_count/truncated。
 //
 // documents 恒为数组（空结果集是 []，不是 null）——数组恒为数组（04 §4.2）。
-func drain(ctx context.Context, cur *mongo.Cursor, maxRows int) (map[string]any, error) {
+func drain(ctx context.Context, cur *mongo.Cursor, maxRows, maxBytes int) (map[string]any, error) {
 	defer cur.Close(ctx)
 	docs := []any{}
 	truncated := false
+	used := 0
+	byteCut := false
 	for cur.Next(ctx) {
 		if maxRows > 0 && len(docs) >= maxRows {
 			truncated = true
@@ -276,17 +278,38 @@ func drain(ctx context.Context, cur *mongo.Cursor, maxRows int) (map[string]any,
 		if err := cur.Decode(&m); err != nil {
 			return nil, queryErr("decode", err)
 		}
-		docs = append(docs, norm(m))
+		d := norm(m)
+		db := types.ValueBytes(d)
+		if maxBytes > 0 && used+db > maxBytes {
+			byteCut = true
+			break
+		}
+		used += db
+		docs = append(docs, d)
 	}
 	if err := cur.Err(); err != nil {
 		return nil, queryErr("cursor", err)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"documents":      docs,
 		"document_count": len(docs),
-		"truncated":      truncated,
+		"truncated":      truncated || byteCut,
 		"row_limit":      maxRows,
-	}, nil
+	}
+	if byteCut {
+		out["warnings"] = []string{fmt.Sprintf(
+			"结果按字节上限截断：--max-bytes=%d，已返回 %d 个文档 / 约 %d 字节（ADR-097）",
+			maxBytes, len(docs), used)}
+	}
+	return out, nil
+}
+
+// effectiveMaxBytes：结果字节上限，缺省 0=不限（ADR-097）。
+func effectiveMaxBytes(params map[string]any) int {
+	if _, ok := params["max_bytes"]; ok {
+		return intParam(params, "max_bytes")
+	}
+	return 0
 }
 
 // write 按 op 分发到驱动的写原语；affected 取驱动回报的真实计数。
@@ -747,7 +770,8 @@ func buildManifest() manifest {
 					"filter":     { "type": "object", "description": "查询条件（JSON 对象文本；缺省 {} = 全部）" },
 					"projection": { "type": "object", "description": "投影（JSON 对象文本，如 {\"a\":1,\"_id\":0}）" },
 					"sort":       { "type": "object", "description": "排序（JSON 对象文本，如 {\"n\":-1}）" },
-					"max_rows":   { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的文档数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不静默截断（ADR-087）" }
+					"max_rows":   { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的文档数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不静默截断（ADR-087）" },
+					"max_bytes":  { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按文档累计）；缺省 0=不限，截断时 truncated=true 且 warnings 说明原因（ADR-097）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -758,7 +782,8 @@ func buildManifest() manifest {
 					"collection": { "type": "string", "description": "集合名（管道第一阶段的输入集合）" },
 					"database":   { "type": "string", "description": "库名（缺省取 instance.config.database）" },
 					"pipeline":   { "type": "array", "items": { "type": "object" }, "description": "聚合管道：每个元素是一个阶段对象（JSON 文本，--pipeline 可重复）；插件不解释阶段名，原样下发" },
-					"max_rows":   { "type": "integer", "minimum": 0, "description": "最多返回的文档数（0=不限）；达到上限时 truncated=true" }
+					"max_rows":   { "type": "integer", "minimum": 0, "description": "最多返回的文档数（0=不限）；达到上限时 truncated=true" },
+					"max_bytes":  { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按文档累计）；缺省 0=不限，截断时 truncated=true 且 warnings 说明原因（ADR-097）" }
 				},
 				"additionalProperties": false
 			}`),

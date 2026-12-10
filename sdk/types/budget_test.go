@@ -1,0 +1,60 @@
+package types
+
+import "testing"
+
+func TestValueBytes(t *testing.T) {
+	if ValueBytes(nil) != 4 {
+		t.Fatalf("null 应算 4 字节")
+	}
+	if ValueBytes("abc") != 5 {
+		t.Fatalf("字符串应算 len+2")
+	}
+	if ValueBytes([]byte("abcd")) != 4 {
+		t.Fatalf("二进制按长度")
+	}
+	if ValueBytes(12) != 2 {
+		t.Fatalf("数字按 fmt.Sprint 长度")
+	}
+}
+
+func TestRowBytes(t *testing.T) {
+	r := []any{"abcdefgh", 42}
+	// 1(逗号) + 10 + 2 = 13
+	if got := RowBytes(r); got != 13 {
+		t.Fatalf("RowBytes=%d want 13", got)
+	}
+}
+
+func TestBudgetRows(t *testing.T) {
+	rows := []any{
+		[]any{"1111"},
+		[]any{"2222"},
+		[]any{"3333"},
+	}
+	// 每行 6 字节（无逗号）；预算 15 → 保留前 2 行（12 ≤ 15），第 3 行会到 18
+	got, used, cut := BudgetRows(rows, 15)
+	if len(got) != 2 || !cut || used != 12 {
+		t.Fatalf("len=%d used=%d cut=%v", len(got), used, cut)
+	}
+	// 预算 0 = 不限
+	got2, _, cut2 := BudgetRows(rows, 0)
+	if len(got2) != 3 || cut2 {
+		t.Fatalf("maxBytes=0 应不限")
+	}
+	// 第一行就超预算 → 返回 0 行且标记被裁（不能"为了凑够一行"越界）
+	got3, _, cut3 := BudgetRows(rows, 5)
+	if len(got3) != 0 || !cut3 {
+		t.Fatalf("首行超预算应返回 0 行")
+	}
+}
+
+func TestBudgetRowsDocuments(t *testing.T) {
+	docs := []any{
+		map[string]any{"a": "x"},
+		map[string]any{"b": "yyyy"},
+	}
+	got, _, cut := BudgetRows(docs, 10)
+	if !cut || len(got) != 1 {
+		t.Fatalf("documents 预算裁剪失败: len=%d cut=%v", len(got), cut)
+	}
+}

@@ -1033,6 +1033,19 @@ func hasCapStr(list []string, s string) bool {
 	return false
 }
 
+// payloadKeys 是"值是数据、不是意图"的入参键：审计只记长度，不记原值（05 §3.3）。
+// 为什么按键名而不按取值形态：`params=["abc123"]` 里 abc123 是不是密钥，宿主无法判断；
+// 而 audit 层的 sanitize 只能认 `sk-`/`password=`/Bearer/JWT 这些**形态**，认不出的就明文落盘。
+// 宁可少记一点取证信息，也不把任意凭据写进一个会被收集/上传的文件。
+// 清单刻意很小且只增不改语义：多一个键 = 多一条"这个键的值不进审计"的承诺。
+var payloadKeys = map[string]bool{
+	"params":    true, // SQL 绑定参数（值侧全是数据）
+	"documents": true, // mongo insert 文档
+	"update":    true, // mongo update 文档
+	"value":     true, // cache/mq 的载荷
+	"content":   true, // file write 的内容
+}
+
 // capabilityDetail 生成审计 detail 摘要（写能力记录参数键值，脱敏由 audit 层做）。
 func capabilityDetail(capability string, params map[string]any) string {
 	keys := make([]string, 0, len(params))
@@ -1042,7 +1055,12 @@ func capabilityDetail(capability string, params map[string]any) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+"="+fmt.Sprint(params[k]))
+		v := fmt.Sprint(params[k])
+		if payloadKeys[k] {
+			parts = append(parts, fmt.Sprintf("%s=<payload %d bytes>", k, len([]byte(v))))
+			continue
+		}
+		parts = append(parts, k+"="+v)
 	}
 	return capability + " " + joinKV(parts)
 }

@@ -7,6 +7,7 @@
 #   S1 DB 数据整理：改完顺手校验（多结果集，ADR-095 的直接用处）
 #   S2 Redis 排查：SCAN 找 key → TYPE/长度定位"谁在吃内存"
 #   S3 Kafka 日志排查：错误日志按组消费 → base64 解码 → 用 partition/offset 定位来源
+#   S4 大字段不撑爆上下文：`SELECT *` 撞 500KB 列 → --max-bytes 生效且自述（ADR-097）
 #
 # 验收记录与判据说明见 docs/09-acceptance.md「业务场景验收」；信封形状见 03 §2.3。
 #
@@ -17,6 +18,7 @@ LOOM=${LOOM:-./loom}
 MY=${LOOM_SCENARIO_MYSQL:-my}
 RD=${LOOM_SCENARIO_REDIS:-rds}
 KF=${LOOM_SCENARIO_KAFKA:-kfk}
+PG=${LOOM_SCENARIO_PG:-pg}
 PASS=0; FAIL=0; SKIP=0
 ok()   { echo "  PASS  $1"; PASS=$((PASS+1)); }
 bad()  { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
@@ -67,7 +69,16 @@ else
   "$LOOM" db query -i "$RD" --sql "SADD sc:big$MEMBERS" >/dev/null 2>&1
   "$LOOM" db query -i "$RD" --sql "HSET sc:small a 1 b 2 c 3" >/dev/null 2>&1
 
-  KEYS=$("$LOOM" db query -i "$RD" --sql "SCAN 0 MATCH sc:* COUNT 100" | j '" ".join(str(r[1]) for r in d["result"]["rows"] if len(r)>1 and str(r[1]).startswith("sc:"))')
+  # SCAN 是按 COUNT 分块的**无保证**枚举：单次调用可能一个都没匹配到（首跑就这样红过）。
+  # 真实的 agent 用法也是"拿着游标循环到 0"——所以这里照那个用法写，而不是调大 COUNT 蒙过去。
+  KEYS=""; CUR="0"
+  for _ in $(seq 1 40); do
+    OUT=$("$LOOM" db query -i "$RD" --sql "SCAN $CUR MATCH sc:* COUNT 100") || break
+    # 信封形状（实测）：rows[0] = [游标]，rows[1] = [key...]；列名是 value/value2。
+    BATCH=$(printf '%s' "$OUT" | j '"%s|%s" % (d["result"]["rows"][0][0] if d["result"]["rows"] else 0, " ".join(str(k) for k in (d["result"]["rows"][1] if len(d["result"]["rows"]) > 1 else []) if str(k).startswith("sc:")))')
+    CUR=${BATCH%%|*}; KEYS="$KEYS ${BATCH#*|}"
+    [ "$CUR" = "0" ] && break
+  done
   echo "  keys=$KEYS"
   BIG=$("$LOOM" db query -i "$RD" --sql "SCARD sc:big" | j 'd["result"]["rows"][0][0]')
   SMALL=$("$LOOM" db query -i "$RD" --sql "HLEN sc:small" | j 'd["result"]["rows"][0][0]')
@@ -104,6 +115,40 @@ print(len({m["partition"] for m in d["result"]["messages"]}))
   echo "  NOTE  S3 三条消息分布在 $PARTS 个分区（key 不同 → 分区不同属正常；同 key 才定点）"
   NEXT=$(echo "$COUT" | j 'd["result"]["next_offset"]')
   [ -n "$NEXT" ] && ok "S3 next_offset=$NEXT（可续读的游标在信封里）" || bad "S3 缺 next_offset"
+fi
+
+echo
+echo "== S4 大字段不撑爆上下文（ADR-097 的字节上限） =="
+# 真实场景：`SELECT *` 撞上一个 500 KB 的 JSON/日志列。行数上限（1000）挡不住体积，
+# agent 拿到的信封会涨到 MB 级，上下文直接爆掉。判据只看信封字段，不看人肉目测。
+if ! probe "$PG"; then
+  skip "S4 postgres($PG) 不可用"
+else
+  BIG=$("$LOOM" db query -i "$PG" --sql "SELECT repeat('x',500000) AS big")
+  B1=$(printf '%s' "$BIG" | j 'len(json.dumps(d))' 2>/dev/null || true)
+  if [ -z "$B1" ]; then
+    bad "S4 取大字段失败"
+  else
+    # 未加预算时信封确实是大到危险——这是缺陷的证据，不是通过项。
+    [ "$B1" -gt 400000 ] && ok "S4 无上限时信封 ${B1}B（复现：500KB 单格）" || bad "S4 无上限信封只 ${B1}B，复现失败"
+    CUT=$("$LOOM" db query -i "$PG" --sql "SELECT repeat('x',500000) AS big" --max-bytes 20000)
+    CSIZE=$(printf '%s' "$CUT" | j 'len(json.dumps(d))')
+    TR=$(printf '%s' "$CUT" | j 'd["result"]["truncated"]')
+    NW=$(printf '%s' "$CUT" | j 'len(d["warnings"])')
+    # 一行都放不下时返回 0 行，但必须**说出来**：truncated=true + warnings≥1。
+    [ "$CSIZE" -lt 30000 ] && ok "S4 --max-bytes=20000 → 信封 ${CSIZE}B（不再是 MB 级）" || bad "S4 加了预算信封仍 ${CSIZE}B"
+    [ "$TR" = "True" ] && ok "S4 truncated=true（不静默截断）" || bad "S4 truncated=$TR"
+    [ "$NW" -ge 1 ] && ok "S4 warnings 自述原因（条数 $NW）" || bad "S4 缺 warnings"
+  fi
+  # 大字段 + 多行：能装下的行要留下，装不下的行要停住（不是全部丢掉）。
+  PART=$("$LOOM" db query -i "$PG" --sql "SELECT g, repeat('y',100) AS v FROM generate_series(1,5) g" --max-bytes 400)
+  RC=$(printf '%s' "$PART" | j 'd["result"]["row_count"]')
+  PT=$(printf '%s' "$PART" | j 'd["result"]["truncated"]')
+  if [ "$RC" -ge 1 ] && [ "$RC" -lt 5 ] && [ "$PT" = "True" ]; then
+    ok "S4 部分行保留（$RC/5 行，truncated=true）"
+  else
+    bad "S4 部分保留失败 row_count=$RC truncated=$PT"
+  fi
 fi
 
 echo

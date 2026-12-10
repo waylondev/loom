@@ -107,6 +107,12 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 
 - 信封、stderr、审计中一律 `***` 替换密码/token；`loom config show` 默认不打印凭据（`--reveal` 才显示）。
 - 审计里的语句摘要按 200 字符截断，并对常见 secret 形态（`sk-*`、`password=`、Bearer、JWT）二次脱敏。
+- **载荷类入参不落原值**（ADR-098）：`params`（SQL 绑定参数）、`documents`/`update`（mongo 文档）、
+  `value`（mq/cache 载荷）、`content`（file 写内容）在 `detail` 里只写 `<payload N bytes>`。
+  为什么按**键名**而不是按取值形态：`params=["abc123"]` 里的 `abc123` 是不是密钥，宿主无从判断；
+  而形态脱敏只认上面那几种前缀，认不出的一律明文落盘——审计文件又会被收集/上传。
+  因此"值是数据而不是意图"的入参一律不记原值：宁可少一点取证信息，也不把任意凭据写进盘。
+  取证仍然够用：`sql`/`command`/`key`/`path`/`collection` 这些"意图"字段照常记录。
 - **例外说明**：错误消息本身不做脱敏（保留原文），除 DSN 口令外。因此**不要把密钥写进 SQL 字面量**。
 
 ### 3.4 最小权限（部署方职责，文档 MUST）
@@ -158,7 +164,8 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
   - `duration_ms` / `exit_code` **只出现在结果事件**（`write_result` / `invoke_result`）：前者只算能力调用本身
     （不含拉起进程与建连），后者与信封的 `exit_code` 同源映射。两项用"缺失 ≠ 0"的形态（ADR-054），
     因此历史审计文件（无这两项）在升级后仍能通过 `loom audit verify`。
-- **脱敏**：`detail` 由审计层统一脱敏——200 字符截断 + 常见 secret 形态（`sk-*`、`password=`、`Bearer`、JWT）替换为 `***`。
+- **脱敏**：`detail` 由审计层统一脱敏——200 字符截断 + 常见 secret 形态（`sk-*`、`password=`、`Bearer`、JWT）替换为 `***`；
+  载荷类入参（`params`/`documents`/`update`/`value`/`content`）只记长度，不记原值（ADR-098）。
 - 普通日志（slog）不承载审计；审计独立文件。
 
 ### 4.2 完整性

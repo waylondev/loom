@@ -1,3 +1,9 @@
+# 09. 验收报告（真实回归，无 mock）
+
+> **2026-12-10 三轮复跑结论（本次）**：db 四后端 + sqlite 36/36、file/echo/cache 14/14、Kafka 12/12、HTTP 14 PASS/1 N/A、
+> business 15 PASS（新增 S4 字节预算）、MQTT 8~10 PASS（公网 broker 抖动已落成重试→SKIP，不再假红）、sftp 33 SKIP（缺 sshd 夹具）。
+> 三轮均无 FAIL；唯一非绿项是"条件没到"的 SKIP（sftp 夹具 / 公网 broker 偶发）。
+
 ## 业务场景验收（ADR-095 之后，真后端）
 
 验收不看接口清单，看**三个 agent 真会做的动作**能否只靠信封走通（脚本 `scripts/business-scenarios.sh`，云主机四个真后端就地起）。
@@ -62,8 +68,10 @@
 | 4 | **`cache:memory` 装了但 CLI 无入口** | **不改**（它本就是"进程内 KV 示例"、非可用缓存客户端；`plugin.yaml` 的 description 已写明）。`loom cache` → `BAD_ARGUMENT` + 14 个可用子命令，不会误执行 |
 | 5 | **版本号双写**（`plugin.yaml` 与 `main.go`） | **已修 + 已有体检**：安装期 `reconcileManifest` 比 version（`MANIFEST_MISMATCH`），`plugin check` 的 `yaml-manifest` 项在装之前就能报出来 |
 | 6 | **`file:sftp` 依赖外部 sshd 夹具**，本机跑不出证据 | **已修（脚本层）**：`127.0.0.1:2222` 不可连 → 整段 `SKIP 33` + `exit 3`；`STRICT=1` 下仍 `FAIL` |
+| 7 | **审计 `detail` 记载荷入参原值**：`db.query params=["S3cr3t-T0ken-abc123"]` 原样落盘，形态脱敏认不出任意 token | **已修（ADR-098，0.5.3 宿主）**：`params`/`documents`/`update`/`value`/`content` 只记 `<payload N bytes>`；`sql`/`command`/`key`/`path` 等意图字段照常记 |
+| 8 | **db 族缺字节上限**：`max_rows=1000` 挡不住 500 KB 单格（信封 500,279 B、`truncated:false`） | **已修（ADR-097，pg/my/file/redis/mongo 各 +1 版本）**：`--max-bytes`（缺省 0=不限），超预算 `truncated=true` + `warnings`；业务场景 S4 断言 |
+| 9 | **公网 MQTT broker 抖动会被判成产品失败**：同一脚本两轮全绿、第三轮 2 条 `CONNECT_FAILED` | **已修（脚本层）**：`assert_net` 同一断言重试 3 次，仍 `CONNECT_FAILED` → `SKIP`（写明次数）；其它错误照常 FAIL |
 
-# 09. 验收报告（真实回归，无 mock）
 
 - 日期：2026-11-28（§8.10 修订 2026-11-29）· 平台：Windows amd64（Git Bash）· Go 1.26.11 · `CGO_ENABLED=0`
 - 口径：**ADR-027 / ADR-028 / ADR-029**（授权归目标系统 · 错误原文保真 · 规格驱动）

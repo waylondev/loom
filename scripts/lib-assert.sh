@@ -81,6 +81,30 @@ assert() {
   ok "$desc" "$(printf '%s' "$out" | head -c 70)"
 }
 
+# assert_net <desc> <want_exit> <want_substr> -- <cmd...>
+#   对"公网/第三方对端"的断言：同一断言最多重试 ASSERT_NET_TRIES（默认 3）次。
+#
+#   为什么单单这一类要重试：公网 broker（如 broker.hivemq.com）会限流、会偶发握手超时，
+#   一次 CONNECT_FAILED 既不能证明产品坏了，也不能证明产品是好的。三轮复跑时就撞上过：
+#   同一脚本第 1/2 轮全绿、第 3 轮 2 条 CONNECT_FAILED。
+#   所以：重试用尽且**仍然是 CONNECT_FAILED(5)** → 按"环境"记 SKIP（并写明重试次数）；
+#   其它任何错误照常 FAIL —— 不许拿重试掩盖产品问题。
+assert_net() {
+  local desc="$1" want_exit="$2" want="$3"; shift 3; [[ "${1:-}" == "--" ]] && shift
+  local tries="${ASSERT_NET_TRIES:-3}" i out code last_out="" last_code=0
+  for ((i=1; i<=tries; i++)); do
+    out="$("$@" 2>"$LIB_ERR")"; code=$?
+    last_out="$out"; last_code="$code"
+    if [[ "$code" == "$want_exit" && "$out" == *"$want"* ]]; then
+      ok "$desc" "第 $i 次成功 | $(printf '%s' "$out" | head -c 60)"; return
+    fi
+  done
+  if [[ "$last_code" == 5 && "$last_out" == *CONNECT_FAILED* ]]; then
+    skip "$desc" "公网对端连不上（环境）：$tries 次均 CONNECT_FAILED"; return
+  fi
+  bad "$desc" "重试 $tries 次仍失败 last_exit=$last_code | $(printf '%s' "$last_out" | head -c 400)"
+}
+
 # lib_summary <label> <通过时的结语>
 # 汇总永远打印四个数字（字段集恒定：读日志的人不必猜这次有几种结果）；
 # 有 FAIL 就退出 1。"SKIP 不为 0"本身不算失败 —— 那是调用方用 STRICT=1 决定的事。
