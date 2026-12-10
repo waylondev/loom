@@ -3,6 +3,13 @@
 > **2026-12-10 三轮复跑结论（本次）**：db 四后端 + sqlite 36/36、file/echo/cache 14/14、Kafka 12/12、HTTP 14 PASS/1 N/A、
 > business 15 PASS（新增 S4 字节预算）、MQTT 8~10 PASS（公网 broker 抖动已落成重试→SKIP，不再假红）、sftp 33 SKIP（缺 sshd 夹具）。
 > 三轮均无 FAIL；唯一非绿项是"条件没到"的 SKIP（sftp 夹具 / 公网 broker 偶发）。
+>
+> **两条口径（2026-12-11 定，不要再当缺口重提）**：
+> 1. **跨平台**：db 客户端本身跨平台，db 驱动以 **Linux 真机**为权威证据（36/36 ×3），不在 Windows 重复验一遍；
+>    Windows 端只证明"宿主执行路径成立"，由 `e2e windows` 的 `db:file` + `http` 覆盖同一套宿主代码。
+> 2. **redis 信封形状**：多 bulk 回复按结构原样映射（标量→一行一列，数组→每元素一行、元素是数组时沿 `value`/`value2`… 展开），
+>    所以 `SCAN` 家族是 `rows[0][0]`=游标、`rows[1]`=成员列表。**这是 Redis 协议的形状，不是缺陷，也不改**——
+>    要用"每个命令定制形状"的代价，正好是我们要避免的自研。形状已写进 `loom schema` 里 redis `db.query` 的 `sql` 描述。
 
 ## 业务场景验收（ADR-095 之后，真后端）
 
