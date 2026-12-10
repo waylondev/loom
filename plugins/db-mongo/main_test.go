@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -268,4 +269,28 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// 死端口原先被报成 TIMEOUT(6)：插件自己的拓扑选择窗口到点，而宿主 ctx 还没到死线。
+// 归因必须落在"连不上"（ADR-092）。
+func TestConnectErrWithCtx(t *testing.T) {
+	code := func(err error) types.ErrorCode {
+		pe := types.FromError(err)
+		if pe == nil {
+			return ""
+		}
+		return pe.Code
+	}
+	sse := fmt.Errorf("server selection error: context deadline exceeded: %w", context.DeadlineExceeded)
+	if got := code(connectErrWithCtx(context.Background(), sse)); got != types.ErrConnectFailed {
+		t.Fatalf("宿主未到死线 → 期望 CONNECT_FAILED，得到 %v", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := code(connectErrWithCtx(ctx, sse)); got != types.ErrCancelled {
+		t.Fatalf("宿主已撤 → 期望 CANCELLED，得到 %v", got)
+	}
+	if got := code(connectErrWithCtx(context.Background(), &net.DNSError{Err: "no such host", Name: "x"})); got != types.ErrConnectFailed {
+		t.Fatalf("DNS 失败 → 期望 CONNECT_FAILED，得到 %v", got)
+	}
 }

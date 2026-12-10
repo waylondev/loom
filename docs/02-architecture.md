@@ -1492,6 +1492,15 @@ instances:
 - **验证**：`internal/cli/missing_instance_test.go`（兜底缺件 → 4 + hint + expected；有实例漏 `--instance` → 2 + `expected.instances=[fs1]`）；插件侧真机 21 项矩阵 21/21（db 8 项 / cache 3 / echo 1 / sys 2 / file 3 / 跨 kind 4），并复跑宿主 19/19、HTTP 15/15 + 8/8 无回归。
 - **不做**：不把 `cache:memory` 做成持久化（见决策 3）；不给 `db.query` 加总行数（见决策 2）；不统一 `file.rename` 的 `--from/--to` 与其它能力的 `--path`（参数名由插件 schema 自述，`expected.flags` 已能自纠）。
 
+### ADR-093 云主机就地起四个真后端：db.query 空 filter 直接报错、死端口被报成 TIMEOUT、redis 无行数上限
+
+- **背景（没有 docker 也没有 root，也要真跑）**：云主机是 Ubuntu 22.04、uid 1234、3 GB/2 核，没有 docker/podman。四个后端全部就地起在 127.0.0.1 的非常用端口：Redis 7.2.5（仓库现有的源码构建）、MongoDB 7.0.14（官方 tar）、MySQL 8.0.40（官方 minimal tar，缺的 `libaio.so.1` 用 `dpkg-deb -x` 解到本地前缀 + `LD_LIBRARY_PATH`）、PostgreSQL 16.4（源码 `./configure --without-readline --without-zlib` 编译，`initdb` + `pg_ctl`）。共 36 项矩阵（`probe_linux.py`），修后 36/36。
+- **发现 1（`db-mongo` 0.1.2）**：`db.query` 不带 `--filter` 直接失败。mongo-driver v2 的 `Find(ctx, nil)` 返回 `document is nil`，插件原样透传成 `GENERIC`(1)；而"列出整个集合"恰好是最常见的第一次调用，agent 拿到的是一句驱动内部术语。修：缺省 filter 归一成 `bson.D{}`。同时把 `drain` 早就在返回的 `row_limit` 补进出参 schema——此前每次 query 都带一条 `result 出现未声明键 "row_limit"` 的告警，把真正的告警淹掉。
+- **发现 2（`db-mongo` 0.1.2）**：连不上的 mongo 报 `TIMEOUT`(6)。实测死端口 10.1 s 后返回 TIMEOUT，而同一句话里已经写着 `connect: connection refused`。原因：插件把自己的拓扑选择窗口（`min(--timeout, 10s)`）做进了 Ping 的 ctx，到点时 `classify` 先命中 `CtxCodeOf` → TIMEOUT，而宿主 ctx 其实还没到死线。修：新增 `connectErrWithCtx`——宿主 ctx 已结束就归还宿主的码（CANCELLED / TIMEOUT），宿主未到死线就认定是"这个连接窗口内连不上"→ `CONNECT_FAILED`（5）。类别由原因定（ADR-076/079 的同一原则），单测覆盖三种输入。
+- **发现 3（`db-redis` 0.6.0，破坏性）**：`db.query` 没有行数上限。`LRANGE` / `SMEMBERS` / `KEYS` 的返回长度由数据决定，1001 个元素的 list 一次全进信封，出参还没有 `row_limit`/`truncated` 自述——与 SQL/mongo 驱动的"默认 1000 + 如实标注"完全两套。修：同口径，默认 1000 行、`--max-rows 0` 显式不限、出参补 `row_limit`/`truncated`。因为默认返回行数变少，按破坏性计，0.5.3 → 0.6.0。
+- **实测确认**：PG/MySQL 的中文、emoji、换行逐字节往返，`column_types` 精确（`int4/text`、`INT/VARCHAR`），`--max-rows 1` → `row_limit=1`+`truncated=true`，服务端错误原文透传（`SQLSTATE 42P01` / `Error 1146`），死端口 0.1 s `CONNECT_FAILED`，缺 `--sql` → `BAD_ARGUMENT`；mongo 的 filter/projection、`$group` 管道、update 命中数、无 filter 的 update 被拒、非法 JSON filter 被拒；redis 的多命令按行执行、多元素命令一行一元素、`HGETALL` 一行一个对象、`SCAN` 游标走到 0、pipeline 三条回执、不存在的 key 给 `null`、`WRONGTYPE` 原文。
+- **留证未修**：redis 的 list 类命令给"一行一元素"、hash 类给"一行一个对象"，两种形状靠命令区分，schema 里没有一句话说清（agent 只能靠试）。
+- **Oracle 仍无法本机真跑**：无 root、无 docker、无免注册公开实例，继续由 CI 的容器举证。
 ### ADR-092 用公网免费端点真跑 mq/file 驱动：file.open 截断不自述、键名三套写法（实测 18 项）
 
 - **背景（无需 Docker 的真实后端）**：本机没有 docker/podman，`db-mongo/mysql/oracle/postgres/redis`、`mq-kafka` 都没有免费公开且免注册的实例可连（公开 Redis/Mongo 端口早已关闭，Atlas/Neon 要账号）。但两类端点是真的公开、免注册、可直接连：**MQTT** `broker.hivemq.com:1883`（实测可 publish/consume/通配/retained），**SFTP** `test.rebex.net:22`（demo/password，只读 `/pub/example`，16 个真实文件 + 真实 mtime）。拿这两个驱动各跑 7 / 10 项，18/18 通过（修后）。
