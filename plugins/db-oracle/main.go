@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -112,9 +113,45 @@ func columnTypes(rows *sql.Rows) []any {
 	}
 	out := make([]any, 0, len(cts))
 	for _, c := range cts {
-		out = append(out, c.DatabaseTypeName())
+		name := c.DatabaseTypeName()
+		if name == "" {
+			// go-ora v3.0.1 的 ColumnTypeDatabaseTypeName 是一只空壳
+			// （result_set.go 里直接 return ""，真正实现被注释掉）。
+			// 不对 agent 撒谎也不留白到底：能由驱动给的其它元数据
+			// （DecimalSize / ColumnTypeScanType）确定的就回填，
+			// 定不下来的仍是空串——"驱动没给"必须看得见，不能猜。
+			name = inferOracleTypeName(c)
+		}
+		out = append(out, name)
 	}
 	return out
+}
+
+// inferOracleTypeName 在驱动不给类型名时，用精度与扫描类型回填**能确定**的部分。
+//
+// 判据来源（go-ora v3.0.1 result_set.go 的实际实现）：
+//   - ColumnTypePrecisionScale 只对 NUMBER 返回 (precision, scale, true)
+//   - ColumnTypeScanType 对 NUMBER → float64/int64、DATE/TIMESTAMP → time.Time、
+//     RAW/BLOB → []byte、CHAR/VARCHAR2/CLOB → string（后者无法再细分）
+//
+// 因此 string/[]byte 一律留空：CHAR 与 VARCHAR2、RAW 与 BLOB 在这层不可区分，
+// 猜一个会直接误导 agent 的解析决定。
+func inferOracleTypeName(c *sql.ColumnType) string {
+	if _, _, ok := c.DecimalSize(); ok {
+		return "NUMBER"
+	}
+	st := c.ScanType()
+	if st == nil {
+		return ""
+	}
+	switch st.Kind() {
+	case reflect.Int64, reflect.Float64, reflect.Float32:
+		return "NUMBER"
+	case reflect.Struct: // time.Time
+		return "TIMESTAMP"
+	default:
+		return ""
+	}
 }
 
 func intParam(params map[string]any, key string) int {
