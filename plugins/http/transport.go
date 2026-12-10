@@ -43,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.3.0"
+	version = "0.3.1"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -638,33 +638,64 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
-	if err != nil {
-		return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
-	}
-	truncated := len(raw) > maxBytes
-	if truncated {
-		raw = raw[:maxBytes]
-		// 读掉有界剩余：body 没读干净，Transport 只能丢弃这条连接，于是每次截断都重
-		// 新握手（TLS 下最贵）。超出 drainLimit 就放弃这条连接，语义不受影响。
-		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+	var raw []byte
+	truncated := false
+	if maxBytes == 0 { // 0 = 不截断（ADR-090）
+		raw, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+		}
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
+		if err != nil {
+			return nil, types.E(in.errCode(ctx), in.redact(err.Error()))
+		}
+		truncated = len(raw) > maxBytes
+		if truncated {
+			raw = raw[:maxBytes]
+			// 读掉有界剩余：body 没读干净，Transport 只能丢弃这条连接，于是每次截断都重
+			// 新握手（TLS 下最贵）。超出 drainLimit 就放弃这条连接，语义不受影响。
+			_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+		}
 	}
 
 	body, encoding := bodyOf(raw, truncated)
 
-	// 透传原则：body 就是原文，插件不解析、不重排、不另给一份"结构化副本"。
-	// 早先这里还返回过 `json`（body 的重新序列化），实测代价是同一份数据发两遍
-	// （14.6 KB 的响应 → 信封 31.7 KB），且重排会改字节：数字 1.0 变 1、超 int64 走
-	// float64 掉精度、重复 key 被合并。agent 要结构化就自己解析 body 一次。
-	return map[string]any{
-		"status":    resp.StatusCode,
-		"headers":   flatHeaders(resp.Header),
-		"body":      body,
-		"encoding":  encoding,
-		"size":      len(raw),
-		"truncated": truncated,
-		"request":   map[string]any{"method": method, "url": redacted},
-	}, nil
+	// bytes_total：整份响应的字节数。-1 = 未知（chunked 且未读完时对端不给长度）。
+	// 没有它，agent 只能看到 size=1048576 和一个合法 JSON 前缀，无法判断"这是残卷"。
+	bytesTotal := -1
+	if resp.ContentLength >= 0 {
+		bytesTotal = int(resp.ContentLength)
+	}
+
+	res := map[string]any{
+		"status":      resp.StatusCode,
+		"headers":     flatHeaders(resp.Header),
+		"body":        body,
+		"encoding":    encoding,
+		"size":        len(raw),
+		"truncated":   truncated,
+		"bytes_total": bytesTotal,
+		"request":     map[string]any{"method": method, "url": redacted},
+	}
+	// 截断必须自己说出来。宿主会把 result.warnings 提升进信封 warnings（ADR-090）；
+	// 不说的话，agent 拿半截 JSON 当完整数据——真机 R4（PyPI orjson，4.5 MB 被切在
+	// sha256 中间）就是这么给出错答案的。
+	if truncated {
+		msg := fmt.Sprintf("响应体被截断：只返回前 %d 字节", len(raw))
+		if bytesTotal >= 0 {
+			msg = fmt.Sprintf("响应体被截断：共 %d 字节，只返回前 %d 字节", bytesTotal, len(raw))
+		}
+		msg += fmt.Sprintf("（--max-bytes=%d）；要完整内容请提高 --max-bytes，0 表示不截断", maxBytes)
+		res["warnings"] = []string{msg}
+	}
+	// set_cookie 单独给：headers 是 string 映射，多值按 RFC 7230 用 ", " 合并是合法的，
+	// 但 Set-Cookie 恰恰不允许合并（值里含 Expires 的逗号），合并后再也拆不回来。
+	// 需要 cookie 串联的 agent（登录 → 带 cookie 再调）只看这一个字段。
+	if sc := resp.Header.Values("Set-Cookie"); len(sc) > 0 {
+		res["set_cookie"] = sc
+	}
+	return res, nil
 }
 
 // buildRequest 把能力入参拼成 *http.Request，同时返回**脱敏后**的 URL 供结果回显。
@@ -871,6 +902,11 @@ func queryFromConfig(raw string) (url.Values, error) {
 	return encodeQuery(v)
 }
 
+// maxBytesOf 解析响应体读取上限。
+//
+// `0` = 不截断（ADR-090）：agent 要下载资产/校验摘要时必须能拿全整份，而旧语义
+// 「必须 > 0」让它没有任何办法表达"别截断"——真机试 `--max-bytes 0` 直接
+// BAD_ARGUMENT。负数仍是参数错误（不是"无限"的另一种写法）。
 func maxBytesOf(params map[string]any) (int, error) {
 	v, ok := params["max_bytes"]
 	if !ok || v == nil {
@@ -878,10 +914,10 @@ func maxBytesOf(params map[string]any) (int, error) {
 	}
 	n, ok := asInt(v)
 	if !ok {
-		return 0, types.E(types.ErrBadArgument, "max_bytes 必须是整数")
+		return 0, types.E(types.ErrBadArgument, "max_bytes 必须是整数（0 表示不截断）")
 	}
-	if n <= 0 {
-		return 0, types.E(types.ErrBadArgument, "max_bytes 必须 > 0")
+	if n < 0 {
+		return 0, types.E(types.ErrBadArgument, "max_bytes 必须是整数（0 表示不截断）")
 	}
 	return n, nil
 }

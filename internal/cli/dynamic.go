@@ -851,6 +851,11 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 
 	write := eff.isWrite()
 	env := s.runInvoke(params, write, capabilityDetail(spec.capability, params))
+	// 插件自述的运行期告警（result.warnings）由宿主提升到信封 warnings 并从 result
+	// 摘除（ADR-090）。否则：① 告警会随 result 一起被当成业务数据，agent 多半不看；
+	// ② output_schemas 没声明这个键，每次调用都会多一条"未声明键"噪音。
+	// 只认字符串数组，其它形状原样留在 result 里（不猜）。
+	liftResultWarnings(env)
 	// 出参对账（docs/10 §3.3）：成功时把真实 result 与 manifest 的 output_schemas
 	// 比一遍。不一致只进 warnings（不改 exit_code、不拦截结果）——真实结果才是权威，
 	// 声明漂移要修声明。这让「声明与实现不一致」在每次真实调用时自己暴露。
@@ -861,6 +866,46 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 	}
 	envelope.Emit(env)
 	return nil
+}
+
+// liftResultWarnings 把 result.warnings（字符串数组）搬到信封 warnings。
+//
+// 这是插件与宿主之间唯一"带外"通道：信封的 warnings 原本只有宿主能写（出参对账），
+// 插件想告诉 agent "结果被截断了/上游给了半份数据"就只能塞进 result，而 result 是
+// 业务数据，agent 没有理由去翻。约定：插件在 result 里放 `warnings: [string]`，
+// 宿主提升后从 result 删除；形状不对（不是数组）时原样保留，不静默改写。
+func liftResultWarnings(env *envelope.Envelope) {
+	if env == nil || !env.OK || env.Result == nil {
+		return
+	}
+	m, ok := env.Result.(map[string]any)
+	if !ok {
+		return
+	}
+	raw, present := m["warnings"]
+	if !present {
+		return
+	}
+	items, ok := raw.([]string)
+	if !ok {
+		list, ok2 := raw.([]any)
+		if !ok2 {
+			return
+		}
+		for _, v := range list {
+			if s, ok3 := v.(string); ok3 {
+				items = append(items, s)
+			} else {
+				return // 非纯字符串数组：原样留着，别猜
+			}
+		}
+	}
+	if len(items) == 0 {
+		delete(m, "warnings")
+		return
+	}
+	env.Warnings = append(env.Warnings, items...)
+	delete(m, "warnings")
 }
 
 // enforceBoundary 按插件声明的边界参数做 root 归一化（越界 → PATH_VIOLATION）。
