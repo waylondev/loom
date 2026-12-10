@@ -217,6 +217,15 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		return nil, types.E(types.ErrServiceNotAvailable,
 			"COPY TO STDOUT 的流式结果无法在单次信封内返回；请改用 SELECT")
 	}
+	// 多语句的结果集数量（ADR-095）：pgx v5 的 Rows 不实现 NextResultSet，
+	// 信封只能承载首个结果集——这是驱动能力边界，不是插件取舍。
+	// 所以必须自己说出来：agent 拿到 ok=true 却只有第一组 rows 时，
+	// 会把"没返回"误读成"不存在"（例如 `UPDATE …; SELECT count(*) …` 的校验丢失）。
+	if n := types.CountStatements(sqlText); n > 1 {
+		out["warnings"] = []string{fmt.Sprintf(
+			"语句共 %d 条，本次只返回第 1 个结果集（PostgreSQL 驱动只暴露首个结果集）；要拿到后续结果，请把它们拆成独立调用。",
+			n)}
+	}
 	return out, nil
 }
 

@@ -76,6 +76,12 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 > **恒等规则**：进程真实退出码 **必等于** 信封内 `exit_code`（成功 0、失败按 §3）；shell 脚本可用 `$?` 或解析 JSON 任一方式分支，两者永不冲突。
 >
+> **多语句的附加结果集（ADR-095）**：`db.query` 的 `result` 在**驱动真的给出后续结果集时**才追加
+> `result_set_count`（int，本次语句组总数）与 `result_sets`（数组，元素与 `result` 同形状，只含
+> **顶层没展示的**第 2..n 组）。单语句时这两个键**不出现**——形状与旧版本逐字相同。
+> 驱动给不出后续组时（PG 只暴露首个、SQLite 只暴露末个），信封用 `warnings` 说明"共 N 条、
+> 本次返回第几条、要逐个取请拆成独立调用"，绝不静默丢弃。
+>
 > **数组恒为数组**：`warnings`、`result.columns`、`result.rows`、`result.tables`、`result.entries`、`result.messages` 等数组字段**空时是 `[]`，永不是 `null`**（ADR-030）。agent 不需要 `if x == null` 的防御分支。
 >
 > **`warnings` 的两个来源**：① 宿主自己发现的问题（出参声明与真实结果不一致，ADR-044）；② **插件自述的运行期告警**——插件在 `result.warnings`（字符串数组）里放一条，宿主提升到信封 `warnings` 并从 `result` 摘除（ADR-090）。约定成立的理由：`result` 是业务数据，agent 没有理由去翻它；而"结果被截断/上游只给了半份"正是 agent 必须立刻知道的。形状不对（非字符串数组）时宿主原样保留、不改写。

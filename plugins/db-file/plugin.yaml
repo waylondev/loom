@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: db
 driver: file
 binary: loom-plugin-db-file
-version: 0.1.0
+version: 0.1.1
 sdkVersion: 0.2.0
 description: SQLite 数据库（database/sql；SQL 原样下发，不切分不改写）
 capabilities:
