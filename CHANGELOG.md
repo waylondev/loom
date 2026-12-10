@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- **插件族全覆盖实测（09 §插件族全覆盖矩阵）**：`probe_extra.py` 补上 `db:file`(SQLite) 8 项、`echo` 4 项、`cache:memory` 2 项，本机 14/14；四后端 36/36、Kafka 12/12、mqtt 10/10、http 14 PASS。
+- **验收断言去夹具化**：Kafka 4.1（`count:1` → `≥1`）、4.3（任一分区非零 → 分区 `available` 之和 >0）、4.5（未知 topic 必报 `[3]` → 一次性 topic 探测两轮，broker 开着 `auto.create` 时 `SKIP` 并说明）。本机夹具与 CI 形状不同不再假红，`acceptance-mq.sh kafka` 15 PASS / 1 SKIP。
+- **插件版本号双写修复**：`plugin.yaml` 与插件 `main.go` 的 `version` 漏同步会 `MANIFEST_MISMATCH`；本轮统一（db-mysql / db-postgres / db-oracle `0.1.5`、db-file `0.1.1`）。
 - **ADR-095 `db.query` 多语句结果集对齐真实 CLI**（`db-mysql` / `db-file` / `db-postgres` 0.1.5，SDK 新增 `types.CountStatements`）：
   - MySQL 返回全部结果集：`result.result_set_count` + `result.result_sets`（第 2..n 组，与 `result` 同形状）；此前只回首个且 `ok:true`、`warnings:[]`，`UPDATE …; SELECT count(*)` 的校验结果被静默丢弃。
   - PG / SQLite 驱动给不出后续组（pgx v5 无 `NextResultSet`；`modernc` 不实现 `driver.RowsNextResultSet`），改为在 `warnings` 里如实说明"共 N 条、本次返回第 1/最后 1 条、要逐个取请拆成独立调用"。
