@@ -19,12 +19,31 @@ import (
 // 且是 M1 测试专用 kind（非生态），故不并入动态命令树（dynamic.go 的 flag 推导
 // 不覆盖位置参数语义）。
 func newEchoCmd() *cobra.Command {
-	return &cobra.Command{
+	var msgFlag string
+	cmd := &cobra.Command{
 		Use:   "echo <message>",
 		Short: "调用 echo 测试插件（M1 链路验证）",
-		Args:  cobra.ExactArgs(1),
+		// 位置参数与 `--message` 二选一（ADR-091）。schema 里 echo.echo 的入参叫
+		// `message`，agent 照 schema 拼 `--message` 会被 cobra 判"未知 flag"，
+		// 而 expected.flags 里只有通用 flag——它据此永远拼不出正确调用。
+		// 位置写法保留（给人），flag 写法补上（给按 schema 办事的 agent）。
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			msg := args[0]
+			flagGiven := cmd.Flags().Changed("message")
+			switch {
+			case len(args) == 1 && flagGiven:
+				envelope.Emit(sessionFail("echo.echo", "BAD_ARGUMENT",
+					"message 给了两次：位置参数 <message> 与 --message 只能二选一"))
+				return nil
+			case len(args) == 0 && !flagGiven:
+				envelope.Emit(sessionFail("echo.echo", "BAD_ARGUMENT",
+					"缺少 message：用位置参数 `loom echo <message>` 或 `--message <text>`"))
+				return nil
+			}
+			msg := msgFlag
+			if len(args) == 1 {
+				msg = args[0]
+			}
 			s, fail := newSession(cmd, "echo", "echo.echo", instanceFlag(cmd))
 			if fail != nil {
 				envelope.Emit(fail)
@@ -47,6 +66,13 @@ func newEchoCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&msgFlag, "message", "", "消息文本（等价于位置参数 <message>；两者只能给一个）")
+	return cmd
+}
+
+// sessionFail 造一条"还没进 session"的失败信封（参数层错误，instance 为空）。
+func sessionFail(capability, code, msg string) *envelope.Envelope {
+	return envelope.FailFor(capability, code, msg, 0)
 }
 
 // instanceFlag 读 --instance（缺省空串；命令以 instance 寻址，ADR-008）。
@@ -54,3 +80,4 @@ func instanceFlag(cmd *cobra.Command) string {
 	v, _ := cmd.Flags().GetString("instance")
 	return v
 }
+

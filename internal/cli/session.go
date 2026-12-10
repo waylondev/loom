@@ -80,6 +80,12 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 		needConnect: true,
 	}
 	if instance == "" {
+		// 「忘了写 --instance」与「这个 kind 根本没有驱动」是两件事（ADR-091）：
+		// 前者改调用名就好，后者改调用名永远没用——必须装插件 + 声明实例。
+		// 命令面来自内置兜底声明（builtinFallbacks）时最容易被误判成前者。
+		if env := s.missingInstance(cmd, kind, capability); env != nil {
+			return nil, env
+		}
 		return nil, envelope.FailFor(capability, "BAD_ARGUMENT",
 			"--instance 必须指定（ADR-008：命令以 instance 寻址）", s.ms())
 	}
@@ -186,6 +192,59 @@ func (s *session) ms() int64 { return time.Since(s.start).Milliseconds() }
 // fail 构造本会话的失败信封（带 instance/plugin 定位，03 §2.3 只对豁免命令留空）。
 func (s *session) fail(code, msg string) *envelope.Envelope {
 	return envelope.FailOn(s.capability, s.instance, s.pluginID, code, msg, s.ms())
+}
+
+// missingInstance 在 `--instance` 缺失时把两种根因分开（ADR-091）。
+//
+//   - 该 kind 已配置实例 → BAD_ARGUMENT + expected.instances（拼错名字一眼可改）
+//   - 该 kind 一个实例都没有、命令面只来自内置兜底声明 → PLUGIN_UNAVAILABLE(4)：
+//     此时"补 --instance"永远补不出来，正确动作是装这个 kind 的插件、并在
+//     config.yaml 里声明实例。file.* 在没装 file 插件时正是这种状态（默认
+//     file:builtin 兜底只提供命令面与 schema，不提供驱动）。
+//
+// 返回 nil 表示"没有更具体的说法"，由调用方回落到通用 BAD_ARGUMENT（含配置
+// 不可读的情况——那是 CONFIG_INVALID 的地盘，不该在这里冒充参数错误）。
+func (s *session) missingInstance(cmd *cobra.Command, kind, capability string) *envelope.Envelope {
+	cfg, err := config.Load(s.env.cfgPath)
+	if err != nil {
+		return nil
+	}
+	ids := instancesOfKind(cfg, kind)
+	if len(ids) == 0 {
+		if _, ok := builtinFallbacks[kind]; !ok {
+			return nil
+		}
+		e := envelope.FailFor(capability, "PLUGIN_UNAVAILABLE",
+			fmt.Sprintf("%s 没有可用驱动：本机没有声明任何 %s 实例，当前命令面来自内置兜底声明（插件未安装）",
+				kind, kind), s.ms())
+		return e.WithHint(
+			fmt.Sprintf("装 %s 插件并在 config.yaml 声明实例（plugin: %s:<driver>），之后带 --instance 调用；`loom doctor` 会列出缺失插件", kind, kind),
+			map[string]any{
+				"kind":            kind,
+				"instances":       []string{},
+				"builtin_drivers": []string{kind + ":builtin"},
+				"fix":             fmt.Sprintf("loom plugin install <loom-plugin-%s-*.exe> && 在 config.yaml 加 instances.<id>.plugin: %s:<driver>", kind, kind),
+			})
+	}
+	e := s.fail("BAD_ARGUMENT",
+		fmt.Sprintf("--instance 必须指定（该 kind 本机已配置 %d 个实例）", len(ids)))
+	return e.WithHint("带 --instance <id>；可用实例见 expected.instances（`loom status` 也能列）",
+		map[string]any{"kind": kind, "instances": ids})
+}
+
+// instancesOfKind 返回配置里 plugin 引用属于该 kind 的实例 id（升序）。
+func instancesOfKind(cfg *config.File, kind string) []string {
+	var ids []string
+	for i := range cfg.Instances {
+		inst := cfg.Instances[i]
+		k, _, err := config.ParsePluginRef(inst.Plugin)
+		if err != nil || k != kind {
+			continue
+		}
+		ids = append(ids, inst.ID)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // auditLog 惰性打开审计存储并写一条记录（05 §4）。

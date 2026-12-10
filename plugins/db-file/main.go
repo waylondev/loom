@@ -162,6 +162,14 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	out["row_count"] = len(out["rows"].([]any))
 	out["truncated"] = truncated
 	out["row_limit"] = maxRows
+	if truncated {
+		// 与 http 插件同一标准（ADR-090/091）：截断必须自己说出来，且说清"下一步怎么办"。
+		// 宿主会把 result.warnings 提升到信封 warnings（ADR-090），agent 只看信封即可。
+		// 这里**不**再补一次 COUNT：那等于对任意 SQL 再执行一次，代价与副作用都不可控。
+		out["warnings"] = []string{fmt.Sprintf(
+			"结果被截断：只返回前 %d 行（max_rows=%d），还有后续行未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限。",
+			maxRows, maxRows)}
+	}
 	return out, rows.Err()
 }
 
@@ -478,6 +486,7 @@ func buildManifest() manifest {
 							"row_count": { "type": "integer" },
 							"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 							"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true（无论 max_rows 是显式还是缺省上限）" },
+							"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述由宿主提升到信封 warnings 并从 result 摘除（ADR-090/091），agent 只看信封 warnings" },
 							"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）；翻页时据此算偏移" }
 						},
 						"required": ["columns", "rows", "row_count"]

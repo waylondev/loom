@@ -28,7 +28,7 @@ import (
 const (
 	kind       = "cache"
 	driver     = "memory"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -88,7 +88,13 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		i.store[key] = params["value"]
-		return map[string]any{"ok": true}, nil
+		// 本插件是「扩展只改插件」的示例（ADR-013），后端是**进程内 map**：loom
+		// 每次调用起一个插件进程，值随该进程结束一起消失。宿主一次调用一个进程，
+		// 所以 `set` 之后的 `get` 必然 miss——不告诉 agent 就是撒谎（ok:true 却永远读不到）。
+		// 走 result.warnings：宿主提升到信封 warnings（ADR-090），agent 只看信封即可。
+		return map[string]any{"ok": true, "warnings": []string{
+			"cache:memory 后端是进程内 map（ADR-013 示例驱动）：值只活在本次调用，下一次 loom 调用读不到；要真正跨调用缓存请换成 Redis 等外部后端驱动。",
+		}}, nil
 	case "cache.del":
 		if key == "" {
 			return nil, types.E(types.ErrBadArgument, "empty key")
@@ -186,3 +192,5 @@ func main() {
 		"*": &impl{store: map[string]any{}},
 	})
 }
+
+
