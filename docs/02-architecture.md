@@ -1477,6 +1477,14 @@ instances:
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
 - **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
 
+### ADR-096 命名建议只走结构规则，不维护别名表（"极简薄包装"的边界）
+- **背景**：agent 最容易踩的不是语义错，而是"同义词幻觉"——它按常识写 `loom db exec`、`loom http request --method GET`，而命令树是能力名（`db.write` / `http.get`）。用别名表兜（`exec→write`、`request→get`）能提高一次成功率，但代价是宿主里多一份需要长期维护的映射，且新增能力时永远可能漏一条——这与"宿主是薄包装、命令树由能力声明生成"的既有前提冲突。
+- **决策 1（宿主 0.5.3）**：`unknown command` / "不是本 kind 下的能力"只给两条**纯结构**建议——① 编辑距离最近（`qery` → `query`，`--max_rows` → `--max-rows`）；② 唯一前缀（`q` → `query`，多候选时不猜）。两者都不中时回落为 `expected.commands` 全清单。
+- **决策 2**：**不建别名/同义词表**。`db exec`、`http request` 只会拿到清单，不会被猜成某个具体命令；把它们写进文档的"命令 = 能力名"对照，而不是写进代码。
+- **决策 3（一并对齐的两处）**：`echo` 的"缺少 message"补 `hint`（此前是全项目唯一一条"缺必填参数却不给修正位"的错误）；`http` 0.3.2 在 `bytes_total=-1`（对端 chunked 未给长度）时自己写一条 `warnings`——`size` 与 `bytes_total` 并列时最容易被读成"总长度 0"。
+- **代价**：`db exec` 这类直觉写法仍要一轮试错；宿主多了 ~20 行（`uniquePrefix`），无表、无状态。
+- **验证**：`TestUnknownCommandSuggestsNearest` / `TestUnknownCommandUniquePrefix`（`internal/cli`），真机 `loom db q` → `query`、`loom db qery` → `query`、`loom db x` → 全清单；`acceptance-http.sh` 14 PASS 复跑无回归。
+
 ### ADR-095 `db.query` 多语句：能给的给全、给不了的必须自己说（对齐 psql/mysql/sqlite3 CLI）
 
 - **背景（agent 照信封行动会走错的第三种形态：假成功）**：`db query --sql "UPDATE …; SELECT count(*) …"` 是做"改完顺手校验"的常规动作。原来三个 SQL 驱动各走各的：MySQL 返回**首个**结果集且 `ok:true`、`warnings:[]`——校验查询的结果根本没进信封，agent 会把"没返回"读成"没有变化"；PG 同样只给首个；SQLite 给**末个**。三条路径都没有一句话说明"你只看到了其中一组"。ADR-042 已把这条记为观察项（"信封一次只承载一个结果集，需要确定结果请分次调用"），但它只是"不许静默截断"的推论，不是 agent 能执行的指令。

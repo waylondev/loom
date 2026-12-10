@@ -54,12 +54,14 @@
 
 ### 已知缺陷（agent 友好度口径，按影响排序）
 
-1. **命令面与能力名不一致**（最影响 agent 首次成功率）：能力是 `db.query` / `http.get` / `http.send`，但直觉写法 `loom db exec`、`loom http request --method GET` 都不存在。实测踩两次，靠 `expected` 清单才纠对。建议：`db.write`/`db.query` 保留，但对 `exec`、`request` 这类常见别名给出"你是不是想要 X"的定向提示。
-2. **`result` 内部结构各插件自定义**（外壳统一、载荷异构）：db 是 `rows/column_types`，mq 是 `messages[]`（value 是 base64），http 是 `body/headers/status/size/bytes_total`（`-1` = chunked 未知）。"按 schema 泛化处理"的 agent 每换一个 kind 要改一次读法。
-3. **`echo` 空调用不给 `hint`**（其余错误都带 `hint`），提示只有 `message`。
-4. **`cache:memory` 装了但 CLI 无入口**：`plugin list` 能看到、`loom cache` 是未知命令，容易误以为"装上即可用"。
-5. **版本号双写**：`plugin.yaml` 与插件 `main.go` 的 `version` 两处，漏一处就 `MANIFEST_MISMATCH`（本轮已修，但结构性风险仍在）。
-6. **`file:sftp` 能力依赖外部 sshd 夹具**：本机跑不出证据，验收容易假红（同类问题已按上表口径修掉 Kafka 三条，sftp 尚未加"夹具缺失即 SKIP"探测）。
+| # | 缺陷 | 状态 |
+|---|---|---|
+| 1 | **命令面与能力名不一致**：能力是 `db.write` / `http.get`，直觉写法 `loom db exec`、`loom http request` 不存在，实测踩两次 | **部分处理（ADR-096）**：命令名写错只走编辑距离/唯一前缀两条结构规则（`q → query`）；**不建别名表**，`exec → write` 这类同义词仍只落到全清单 |
+| 2 | **`result` 内部结构各插件自定义**（外壳统一、载荷异构）：db `rows/column_types`、mq `messages[].value`(base64)、http `body/headers/status/size/bytes_total` | **开放**。统一它要改契约（破坏性），先立 ADR 再动 |
+| 3 | **`echo` 空调用不给 `hint`** | **已修（0.5.3）**：补 `hint` + `expected.flag` |
+| 4 | **`cache:memory` 装了但 CLI 无入口** | **不改**（它本就是"进程内 KV 示例"、非可用缓存客户端；`plugin.yaml` 的 description 已写明）。`loom cache` → `BAD_ARGUMENT` + 14 个可用子命令，不会误执行 |
+| 5 | **版本号双写**（`plugin.yaml` 与 `main.go`） | **已修 + 已有体检**：安装期 `reconcileManifest` 比 version（`MANIFEST_MISMATCH`），`plugin check` 的 `yaml-manifest` 项在装之前就能报出来 |
+| 6 | **`file:sftp` 依赖外部 sshd 夹具**，本机跑不出证据 | **已修（脚本层）**：`127.0.0.1:2222` 不可连 → 整段 `SKIP 33` + `exit 3`；`STRICT=1` 下仍 `FAIL` |
 
 # 09. 验收报告（真实回归，无 mock）
 

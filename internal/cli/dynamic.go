@@ -392,13 +392,24 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
+			// 机器可读修正位（03 §3.2）：能力名拼错时直接给出候选，agent 无需再跑 schema。
+			// 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
+			//   ① 编辑距离最近（`qery` → `query`）；② 唯一前缀（`q` → `query`）。
+			suggest, expected := "", map[string]any{"given": args[0], "commands": short}
+			if best, ok := nearestMatch(args[0], short); ok {
+				suggest = best
+			} else if uniq := uniquePrefix(args[0], short); uniq != "" {
+				suggest = uniq
+			}
+			hint := fmt.Sprintf("%s 不是 %s 下的能力；可用能力见 expected.commands", args[0], kind)
+			if suggest != "" {
+				hint = fmt.Sprintf("%s 不是 %s 下的能力；你是不是指 %s", args[0], kind, suggest)
+				expected["command"] = suggest
+			}
 			envelope.Emit(envelope.Fail(kind, "BAD_ARGUMENT",
 				fmt.Sprintf("unknown command %q for %q（可用: %s）",
 					args[0], "loom "+kind, strings.Join(short, " ")),
-				envelope.ExitBadArgs, 0).WithHint(
-				// 机器可读修正位（03 §3.2）：能力名拼错时直接给出候选，agent 无需再跑 schema。
-				fmt.Sprintf("%s 不是 %s 下的能力；可用能力见 expected.commands", args[0], kind),
-				map[string]any{"given": args[0], "commands": short}))
+				envelope.ExitBadArgs, 0).WithHint(hint, expected))
 			return nil
 		}
 		for _, capName := range names {

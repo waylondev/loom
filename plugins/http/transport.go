@@ -43,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.3.1"
+	version = "0.3.2"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -688,6 +688,10 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 		}
 		msg += fmt.Sprintf("（--max-bytes=%d）；要完整内容请提高 --max-bytes，0 表示不截断", maxBytes)
 		res["warnings"] = []string{msg}
+	} else if bytesTotal < 0 {
+		// bytes_total=-1 是"对端没给长度"（chunked/未读完），不是 0 字节。
+		// 两个字段并列时最容易读错的就是这一格，所以按 ADR-090 的老规矩自己说出来。
+		res["warnings"] = []string{fmt.Sprintf("对端未声明响应长度（chunked），bytes_total=-1；本次实际收到 %d 字节（见 size）", len(raw))}
 	}
 	// set_cookie 单独给：headers 是 string 映射，多值按 RFC 7230 用 ", " 合并是合法的，
 	// 但 Set-Cookie 恰恰不允许合并（值里含 Expires 的逗号），合并后再也拆不回来。

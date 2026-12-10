@@ -65,3 +65,8 @@ yarn-error.log*
 /examples/sdk-plugin/*.exe
 
 /db-*
+/plugins/*/http
+/plugins/*/echo
+/plugins/*/file
+/plugins/*/mq
+/plugins/*/cache
