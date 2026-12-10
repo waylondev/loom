@@ -36,8 +36,11 @@ func newEchoCmd() *cobra.Command {
 					"message 给了两次：位置参数 <message> 与 --message 只能二选一"))
 				return nil
 			case len(args) == 0 && !flagGiven:
+				// 其余 BAD_ARGUMENT 都带 hint（03 §3.2：给得出下一步就别让调用方猜），
+				// 这一条此前漏了——按 schema 办事的 agent 只会看到一句自然语言。
 				envelope.Emit(sessionFail("echo.echo", "BAD_ARGUMENT",
-					"缺少 message：用位置参数 `loom echo <message>` 或 `--message <text>`"))
+					"缺少 message：用位置参数 `loom echo <message>` 或 `--message <text>`").
+					WithHint("echo 必填 message；照 schema 直接给 --message <text>", map[string]any{"flag": "--message"}))
 				return nil
 			}
 			msg := msgFlag

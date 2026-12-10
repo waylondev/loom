@@ -41,6 +41,21 @@ PLUG_EXT=""
 # 断言原语只有一份（scripts/lib-assert.sh）：ok / bad / skip / na / section / assert。
 source "$ROOT/scripts/lib-assert.sh"
 
+# ---------- 夹具就绪探测 ----------
+# 脚本头写着"也可本机对任意 sshd 跑"，但全部断言都要一个真 sshd。缺夹具时
+# 既不该判红（红的不是产品），也不该静默放过（那等于撒谎）——按 lib-assert 的
+# 四类口径落成 SKIP；CI 用 STRICT=1 把同一件事判成硬失败（那里夹具必须齐备）。
+if ! (exec 3<>"/dev/tcp/$SFTP_HOST/$SFTP_PORT") 2>/dev/null; then
+  echo "SFTP 夹具不可连：$SFTP_HOST:$SFTP_PORT（本机缺 sshd 容器/进程）"
+  echo "file-sftp 的能力面由 CI 的 \`e2e sftp file backend (real sshd)\` 覆盖同一批断言。"
+  if [[ -n "${STRICT:-}" ]]; then
+    echo "  PASS: 0  FAIL: 1  SKIP: 0  N/A: 0（STRICT=1：夹具缺失按失败处理）"
+    exit 1
+  fi
+  echo "  PASS: 0  FAIL: 0  SKIP: 33  N/A: 0（exit 3 = 环境缺失，不是产品失败）"
+  exit 3
+fi
+
 # ---------- 0. 构建 ----------
 section "0. 构建（宿主 + file-sftp）"
 rm -rf "$WORK"; mkdir -p "$PLUGDIR"

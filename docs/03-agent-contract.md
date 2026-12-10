@@ -191,7 +191,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | 场景 | code | `hint` | `expected` |
 | --- | --- | --- | --- |
 | flag 名写错（含下划线代替连字符） | `BAD_ARGUMENT` | 指向最接近的合法 flag | `{"given":"--max_rows","flag":"--max-rows"}`；无近似时给 `{"given":…,"flags":[…]}` |
-| 能力名写错 | `BAD_ARGUMENT` | 指向可用能力 | `{"given":"qery","commands":["query","schema","write"]}` |
+| 能力名写错 | `BAD_ARGUMENT` | 指向最近/唯一前缀命中的能力；都不中时给全量清单 | `{"given":"qery","command":"query","commands":["query","schema","write"]}` |
 | 实例名拼错 | `UNKNOWN_INSTANCE` | 指向最近实例 + 全量清单 | `{"given":"ape","instance":"app","instances":["app","beta",…]}` |
 
 约定：
@@ -199,6 +199,9 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - 二者是**兼容新增**：不递增 `envelope_version`，无修正时字段整体省略（旧解析器逐字节兼容）。
 - agent 仍应以 `error.code` 做分支主键；`hint` / `expected` 只用来决定"下一次调用怎么改"。
 - **不承诺** `expected` 之外的字段，也不承诺 hint 文案稳定（文案会改，`expected` 的键稳定）。
+- **命名建议只走两条纯结构规则**（ADR-096）：编辑距离最近、唯一前缀。宿主**不维护同义词/别名表**——
+  命令树就是能力名（`db.query` → `loom db query`、`http.get` → `loom http get`）；
+  因此 `db exec`、`http request --method` 这类"同义词幻觉"只会得到 `expected.commands` 全清单，不会被猜成某个具体命令。
 
 此外 03 §1 的"失败绝不静默"由**信封本身**承担：宿主不再往 stderr 复述错误
 （旧版 `loom: unknown flag: --max_rows` 那 31 B 已去掉），因此"stderr 恒 0 字节"在成功与

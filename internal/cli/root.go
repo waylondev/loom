@@ -282,6 +282,13 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 				map[string]any{"given": given, "command": best, "commands": names})
 			return
 		}
+		// 唯一前缀：`loom db q` → `query`。这是**纯结构规则**，不维护任何别名表——
+		// 命令树就是能力名（db.query → `loom db query`），别名会让宿主变胖且要长期维护。
+		if uniq := uniquePrefix(given, names); uniq != "" {
+			env.WithHint(fmt.Sprintf("子命令 %s 不存在；你是不是指 %s（唯一前缀匹配）", given, uniq),
+				map[string]any{"given": given, "command": uniq, "commands": names})
+			return
+		}
 		env.WithHint(fmt.Sprintf("子命令 %s 不存在；本层可用子命令见 expected.commands", given),
 			map[string]any{"given": given, "commands": names})
 	}
@@ -336,6 +343,25 @@ func nearestMatch(given string, candidates []string) (string, bool) {
 		return best, true
 	}
 	return "", false
+}
+
+// uniquePrefix 返回 given 作为前缀唯一命中的候选；命中 0 个或多个返回空串。
+// 只做主前缀匹配，不做同义/别名映射——命令树由能力名生成，这是它唯一的"命名规则"。
+func uniquePrefix(given string, candidates []string) string {
+	g := strings.ToLower(given)
+	if g == "" {
+		return ""
+	}
+	hit := ""
+	for _, c := range candidates {
+		if strings.HasPrefix(strings.ToLower(c), g) {
+			if hit != "" {
+				return "" // 多个候选，不猜
+			}
+			hit = c
+		}
+	}
+	return hit
 }
 
 func normalizeName(s string) string {

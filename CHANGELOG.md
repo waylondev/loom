@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- **宿主 0.5.3：能力名拼错时的建议改为两条纯结构规则**（`internal/cli/root.go` / `dynamic.go`）：编辑距离最近（`qery` → `query`）与唯一前缀（`q` → `query`）。**不维护任何别名表**——命令树就是能力名（`db.query` → `loom db query`），加别名会让宿主变胖且要长期维护；代价是 `db exec` 这类"同义词幻觉"仍然只落到 `expected.commands` 全清单，不猜。
+- **`echo` 的 `BAD_ARGUMENT` 补 `hint`**：此前只有一句自然语言，是全项目唯一一条"缺少必填参数却不给修正位"的错误（03 §3.2 要求给得出下一步就别让调用方猜）。
+- **`http` 0.3.2：`bytes_total=-1` 自己说出来**：对端未声明长度（chunked）时加一条 `warnings`（"本次实际收到 N 字节，见 size"）。`size`（本次收到）与 `bytes_total`（整份长度，未知为 -1）并列时最容易读错，按 ADR-090 的老规矩不猜、说清楚。
+- **`acceptance-file.sh` 加夹具探测**：`127.0.0.1:2222` 不可连时不再逐条判红，而是整段 `SKIP 33` + `exit 3`（环境缺失，不是产品失败）；`STRICT=1` 下仍判 `FAIL`（CI 的 sshd 夹具必须齐备）。
+
 - **插件族全覆盖实测（09 §插件族全覆盖矩阵）**：`probe_extra.py` 补上 `db:file`(SQLite) 8 项、`echo` 4 项、`cache:memory` 2 项，本机 14/14；四后端 36/36、Kafka 12/12、mqtt 10/10、http 14 PASS。
 - **验收断言去夹具化**：Kafka 4.1（`count:1` → `≥1`）、4.3（任一分区非零 → 分区 `available` 之和 >0）、4.5（未知 topic 必报 `[3]` → 一次性 topic 探测两轮，broker 开着 `auto.create` 时 `SKIP` 并说明）。本机夹具与 CI 形状不同不再假红，`acceptance-mq.sh kafka` 15 PASS / 1 SKIP。
 - **插件版本号双写修复**：`plugin.yaml` 与插件 `main.go` 的 `version` 漏同步会 `MANIFEST_MISMATCH`；本轮统一（db-mysql / db-postgres / db-oracle `0.1.5`、db-file `0.1.1`）。
