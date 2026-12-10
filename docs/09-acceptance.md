@@ -10,6 +10,57 @@
 
 合计 **11 PASS / 0 FAIL**。其中 S1 的两条断言正是 ADR-095 的意义：改前 `ok:true` 且 `warnings:[]`，校验数根本不在信封里。
 
+## 插件族全覆盖矩阵（2026-12-10，本机真后端）
+
+上一节只验了三条业务链路；这一节回答另一个问题：**每个插件族自己有没有被真后端验过**，以及哪些结论其实是"CI 上有、本机没有"。
+
+| 插件 | 本机断言 | 结果 | 证据性质 |
+|---|---|---|---|
+| `db:postgres` | 9 | 36/36（四后端合并计） | 本机真后端 |
+| `db:mysql` | 9 | 同上 | 本机真后端（多结果集 `result_set_count` 见 ADR-095） |
+| `db:mongo` | 9 | 同上 | 本机真后端 |
+| `db:redis` | 9 | 同上 | 本机真后端 |
+| `db:file`（SQLite） | 8 | 14/14（`probe_extra.py`，含 echo/cache） | 本机真文件 |
+| `mq:kafka` | 12 + 验收 16 | 12/12；15 PASS / 1 SKIP | 本机真 broker |
+| `mq:mqtt` | 10 | 10/10 | 公网真 broker |
+| `http:raw` | 14 | 14 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端 |
+| `file:sftp` | 33 | 本机 14 PASS / 18 FAIL（`dial 127.0.0.1:2222` 拒绝） | **CI 真 sshd 绿**；本机无 sshd 夹具（非 root、无 docker），能力面在本机没有证据 |
+| `echo` | 4 | 通过 | 本机；位置参数与 flag 二选一、给两次即 `BAD_ARGUMENT` |
+| `cache:memory` | 2 | 通过 | 本机；**宿主没有 `cache` 命令族**（`expected.commands` 里没有），误用会拿到完整子命令清单 |
+| `db:oracle` | — | CI `e2e oracle` 真容器绿（run #181） | CI 真库；本机无 Oracle 实例 |
+
+### 断言口径：环境差异必须落成 SKIP，不能落成红
+
+三个验收脚本在本机跑红过，全部**不是产品缺陷**，是断言写死了夹具形状：
+
+| 断言 | 原写法 | 为什么会假红 | 改法 |
+|---|---|---|---|
+| Kafka 4.1 分区数 | `"count":1` | 本机 broker `num.partitions=2`（CI 是 1） | 断言 `count ≥ 1` |
+| Kafka 4.3 available | "任一分区 `available` 非零" | 消息只落一个分区，另一个分区 `available=0` 是正常的 | 断言所有分区 `available` **之和 > 0** |
+| Kafka 4.5 未知 topic | 必报 `[3] Unknown Topic Or Partition` | broker 开着 `auto.create.topics.enable`，元数据请求会顺手把 topic 建出来 | 一次性 topic 名探测两轮（auto-create 是异步的，一轮会先报错后成功），走不到该路径则 `SKIP` 并说明 |
+
+### 与原生 CLI 的相对基线（本机实测，同机同目标）
+
+| 操作 | loom | 原生 | 说明 |
+|---|---|---|---|
+| 单次调用固定开销（`--version`） | p50 14.9 ms | — | 进程启动 |
+| 宿主 + 插件握手（`echo`，不碰网络） | p50 48.8 ms | — | ≈35 ms 花在拉起插件 |
+| 本地 SQLite 查询 | p50 56.8 ms | `sqlite3` CLI 本机未安装 | 后端几乎不占时间 |
+| 本地 Redis 写 | p50 58.9 ms | `redis-py` 同命令 0.05 ms（连接复用） | 差在进程与连接重建，不在后端 |
+| 本地 HTTP GET | p50 48.3 ms | `curl -s` 6.4 ms | 同上 |
+| 1000 行查询信封体积 | 46 KB | 等价裸 CSV ≈ 33 KB | 1.41×；默认 `--max-rows 1000` 时 5000 行查询只回 6.2 KB |
+
+结论：**性能上 loom 明确慢 7–8 倍**，这是每次调用拉起一个插件进程的固定成本（与后端无关）；**收益是信封自带 `ok / error.code / row_count / truncated / warnings / metrics.duration_ms`**，以及误用时的 `expected.flags / expected.commands` 全清单。
+
+### 已知缺陷（agent 友好度口径，按影响排序）
+
+1. **命令面与能力名不一致**（最影响 agent 首次成功率）：能力是 `db.query` / `http.get` / `http.send`，但直觉写法 `loom db exec`、`loom http request --method GET` 都不存在。实测踩两次，靠 `expected` 清单才纠对。建议：`db.write`/`db.query` 保留，但对 `exec`、`request` 这类常见别名给出"你是不是想要 X"的定向提示。
+2. **`result` 内部结构各插件自定义**（外壳统一、载荷异构）：db 是 `rows/column_types`，mq 是 `messages[]`（value 是 base64），http 是 `body/headers/status/size/bytes_total`（`-1` = chunked 未知）。"按 schema 泛化处理"的 agent 每换一个 kind 要改一次读法。
+3. **`echo` 空调用不给 `hint`**（其余错误都带 `hint`），提示只有 `message`。
+4. **`cache:memory` 装了但 CLI 无入口**：`plugin list` 能看到、`loom cache` 是未知命令，容易误以为"装上即可用"。
+5. **版本号双写**：`plugin.yaml` 与插件 `main.go` 的 `version` 两处，漏一处就 `MANIFEST_MISMATCH`（本轮已修，但结构性风险仍在）。
+6. **`file:sftp` 能力依赖外部 sshd 夹具**：本机跑不出证据，验收容易假红（同类问题已按上表口径修掉 Kafka 三条，sftp 尚未加"夹具缺失即 SKIP"探测）。
+
 # 09. 验收报告（真实回归，无 mock）
 
 - 日期：2026-11-28（§8.10 修订 2026-11-29）· 平台：Windows amd64（Git Bash）· Go 1.26.11 · `CGO_ENABLED=0`
