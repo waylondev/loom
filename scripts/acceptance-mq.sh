@@ -325,13 +325,24 @@ fi
 # ---------- 4. 元数据（Kafka 专属：分区与首末 offset） ----------
 if [[ "$DRIVER" == "kafka" ]]; then
   section "4. 元数据（分区 / offsets）"
-  assert "4.1 partitions 至少一个分区" 0 '"count":1' -- L mq partitions --instance app --topic "$TOPIC"
+  # 分区数由 broker 的 num.partitions 决定（CI 单分区、本机夹具两分区），断言只要求"≥1"，
+  # 写死 count:1 会在环境不同时假红——这不是产品差异，是夹具差异（同 S3 的 NOTE 处理）。
+  pout="$(L mq partitions --instance app --topic "$TOPIC" 2>/dev/null)"; pcode=$?
+  np="$(printf '%s' "$pout" | grep -o '"count":[0-9]*' | head -1 | cut -d: -f2)"
+  if [[ $pcode -eq 0 && ${np:-0} -ge 1 ]]; then
+    ok "4.1 partitions 至少一个分区（count=${np}）"
+  else
+    bad "4.1 partitions 至少一个分区" "exit=$pcode | $(printf '%s' "$pout" | head -c 600)"
+  fi
   assert "4.2 offsets 可读条数 ≥1" 0 '"available":' -- L mq offsets --instance app --topic "$TOPIC"
   out="$(L mq offsets --instance app --topic "$TOPIC" 2>/dev/null)"
-  if [[ "$out" == *'"available":0'* ]]; then
-    bad "4.3 offsets 可用条数非零" "$(printf '%s' "$out" | head -c 600)"
+  # 多分区时"某个分区 available=0"是正常的（消息按 key/轮询只落一个分区），
+  # 判据要落在"所有分区可用条数之和"，而不是"任一分区非零"。
+  avail_sum="$(printf '%s' "$out" | awk -F'"available":' '{for(i=2;i<=NF;i++){split($i,a,"[,}]"); s+=a[1]+0}} END{printf "%d", s}')"
+  if [[ ${avail_sum:-0} -gt 0 ]]; then
+    ok "4.3 offsets 可用条数非零（合计 ${avail_sum}）"
   else
-    ok "4.3 offsets 可用条数非零"
+    bad "4.3 offsets 可用条数非零" "$(printf '%s' "$out" | head -c 600)"
   fi
   # 4.4 组面：不带 --group 走 ListGroups，不碰组协调者，因此不会引入上一条注释里
   # 说的 `[15] Group Coordinator Not Available` 时序。
@@ -368,8 +379,22 @@ if [[ "$DRIVER" == "kafka" ]]; then
   # 前提是 broker 关掉 `auto.create.topics.enable`：开着的话元数据请求会顺手把 topic
   # 建出来，这条路径永远走不到（实测 consume 会退回"窗口内没有消息"，ok:true）。
   # 用 `partitions` 而不是 `consume` 断言，是因为元数据命令不做窗口等待，失败即报。
-  assert "[E1:kafka] 4.5 未知 topic → exit 1 + [3] 原文" 1 "Unknown Topic Or Partition" -- \
-    L mq partitions --instance app --topic loom-no-such-topic
+  # 该路径要求 broker 关掉 auto.create。开着的话元数据请求会把 topic 建出来（实测 ok:true），
+  # 断言就永远走不到——用一次性 topic 名先探测，确认是夹具差异再 SKIP，不硬判红。
+  missing_topic="loom-no-such-$(date +%s)-$$"
+  # 探测两轮：auto-create 是异步建 topic，首轮可能先报错、次轮就成功（实测踩到），
+  # 只看一次会把"环境会建 topic"误判成"产品没透传 [3]"。
+  mcode=1; mout=""
+  for _ in 1 2; do
+    mout="$(L mq partitions --instance app --topic "$missing_topic" 2>/dev/null)"; mcode=$?
+    [[ $mcode -eq 0 ]] && break
+  done
+  if [[ $mcode -eq 0 ]]; then
+    skip "[E1] 4.5 未知 topic → [3] 原文" "broker 开了 auto.create.topics.enable，元数据请求会顺手建 topic；本环境走不到该路径（CI 关掉时生效）"
+  else
+    assert "[E1:kafka] 4.5 未知 topic → exit 1 + [3] 原文" 1 "Unknown Topic Or Partition" -- \
+      L mq partitions --instance app --topic "$missing_topic"
+  fi
 fi
 
 # ---------- 5. 错误原文保真（N16） ----------
