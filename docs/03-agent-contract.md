@@ -127,6 +127,17 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 > 例外：`file` 这类由宿主持有协议边界的 kind，插件缺失也保留兜底命令（ADR-020 L2），所以调用时得到的是 `PLUGIN_UNAVAILABLE`（会话期 bind 报），走不到本规则。
 
+**缺 `--instance` 时的二次归因（ADR-091）**：漏 `--instance` 与"这个 kind 根本没有驱动"是两件事，报文必须分开。
+
+| 状态 | code / exit | 报文要点 |
+|---|---|---|
+| 该 kind 已配置实例，只是没带 `--instance` | `BAD_ARGUMENT` / 2 | message 说明"本机已配置 N 个实例"，`expected.instances` 给 id 清单 |
+| 该 kind 一个实例都没有、命令面只来自内置兜底（`file.*` 未装插件） | `PLUGIN_UNAVAILABLE` / 4 | message 说"没有可用驱动：命令面来自内置兜底声明（插件未安装）"；`hint` 给装插件 + 声明 `plugin: <kind>:<driver>`；`expected` 给 `{kind, instances: [], builtin_drivers, fix}` |
+
+前者的"补 `--instance`"能收敛，后者永远收敛不了——把后者说成参数错误，agent 会一直在补参数。
+
+**能力自身的旁路事实必须自述（ADR-090/091）**：插件把"你拿到的不是全量 / 这份数据只在本次调用有效"这类话写进 `result.warnings`（字符串数组），宿主提升到信封 `warnings` 并从 `result` 摘除。已落地的三类：`http` 响应体被 `--max-bytes` 截断、`db.query` 被 `max_rows`（含缺省 1000）截断、`cache:memory` 的写入只在本次进程内有效（下一次 `get` 必然 miss）。**判断标准**：agent 只看信封就要能知道"值不值得信、下一步怎么取全量"，而不是去读插件源码或 `plugin.yaml`。
+
 ## 3. 退出码与错误码
 
 ### 3.1 退出码（进程）

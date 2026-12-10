@@ -1477,6 +1477,21 @@ instances:
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
 - **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
 
+### ADR-091 非 http 插件复测四处：缺驱动不再说"补 --instance"、旁路事实必须自述（db/cache/echo/file）
+
+- **背景（真机 21 项矩阵，修前 17/21）**：把 `db:file` / `cache:memory` / `echo` / `sys:env` / `file:builtin` 用与 http 同一套标准过一遍，四处问题是"agent 照信封行动会走错":
+  1. `file.*` 8 个能力的命令面来自内置兜底声明（ADR-020 L2），插件没装、也没有实例时只报 `--instance 必须指定`——agent 会一直补 `--instance`，而正确动作是"装 file 插件 + 声明实例"，这条路径永远补不出来；
+  2. `db.query` 被 `max_rows`（含缺省 1000）截断时 `truncated=true` 但 `warnings=[]`，信封没有任何一句"你拿到的是残卷"——与 ADR-090 给 http 定的标准不一致；
+  3. `cache.set` 返回 `ok:true`，而 `cache:memory` 是**进程内 map**（每次调用一个插件进程），下一次 `get` 必然 miss——插件自述里写了"不跨调用"，但信封里没有，agent 会当真缓存用；
+  4. `echo.echo` 的入参在 schema 里叫 `message`，CLI 却只收位置参数：agent 照 schema 拼 `--message` 得到 `unknown flag`，且 `expected.flags` 里只有通用 flag，**据此永远拼不出正确调用**。
+- **决策 1（宿主）**：`--instance` 缺失时把根因分开。配置里该 kind 有实例 → `BAD_ARGUMENT`(2) + `expected.instances`（拼错名字一眼可改）；该 kind 一个实例都没有且命令面只来自 `builtinFallbacks` → `PLUGIN_UNAVAILABLE`(4)，message 说"没有可用驱动：命令面来自内置兜底声明（插件未安装）"，hint 给"装插件 + 声明 `plugin: <kind>:<driver>`"，`expected` 给 `{kind, instances: [], builtin_drivers, fix}`。实现 `session.missingInstance` + `instancesOfKind`（按 `config.ParsePluginRef` 归 kind），只在"缺 instance"这一条路径上多读一次 config；配置本身不可读时不冒充参数错误（留给 `CONFIG_INVALID`）。
+- **决策 2（插件 `db-file`）**：截断自述。`rowsToResult` 在 `truncated=true` 时写 `result.warnings`（"只返回前 N 行（max_rows=N），还有后续行未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限"），由 ADR-090 的 `liftResultWarnings` 提升到信封并摘除。**不补 COUNT**：对任意 SQL 再执行一次，代价与副作用都不可控，诚实说"不知道还有多少"比猜一个总数好。
+- **决策 3（插件 `cache-memory` 0.1.1）**：旁路事实必须自述。`cache.set` 的 `result.warnings` 写明"后端是进程内 map，值只活在本次调用，下一次 loom 调用读不到；要真正跨调用缓存请换外部后端驱动"。**不改成落盘快照**：该插件的定位是 ADR-013「扩展只改插件」的实证件，把它做成半吊子持久缓存会让"memory"这个 driver 名与行为脱节；诚实自述 + 指向 Redis 驱动才是 agent 能照做的动作。
+- **决策 4（宿主）**：`echo` 静态命令补 `--message`，与位置参数 `<message>` 二选一（给两个 → `BAD_ARGUMENT`；一个不给 → `BAD_ARGUMENT` 且 message 直接写两种写法）。这样 schema 里的 `message` 既是位置参数也是 flag，agent 按 schema 办事不再撞 `unknown flag`。
+- **代价**：`file.*` 在缺件环境下的错误码从 2 变 4（更准确，但依赖 `exit_code==2` 判"参数错"的脚本要改）；`db.query` 截断时信封多一条 warnings；`echo` 从 `ExactArgs(1)` 放宽为 `MaximumNArgs(1)`。
+- **验证**：`internal/cli/missing_instance_test.go`（兜底缺件 → 4 + hint + expected；有实例漏 `--instance` → 2 + `expected.instances=[fs1]`）；插件侧真机 21 项矩阵 21/21（db 8 项 / cache 3 / echo 1 / sys 2 / file 3 / 跨 kind 4），并复跑宿主 19/19、HTTP 15/15 + 8/8 无回归。
+- **不做**：不把 `cache:memory` 做成持久化（见决策 3）；不给 `db.query` 加总行数（见决策 2）；不统一 `file.rename` 的 `--from/--to` 与其它能力的 `--path`（参数名由插件 schema 自述，`expected.flags` 已能自纠）。
+
 
 
 ## 6. 架构对需求的覆盖自查

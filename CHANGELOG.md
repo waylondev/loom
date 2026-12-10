@@ -2,6 +2,16 @@
 
 ## 未发布
 
+### 非 http 插件复测四处：缺驱动不再说"补 --instance"、残卷/旁路事实必须自述（2026-12-10，ADR-091）
+
+把 `db:file` / `cache:memory` / `echo` / `sys:env` / `file:builtin` 按 http 那套标准过一遍，真机 21 项矩阵修前 17/21。四处问题都是"agent 照信封行动会走错"：
+
+- **宿主：`file.*` 缺件不再报"`--instance` 必须指定"**。`file` 8 个能力的命令面来自内置兜底声明（ADR-020 L2），插件没装、也没实例时旧报文让 agent 一直补 `--instance`——而正确动作是装 file 插件 + 声明实例，这条路径补不出来。现在按状态分两句：kind 有实例 → `BAD_ARGUMENT`(2) + `expected.instances`；kind 零实例且只有兜底 → `PLUGIN_UNAVAILABLE`(4) + "命令面来自内置兜底声明（插件未安装）" + `{kind, instances: [], builtin_drivers, fix}`。
+- **插件 `db-file`：`max_rows` 截断自述**。1200 行表被缺省 1000 行切掉时，`truncated=true` 但 `warnings=[]`——与 ADR-090 给 http 定的标准不一致。现在截断时写信封 `warnings`（"只返回前 N 行……`--max-rows 0` 表示不限"）。**不补 COUNT**：对任意 SQL 再跑一次，代价与副作用不可控。
+- **插件 `cache-memory` 0.1.1：`set` 自述不跨调用**。后端是进程内 map，每次调用一个插件进程，`set` 之后 `get` 必然 miss；旧报文 `ok:true` + 无警告等于骗 agent。现在 `result.warnings` 写明"值只活在本次调用，下一次调用读不到；要真正缓存请换外部后端驱动"。定位仍是 ADR-013 实证件，**不**改造成半吊子持久缓存。
+- **宿主：`echo` 补 `--message`**。schema 里入参叫 `message`，CLI 只收位置参数，agent 按 schema 拼 `--message` 拿到 `unknown flag`，而 `expected.flags` 里只有通用 flag——据此永远拼不出正确调用。现在位置参数与 `--message` 二选一，两个都给或都不给都是 `BAD_ARGUMENT` 并把两种写法写在 message 里。
+- **真机复测**：插件矩阵 21/21（db 8 / cache 3 / echo 1 / sys 2 / file 3 / 跨 kind 4），宿主 19/19、HTTP 15/15 + 8/8 无回归。
+
 ### HTTP 公网实测三处：信封不转义 HTML、插件告警上抬、截断自述（2026-12-10，ADR-090）
 
 拿 `http` 插件跑 15 个真实公网场景（GitHub / PyPI / httpbingo / 世界银行），修前 12/15。三处问题都属"agent 看不见或看见了也没用"：
