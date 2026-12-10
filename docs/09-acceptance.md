@@ -65,6 +65,12 @@
 
 结论：**性能上 loom 明确慢 7–8 倍**，这是每次调用拉起一个插件进程的固定成本（与后端无关）；**收益是信封自带 `ok / error.code / row_count / truncated / warnings / metrics.duration_ms`**，以及误用时的 `expected.flags / expected.commands` 全清单。
 
+> **本轮（ADR-099）另做了一组真实公网系统的 HTTP 闭环**（不是夹具，是无认证的公开实例）：
+> `ci-builds.apache.org`（真实 Jenkins：`/api/json` 14 KB 截断、106 个 job、`/job/*/api/json`、permalink
+> 302 不跟随、`POST /build` 无 crumb → 403 是数据）、`issues.apache.org/jira`（Jira REST：`search` 20 KB、
+> 单 issue 4,126 B 截断、匿名 `/myself` → 401 + XML 原文）、`cwiki.apache.org/confluence`（`content`
+> 列表/`start&limit` 分页/`expand=body.storage`/404）。三家全部 `status` 即数据、body 原文、截断自述。
+
 ### 已知缺陷（agent 友好度口径，按影响排序）
 
 | # | 缺陷 | 状态 |
@@ -77,6 +83,10 @@
 | 6 | **`file:sftp` 依赖外部 sshd 夹具**，本机跑不出证据 | **已修（脚本层）**：`127.0.0.1:2222` 不可连 → 整段 `SKIP 33` + `exit 3`；`STRICT=1` 下仍 `FAIL` |
 | 7 | **审计 `detail` 记载荷入参原值**：`db.query params=["S3cr3t-T0ken-abc123"]` 原样落盘，形态脱敏认不出任意 token | **已修（ADR-098，0.5.3 宿主）**：`params`/`documents`/`update`/`value`/`content` 只记 `<payload N bytes>`；`sql`/`command`/`key`/`path` 等意图字段照常记 |
 | 8 | **db 族缺字节上限**：`max_rows=1000` 挡不住 500 KB 单格（信封 500,279 B、`truncated:false`） | **已修（ADR-097，pg/my/file/redis/mongo 各 +1 版本）**：`--max-bytes`（缺省 0=不限），超预算 `truncated=true` + `warnings`；业务场景 S4 断言 |
+| 10 | **`db:mysql` 静默改用户 DSN**：没写 `multiStatements` 就自动追加 `multiStatements=true`，替用户拆掉驱动默认的注入防护，信封里不说 | **已修（ADR-099，0.1.7）**：DSN 原样交驱动；`db.query`/`db.write` 的 `sql` 描述写明需 DSN 显式开启，多语句按驱动语义失败、错误原文透传；bench 实例改为在用户 DSN 里自己开（36/36 全绿） |
+| 11 | **`db:mongo` 二进制出裸 base64**（与 pg/my/file/oracle 的 `{"$b64":…}` 不一致），agent 分不清字节与文本 | **已修（ADR-099，0.1.4）**：`bson.Binary` / `bson.Raw` 兜底改走 `types.BinaryValue`，五家同形；单测 `TestNormBinaryIsB64Tagged` |
+| 12 | **`http` 自述"不自行解压"但实际没做到**：Go 传输层默认偷偷加 `Accept-Encoding: gzip` 并自动解压、抹掉 `Content-Encoding`，agent 看到的字节与请求头对不上服务端 | **已修（ADR-099，0.3.3）**：`Transport.DisableCompression=true`（与 curl 一致）；显式传 `Accept-Encoding` 时 body 按字节原样（`encoding=base64`）、`content-encoding` 保留；截断且总量未知时 warnings 补"总量未知（chunked）" |
+| 13 | **`file.open` / `mq.consume` 的 base64 载荷没有 `encoding` 字段**（只在 schema 描述里说），且 `file.write`/`mq.publish` 只收 UTF-8 原文，`open→write`/`consume→publish` 无法直接回喂 | **已修（ADR-099，file-sftp 0.3.1 / mq-kafka 0.4.5 / mq-mqtt 0.2.3）**：出参补 `encoding:"base64"`（与 http 同名字义），入参接受可选 `encoding`（缺省 `utf8`） |
 | 9 | **公网 MQTT broker 抖动会被判成产品失败**：同一脚本两轮全绿、第三轮 2 条 `CONNECT_FAILED` | **已修（脚本层）**：`assert_net` 同一断言重试 3 次，仍 `CONNECT_FAILED` → `SKIP`（写明次数）；其它错误照常 FAIL |
 
 

@@ -13,17 +13,17 @@ import (
 	"github.com/waylondev/loom/sdk/types"
 )
 
-// TestNormalizeDSNMultiStatements 断言 DSN 强制多语句放行（完整客户端语义），
-// 且用户已带该参数时不重复追加。
-func TestNormalizeDSNMultiStatements(t *testing.T) {
-	got := normalizeDSN("user:p@tcp(127.0.0.1:3306)/db")
-	if !strings.Contains(got, "multiStatements=true") {
-		t.Fatalf("dsn must enable multiStatements, got %q", got)
-	}
-	// 已带参数 → 不重复
-	got2 := normalizeDSN("user:p@tcp(h)/db?multiStatements=true&parseTime=true")
-	if strings.Count(got2, "multiStatements") != 1 {
-		t.Fatalf("must not duplicate multiStatements, got %q", got2)
+// TestDSNPassedThroughUnchanged 断言用户 DSN 原样交给驱动（ADR-099）：
+// 插件不追加/改写任何参数，多语句是否放行由用户 DSN 决定。
+func TestDSNPassedThroughUnchanged(t *testing.T) {
+	// 插件不再替用户开多语句：schema 必须把"需要用户在 DSN 显式打开"说清楚，
+	// agent 才能自己修（否则它只会看到驱动的多语句报错而不知原因）。
+	m := manifestJSON()
+	for _, cap := range []string{"db.query", "db.write"} {
+		sch := string(m.ConfigSchemas[cap])
+		if !strings.Contains(sch, "multiStatements=true") {
+			t.Fatalf("%s schema must state the multiStatements requirement, got %s", cap, sch)
+		}
 	}
 }
 

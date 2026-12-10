@@ -15,7 +15,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.3"
+	version    = "0.1.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -608,7 +607,9 @@ func norm(v any) any {
 	case bson.Decimal128:
 		return t.String()
 	case bson.Binary:
-		return base64.StdEncoding.EncodeToString(t.Data)
+		// 与其他 db 驱动同一口径：二进制一律 {"$b64":"..."}（types.BinaryValue，ADR-084/ADR-099）。
+		// 裸 base64 串无法与文本区分，agent 看不出这是字节还是字面量。
+		return types.BinaryValue(t.Data)
 	case bson.DateTime:
 		return t.Time().UTC().Format(time.RFC3339Nano)
 	case time.Time:
@@ -616,7 +617,7 @@ func norm(v any) any {
 	case bson.Raw:
 		var m bson.M
 		if err := bson.Unmarshal(t, &m); err != nil {
-			return base64.StdEncoding.EncodeToString(t)
+			return types.BinaryValue(t)
 		}
 		return normMap(m)
 	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:

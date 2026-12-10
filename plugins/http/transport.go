@@ -43,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.3.2"
+	version = "0.3.3"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -267,6 +267,13 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// 不自动协商 gzip（与 curl 默认一致，ADR-099）：Go 传输层默认会偷偷加
+	// `Accept-Encoding: gzip` 并自动解压，然后抹掉 Content-Encoding——agent 看到的
+	// 字节与请求头都对不上"服务端到底返回了什么"。要压缩就由调用方在 headers 里
+	// 显式传 Accept-Encoding，那时响应体按字节原样返回（压缩流不是合法 UTF-8，
+	// 会走 encoding=base64）。
+	tr.DisableCompression = true
+
 	// 响应头有界（与 body 的 max_bytes 同构：都不给对端放大信封的机会）。
 	tr.MaxResponseHeaderBytes = maxResponseHeaderBytes
 	if err := applyProxy(tr, p); err != nil {
@@ -682,7 +689,7 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	// 不说的话，agent 拿半截 JSON 当完整数据——真机 R4（PyPI orjson，4.5 MB 被切在
 	// sha256 中间）就是这么给出错答案的。
 	if truncated {
-		msg := fmt.Sprintf("响应体被截断：只返回前 %d 字节", len(raw))
+		msg := fmt.Sprintf("响应体被截断：只返回前 %d 字节；对端未声明长度（chunked），总量未知", len(raw))
 		if bytesTotal >= 0 {
 			msg = fmt.Sprintf("响应体被截断：共 %d 字节，只返回前 %d 字节", bytesTotal, len(raw))
 		}
