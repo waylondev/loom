@@ -131,8 +131,39 @@ func effectiveMaxRows(params map[string]any) int {
 }
 
 // rowsToResult 把 *sql.Rows 转为信封可 JSON 化的结果（map 形态，ADR-041）。
-// maxRows>0 时读满即停并标注 truncated=true（ADR-061，显式翻页而非静默截断）。
+//
+// 多语句语义对齐 sqlite3 CLI（ADR-095）：驱动给出几组结果集就返回几组，
+// 首个结果集占顶层字段（形状与单语句时完全一致，向后兼容），
+// 多于一组时另附 result_set_count / result_sets（按语句顺序）。
+// maxRows>0 时每组建满即停并标注 truncated=true（ADR-061，显式翻页而非静默截断）。
 func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
+	first, err := readResultSet(rows, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	// result_sets 只装"顶层没展示的后续结果集"（第 2..n 组）：
+	// 首组仍是顶层 columns/rows，与单语句时的信封形状一字不差；
+	// 把首组也塞进数组会与顶层字段自引用（同一 map 出现两次）。
+	sets := []any{}
+	for rows.NextResultSet() {
+		s, rerr := readResultSet(rows, maxRows)
+		if rerr != nil {
+			return nil, rerr
+		}
+		sets = append(sets, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(sets) > 0 {
+		first["result_set_count"] = len(sets) + 1
+		first["result_sets"] = sets
+	}
+	return first, nil
+}
+
+// readResultSet 读**当前**一组结果集（调用前 Rows 已定位到该组）。
+func readResultSet(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -170,7 +201,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 			"结果被截断：只返回前 %d 行（max_rows=%d），还有后续行未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限。",
 			maxRows, maxRows)}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // columnTypes 取驱动自述的列类型名，与 columns 同序（ADR-083）。
@@ -265,7 +296,26 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	defer rows.Close()
-	return rowsToResult(rows, effectiveMaxRows(params))
+	res, rerr := rowsToResult(rows, effectiveMaxRows(params))
+	if rerr != nil {
+		return nil, types.E(types.ErrGeneric, rerr.Error())
+	}
+	// SQLite 驱动不实现 RowsNextResultSet：它执行完整串，却只把**最后**一组
+	// 结果集交给调用方（ADR-095）。信封因此只能给最后一组，必须自知并说出来，
+	// 否则 agent 会把"只看到最后一条"误当"只有一条"。
+	if _, multi := res["result_set_count"]; !multi {
+		if n := types.CountStatements(sqlText); n > 1 {
+			msg := fmt.Sprintf(
+				"语句共 %d 条，本次只返回最后 1 个结果集（SQLite 驱动语义：前面语句的结果集由驱动丢弃）；要逐个取结果请拆成独立调用。",
+				n)
+			if ws, ok := res["warnings"].([]string); ok {
+				res["warnings"] = append(ws, msg)
+			} else {
+				res["warnings"] = []string{msg}
+			}
+		}
+	}
+	return res, nil
 }
 
 // schema 返回表/视图清单 + 列定义（sqlite_master + PRAGMA table_info）。

@@ -467,7 +467,7 @@ instances:
 - **否决**：① 改文档去迁就代码（让 `root` 变成顶层字段）——文档三处一致且是声明式边界的一部分，改代码成本远低于让所有存量配置与 agent 认知一起漂移；② 让 `limit` 在插件里做客户端截断——既违反「不静默改变结果」，又让 `row_count` 失去意义；③ 把 file 兜底做成"配置里没有 file 实例就报错提示"——那还是让命令存在性依赖配置，agent 的自省面仍然缺一块。
 - **代价**：① 删 `limit` 属对外可见的契约收缩（虽然它从未生效），依赖 `--limit` 的脚本会从"静默忽略"变成 `unknown flag`（exit 2）——这正是期望的：宁可报错，不要假装生效；② `root` 双写法增加一处归一逻辑，但只有一个来源（`Validate`），不构成第二处真相。
 - **未被本 ADR 处理的观察项**（记录在案，未修）：
-  - `db.query` 多语句的结果集选择**依驱动而定**：PG（simple protocol）返回**首个**结果集，SQLite 驱动返回**末个**。插件本身逻辑一致（读第一个可用 `sql.Rows`），差异来自驱动语义。按 §6.1 薄包装，插件不复刻驱动语义；信封一次只承载一个结果集，需要确定结果请分次调用。
+  - ~~`db.query` 多语句的结果集选择依驱动而定~~ → **已由 ADR-095 处理**：MySQL 返回全部结果集（`result_set_count` + `result_sets`），PG 返回首个并告警，SQLite 返回末个并告警；单语句信封形状不变。
   - `cache-memory` 插件的 `set` 与 `get` 不跨调用——loom 每请求独立进程（ADR-010），进程内 map 无法跨进程存活，`get` 恒 `found:false`。它是 ADR-013「扩展只改插件」的实证件，不是可用的缓存客户端；若作为能力对外暴露，必须标注 demo 属性，否则撞上 §4.4「不得用本地替代后端冒充真实客户端」。
 
 
@@ -1476,6 +1476,17 @@ instances:
 - **代价**：`result` 多两个键（向后兼容新增）；`max_bytes=0` 从报错变成合法（旧调用方若故意靠它报错，行为变了，但没人会这么用）。
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
 - **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
+
+### ADR-095 `db.query` 多语句：能给的给全、给不了的必须自己说（对齐 psql/mysql/sqlite3 CLI）
+
+- **背景（agent 照信封行动会走错的第三种形态：假成功）**：`db query --sql "UPDATE …; SELECT count(*) …"` 是做"改完顺手校验"的常规动作。原来三个 SQL 驱动各走各的：MySQL 返回**首个**结果集且 `ok:true`、`warnings:[]`——校验查询的结果根本没进信封，agent 会把"没返回"读成"没有变化"；PG 同样只给首个；SQLite 给**末个**。三条路径都没有一句话说明"你只看到了其中一组"。ADR-042 已把这条记为观察项（"信封一次只承载一个结果集，需要确定结果请分次调用"），但它只是"不许静默截断"的推论，不是 agent 能执行的指令。
+- **先对齐真实 CLI 的行为（本机实测）**：`psql -c "select 1 as a; select 2 as b"` 两组都打印；`sqlite3` 只给一条并直接报 `You can only execute one statement at a time`（Python 驱动同样）；`mysql` CLI 交互模式逐组打印。用同一个 `go-sql-driver` 直连调 `NextResultSet()` 得到 `total result sets: 3`——**MySQL 的后续结果集一直就在驱动里，是插件没读**。pgx v5.7.6 全树无 `NextResultSet`（`grep` 确认），simple protocol 下拿不到后续组；`modernc.org/sqlite` 不实现 `driver.RowsNextResultSet`，`database/sql` 恒返回 false。
+- **决策 1（信封形状，向后兼容）**：单语句的信封**一字不改**。多语句时首组仍占顶层 `columns/rows/row_count/truncated/row_limit`；**只有当驱动真的给出后续组时**才追加 `result_set_count`（总数）与 `result_sets`（第 2..n 组，同形状）。`result_sets` 只装顶层没展示的组——把首组也塞进数组会让同一个 map 自引用，序列化出来是一串 `null` 的递归壳（本 ADR 的第一版就踩了这个，真机一眼看出 `result_sets[0].result_sets[0]`）。
+- **决策 2（能力边界必须自述）**：驱动给不了的，用 `warnings` 说清"共几条、给了哪一条、下一步怎么做"：PG → "语句共 N 条，本次只返回第 1 个结果集（PostgreSQL 驱动只暴露首个结果集）；要拿到后续结果，请把它们拆成独立调用"；SQLite → "…只返回最后 1 个结果集（SQLite 驱动语义：前面语句的结果集由驱动丢弃）；要逐个取结果请拆成独立调用"。判断"是不是多语句"用 `types.CountStatements`（SDK 新增，只做"跳过注释/字符串、数顶层分号"，不做 SQL 语法分析，不改执行语义），单测 11 例含 `'a;b'`、`''` 转义、`-- #`/`/* */` 注释、`;;;` 连写。
+- **决策 3（不为了对称而牺牲类型）**：PG 没有走 `PgConn().Exec(...).ReadAll()` 去把后续组捞出来。那条路能拿到全部 `pgconn.Result`，但值是服务端文本（`"1"` 而非 `1`、timestamp 变原文），会让同一列在不同路径下 JSON 类型不同——那是比"少一组"更坏的不可预期。所以 PG 维持 pgx 路径 + 告警，把边界交给驱动并说清。
+- **代价**：多语句时的信封多出两个键（只在多语句出现，单语句消费方无感）；PG/SQLite 多语句多一条 `warnings`（有脚本断言 `warnings==[]` 的需放宽）；`db-mysql`/`db-file`/`db-postgres` 各 +0.1.5，SDK 新增一个导出函数（不涉及线协议）。
+- **验证**：真机三后端——MySQL `select 1;select 2;select 3` → `result_set_count:3` + 两组后续且值类型为数字；PG 两条 → 首个 + 告警；SQLite 两条 → 末个 + 告警；单语句三后端形状与改前逐字一致（`warnings:[]`、无 `result_set_count`）；`select 'a;b'` 不误报多语句。单测：`sdk/types` 计数 11 例、三插件 `go test` 全绿。
+- **不做**：不改 `envelope_version`（新增可选键属兼容演进）；不把 SQLite/PG 的后续组用"二次执行 SQL"补齐（副作用不可控，与 ADR-091 决策 2 同一理由）；不统一三个驱动的取组语义（那是驱动事实，插件只负责如实转述）。
 
 ### ADR-091 非 http 插件复测四处：缺驱动不再说"补 --instance"、旁路事实必须自述（db/cache/echo/file）
 

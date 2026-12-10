@@ -64,3 +64,4 @@ yarn-error.log*
 # 示例模块的本地构建产物
 /examples/sdk-plugin/*.exe
 
+/db-*

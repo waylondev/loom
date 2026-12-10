@@ -1,3 +1,15 @@
+## 业务场景验收（ADR-095 之后，真后端）
+
+验收不看接口清单，看**三个 agent 真会做的动作**能否只靠信封走通（脚本 `scripts/business-scenarios.sh`，云主机四个真后端就地起）。
+
+| 场景 | 动作 | 判定依据（全部来自信封字段） | 结果 |
+|---|---|---|---|
+| S1 DB 数据整理 | 建表灌数 → `UPDATE …; SELECT count(*) …; SELECT count(*) …` 一条命令改完顺手校验 | `result_set_count=2`、首组 `rows[0][0]=1`（archived）、`result_sets[0].rows[0][0]=3`（high）；`db write` 的 `affected=1` | ✅ 5/5（改前第 2 组被静默丢弃） |
+| S2 Redis 排查 | `SCAN 0 MATCH sc:*` 枚举 → `SCARD`/`HLEN` 量级比较 | `rows` 列名直读、`row_limit/truncated` 自述、游标 `0` 起步 | ✅ 3/3 |
+| S3 Kafka 日志排查 | publish 3 条 JSON 日志 → 组消费 → base64 解码判 `level` | `messages[].value`（base64）、`partition/offset`、`next_offset` 续读游标 | ✅ 3/3 + 1 NOTE |
+
+合计 **11 PASS / 0 FAIL**。其中 S1 的两条断言正是 ADR-095 的意义：改前 `ok:true` 且 `warnings:[]`，校验数根本不在信封里。
+
 # 09. 验收报告（真实回归，无 mock）
 
 - 日期：2026-11-28（§8.10 修订 2026-11-29）· 平台：Windows amd64（Git Bash）· Go 1.26.11 · `CGO_ENABLED=0`
@@ -199,7 +211,7 @@
 | 3 | 无 file 实例时 `loom file` 命令不存在 | `unknown command "file" for "loom"`（ADR-041 承诺的 L2 先于 L3 失效） | 遍历后无条件补齐兜底 → 越界 `PATH_VIOLATION`(3)，合法路径才进入插件定位 |
 | 4 | `root` 只认 instance 顶层，文档写在 `config` 下 | 照 02 §4 样例配置 → `BAD_ARGUMENT: instance 未配置 root` | `Validate` 归一化 `config.root` → 越界判定生效；顶层写法仍兼容（`TestRootFromConfigField`） |
 
-观察项（未修，记录在案）：`db.query` 多语句的结果集选择依驱动而定（PG 首个 / SQLite 末个），插件不复刻驱动语义；`cache-memory` 的 `set`/`get` 不跨进程（ADR-010 每请求独立进程），仅作 ADR-013 扩展模型实证，不得当作可用缓存客户端对外宣称。
+原观察项（`db.query` 多语句结果集依驱动而定：PG 首个 / SQLite 末个）已由 ADR-095 处理：MySQL 给全部（`result_sets`），PG/SQLite 各自给出"只返回了哪一组"的 warnings；`cache-memory` 的 `set`/`get` 不跨进程（ADR-010 每请求独立进程），仅作 ADR-013 扩展模型实证，不得当作可用缓存客户端对外宣称。
 
 ### 8.5 审计链尾读取（tailHash，已修）
 

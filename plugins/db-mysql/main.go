@@ -223,7 +223,39 @@ func effectiveMaxRows(params map[string]any) int {
 }
 
 // rowsToResult 把结果集转为信封形态；maxRows>0 时读满即停并标注 truncated（ADR-061）。
+//
+// 多语句语义对齐 mysql CLI（ADR-095）：驱动给出几组结果集就返回几组。
+// 首个结果集占顶层字段（单语句时形状完全不变），多于一组时另附
+// result_set_count / result_sets。MySQL 驱动支持 NextResultSet，
+// 所以 `select 1; select 2` 不会再出现"只回第一条、ok=true"的假成功。
 func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
+	first, err := readResultSet(rows, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	// result_sets 只装"顶层没展示的后续结果集"（第 2..n 组）：
+	// 首组仍是顶层 columns/rows，与单语句时的信封形状一字不差；
+	// 把首组也塞进数组会与顶层字段自引用（同一 map 出现两次）。
+	sets := []any{}
+	for rows.NextResultSet() {
+		s, rerr := readResultSet(rows, maxRows)
+		if rerr != nil {
+			return nil, rerr
+		}
+		sets = append(sets, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(sets) > 0 {
+		first["result_set_count"] = len(sets) + 1
+		first["result_sets"] = sets
+	}
+	return first, nil
+}
+
+// readResultSet 读**当前**一组结果集（调用前 Rows 已定位到该组）。
+func readResultSet(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -253,7 +285,7 @@ func rowsToResult(rows *sql.Rows, maxRows int) (map[string]any, error) {
 	out["row_count"] = len(out["rows"].([]any))
 	out["truncated"] = truncated
 	out["row_limit"] = maxRows
-	return out, rows.Err()
+	return out, nil
 }
 
 // table 是 schema 结果里的一张表（本地结构，ADR-041 下不再用 types.Table）。
