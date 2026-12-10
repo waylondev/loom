@@ -1492,6 +1492,17 @@ instances:
 - **验证**：`internal/cli/missing_instance_test.go`（兜底缺件 → 4 + hint + expected；有实例漏 `--instance` → 2 + `expected.instances=[fs1]`）；插件侧真机 21 项矩阵 21/21（db 8 项 / cache 3 / echo 1 / sys 2 / file 3 / 跨 kind 4），并复跑宿主 19/19、HTTP 15/15 + 8/8 无回归。
 - **不做**：不把 `cache:memory` 做成持久化（见决策 3）；不给 `db.query` 加总行数（见决策 2）；不统一 `file.rename` 的 `--from/--to` 与其它能力的 `--path`（参数名由插件 schema 自述，`expected.flags` 已能自纠）。
 
+### ADR-092 用公网免费端点真跑 mq/file 驱动：file.open 截断不自述、键名三套写法（实测 18 项）
+
+- **背景（无需 Docker 的真实后端）**：本机没有 docker/podman，`db-mongo/mysql/oracle/postgres/redis`、`mq-kafka` 都没有免费公开且免注册的实例可连（公开 Redis/Mongo 端口早已关闭，Atlas/Neon 要账号）。但两类端点是真的公开、免注册、可直接连：**MQTT** `broker.hivemq.com:1883`（实测可 publish/consume/通配/retained），**SFTP** `test.rebex.net:22`（demo/password，只读 `/pub/example`，16 个真实文件 + 真实 mtime）。拿这两个驱动各跑 7 / 10 项，18/18 通过（修后）。
+- **发现 1（插件 `file-sftp` 0.3.0）**：`file.open` 截断不自述，且键名与其余能力不一致。`--max-bytes 100` 读 379 字节的 readme：`trunc=true`、`warnings=[]`、`exit 0`——和 ADR-090 给 http 修掉的那个坑一模一样（agent 会把前 100 字节当成整份文件）；键名还是 `trunc`，而 http/db 用 `truncated`，三套写法让"按 schema 泛化处理"的 agent 每换一个 kind 就要改一次。修：`trunc` → `truncated`（破坏性，版本 0.3.0），新增 `bytes_total`（与本次 Open 同会话 `Stat` 得到，-1 = 未知），截断时写 `result.warnings`（"本次只返回 offset=0 起的 100 字节，文件共 379 字节；提高 --max-bytes 或按 offset=100 翻页"）。
+- **发现 2（插件 `mq-mqtt`）**：`mq.publish` 的 `partition`/`offset` 恒 0，但 schema 里没有一句说明——MP 契约里 offset 是"不透明游标"，agent 会误当可续订起点。修：schema 描述改成"恒 0：MQTT 无分区/游标语义，不可当作续订起点"（只改声明，不改行为；`next_offset` 早前已自述"本批条数"）。
+- **实测确认的行为**（都是"值不值得信"的关键点）：retained 消息跨进程送达且载荷 base64 解码后逐字节相等（中文/emoji/换行）；`+` 通配能收子主题；空窗给 `messages=[]` + exit 0（不是报错）；连不上 127.0.0.1:1 → `CONNECT_FAILED`(5) 且带系统原文；SFTP 只读账户写 → `AUTHORIZATION_FAILED`(7)；`../etc/passwd` → `PATH_VIOLATION`(3)；不存在 → `GENERIC`(1) + 服务端原文；80,000 字节 PNG 默认上限内整份还原（magic 正确）。
+- **没解决/留证**：
+  - `test.mosquitto.org:1883` 能建 TCP 但 MQTT 握手直接 EOF；`:8883` TLS 报 `x509: certificate signed by unknown authority`。插件没有 `ca_file` 参数，系统根证不覆盖它的链 → **TLS broker 目前只能连信任根齐全的**，私有 CA 场景没有逃生口。
+  - 载荷只能走 argv：Windows 命令行上限约 32 KB，`mq.publish --value` / `http.send --body` 都没有 `*_file` 入口，**大消息/大请求体在当前命令面上传不进去**（实测 256 KB 直接 `WinError 206`）。
+  - 单次调用连接开销：公网 broker 一次 publish ≈ 1.5–2 s，consume `--wait 1s` 实测 3.0 s（连接 ≈ 2 s + 窗口 1 s）——per-call 进程模型的固定成本，不追性能，但 agent 排多步时要知道。
+
 
 
 ## 6. 架构对需求的覆盖自查

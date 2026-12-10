@@ -2,6 +2,15 @@
 
 ## 未发布
 
+### 公网免费端点真跑 mq/sftp：file.open 截断不自述、键名三套写法（2026-12-10，ADR-092）
+
+本机没有 docker，四个 SQL 驱动与 kafka 也没有免注册的公开实例可连。改用两类**真的公开、免注册**的端点把 `mq:mqtt` 与 `file:sftp` 跑起来：`broker.hivemq.com:1883`、`test.rebex.net:22`（demo 只读账户，`/pub/example` 16 个真实文件），18 项修后 18/18。
+
+- **`file-sftp` 0.3.0（破坏性）**：`file.open` 截断时只给 `trunc=true`、`warnings=[]`，agent 会把前 100 字节当成整份 379 字节文件；且键名是 `trunc`，而 http/db 用 `truncated`。改为 `truncated` + 新增 `bytes_total`（同会话 Stat，-1=未知）+ 截断时写 `result.warnings`（含"共 379 字节、按 offset=100 继续翻页"）。
+- **`mq-mqtt`**：`mq.publish` 的 `partition`/`offset` 恒 0 却无说明，agent 会当"可续订游标"。schema 改成"恒 0：MQTT 无分区/游标语义"。
+- **实测确认**：retained 跨进程送达、载荷逐字节相等（中文/emoji/换行）、`+` 通配、空窗 `messages=[]` + exit 0、连不上 `CONNECT_FAILED`(5)、只读 SFTP `AUTHORIZATION_FAILED`(7)、越界 `PATH_VIOLATION`(3)、不存在 `GENERIC`(1)+原文、80 KB PNG 整份还原。
+- **留证未修**：`test.mosquitto.org:1883` 握手 EOF、`8883` 证书链不被信任且插件无 `ca_file` 逃生口；载荷只能走 argv（Windows ≈32 KB 上限），`mq.publish`/`http.send` 都没有 `*_file` 入口，大载荷传不进去。
+
 ### 非 http 插件复测四处：缺驱动不再说"补 --instance"、残卷/旁路事实必须自述（2026-12-10，ADR-091）
 
 把 `db:file` / `cache:memory` / `echo` / `sys:env` / `file:builtin` 按 http 那套标准过一遍，真机 21 项矩阵修前 17/21。四处问题都是"agent 照信封行动会走错"：

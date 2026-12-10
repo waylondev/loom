@@ -371,8 +371,8 @@ func manifestJSON() manifest {
 			"mq.publish": json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"partition": { "type": "integer" },
-					"offset":    { "type": "integer" },
+					"partition": { "type": "integer", "description": "恒 0：MQTT 无分区语义（不是 Kafka 的 partition）" },
+					"offset":    { "type": "integer", "description": "恒 0：MQTT 无 offset/游标语义，不可当作续订起点" },
 					"retain":    { "type": "boolean", "description": "本次发布是否请求 retained" }
 				},
 				"required": ["partition", "offset", "retain"]
