@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.1"
+	version    = "0.6.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -931,7 +931,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" },
+					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）。回复按结构原样映射：标量→一行一列；数组→每元素一行，元素是数组时沿 value/value2… 展开。所以 SCAN 家族（SCAN/HSCAN/SSCAN/ZSCAN）映射后 rows[0][0]=游标、rows[1]=成员列表，取下一批拿游标循环到 0（插件不解释命令语义）" },
 					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "返回行数上限（默认 1000；0=不限，用于 LRANGE/SMEMBERS 这类长度由数据决定的命令）" },
 					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。单个大 value 就能撑爆信封，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" }
 				},

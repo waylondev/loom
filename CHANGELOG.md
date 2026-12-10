@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **说明性补充（不改任何行为）**：redis `db.query` 的 `sql` 描述写明"回复按结构原样映射、SCAN 家族 `rows[0][0]`=游标 / `rows[1]`=成员列表、插件不解释命令语义"（db-redis 0.6.2）；`docs/09` 记入两条口径（db 以 Linux 真机为权威证据、redis 形状属协议本身）。
 - **db 族新增 `--max-bytes`（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞大文本/JSONB 列时形同无上限（实测 500 KB 单格、信封 500,279 B、`truncated:false`）。pg/mysql/file/redis/mongo（含 mongo `db.aggregate`）统一加字节预算，缺省 `0`=不限；超预算即停并写 `truncated=true` + `warnings`，单行本身超预算时返回 0 行而不是越界。共用 `sdk/types.BudgetRows`，不新增统一输出层。
 - **审计不再记载荷原值（ADR-098）**：`detail` 里 `params`/`documents`/`update`/`value`/`content` 只写 `<payload N bytes>`；`sql`/`command`/`key`/`path` 等意图字段照常记录。根因是形态脱敏认不出任意 token（`S3cr3t-…` 原样落盘）。
 - **验收：公网对端断言加重试（`assert_net`）**：同一断言重试 3 次，仍 `CONNECT_FAILED` 才记 `SKIP`（环境），其它错误照常 `FAIL`。三轮复跑中 MQTT 第 3 轮 2 条 `CONNECT_FAILED` 首次触发该分支。

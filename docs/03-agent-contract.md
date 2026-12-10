@@ -98,7 +98,12 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >
 > **结果规模：插件给缺省上限，但永不静默截断（ADR-087）**：`db.query` / `db.query`(mongo) 在**未显式**给 `max_rows` 时按缺省 `1000` 行返回，`result.truncated=true` 且 `result.row_limit` 回显生效上限；显式 `max_rows=0` 表示"我确实要全量"（ADR-032 的语句级控制仍然有效，写 `LIMIT`/`max_rows` 都行）。这是**插件侧**能力声明，不是宿主裁剪——宿主对结果零解释（02 §7.4）。缺省上限存在的理由只有一个：agent 的上下文是预算，十万行 JSON 会把预算烧光，而"不声不响给全部"和"不声不响截断"两种都是撒谎。
 >
-> **体积是第二个维度（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞上一个 500 KB 的 JSONB/日志列时形同无上限（实测信封 500,279 B、`truncated:false`）。所以 db 族（pg/mysql/file/redis/mongo，mongo 含 `db.aggregate`）另有 `max_bytes`：缺省 `0`=不限，>0 时按行/文档累计字节，超预算即停并写 `truncated=true` + `warnings`（写明上限、保留行数、实际字节、下一步）。**单行本身超预算时返回 0 行**——不为"至少给一行"而越界。该值不进 result 字段（避免未声明键噪音），只在 warnings 文本里。
+> > **形状由协议决定，不由我们发明**：redis 的 `db.query` 把回复按结构原样映射（标量→一行一列；数组→每元素一行，元素是数组时沿 `value`/`value2`… 展开），
+>  因此 `SCAN`/`HSCAN`/`SSCAN`/`ZSCAN` 是 `rows[0][0]`=游标、`rows[1]`=成员列表，续取要拿游标循环到 0。
+>  插件**不解释命令语义**（不给 `SCAN` 定制 `{cursor, keys}` 形状）——那是把透明换成猜测，也是"薄包装"明确不许的自研。
+>  这条形状写在 `loom schema` 的 redis `db.query.sql` 描述里，agent 读一次即知。
+>
+**体积是第二个维度（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞上一个 500 KB 的 JSONB/日志列时形同无上限（实测信封 500,279 B、`truncated:false`）。所以 db 族（pg/mysql/file/redis/mongo，mongo 含 `db.aggregate`）另有 `max_bytes`：缺省 `0`=不限，>0 时按行/文档累计字节，超预算即停并写 `truncated=true` + `warnings`（写明上限、保留行数、实际字节、下一步）。**单行本身超预算时返回 0 行**——不为"至少给一行"而越界。该值不进 result 字段（避免未声明键噪音），只在 warnings 文本里。
 > 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
 > "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显、`truncated` + `row_limit`），而不是靠猜测。
 
