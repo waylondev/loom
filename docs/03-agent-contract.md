@@ -97,6 +97,8 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 > **可选字段**：`result` 子结构里带 `omitempty` 的字段（如 `file.open.trunc`/`offset`、`file.list.entries[].size`/`mod_time`）**缺省即零值**，`loom schema` 的 `required` 只列必然出现的键。信封**顶层**字段不受此规则影响——顶层永远齐全。
 >
 > **结果规模：插件给缺省上限，但永不静默截断（ADR-087）**：`db.query` / `db.query`(mongo) 在**未显式**给 `max_rows` 时按缺省 `1000` 行返回，`result.truncated=true` 且 `result.row_limit` 回显生效上限；显式 `max_rows=0` 表示"我确实要全量"（ADR-032 的语句级控制仍然有效，写 `LIMIT`/`max_rows` 都行）。这是**插件侧**能力声明，不是宿主裁剪——宿主对结果零解释（02 §7.4）。缺省上限存在的理由只有一个：agent 的上下文是预算，十万行 JSON 会把预算烧光，而"不声不响给全部"和"不声不响截断"两种都是撒谎。
+>
+> **体积是第二个维度（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞上一个 500 KB 的 JSONB/日志列时形同无上限（实测信封 500,279 B、`truncated:false`）。所以 db 族（pg/mysql/file/redis/mongo，mongo 含 `db.aggregate`）另有 `max_bytes`：缺省 `0`=不限，>0 时按行/文档累计字节，超预算即停并写 `truncated=true` + `warnings`（写明上限、保留行数、实际字节、下一步）。**单行本身超预算时返回 0 行**——不为"至少给一行"而越界。该值不进 result 字段（避免未声明键噪音），只在 warnings 文本里。
 > 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
 > "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显、`truncated` + `row_limit`），而不是靠猜测。
 
@@ -142,7 +144,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 前者的"补 `--instance`"能收敛，后者永远收敛不了——把后者说成参数错误，agent 会一直在补参数。
 
-**能力自身的旁路事实必须自述（ADR-090/091）**：插件把"你拿到的不是全量 / 这份数据只在本次调用有效"这类话写进 `result.warnings`（字符串数组），宿主提升到信封 `warnings` 并从 `result` 摘除。已落地的三类：`http` 响应体被 `--max-bytes` 截断、`db.query` 被 `max_rows`（含缺省 1000）截断、`cache:memory` 的写入只在本次进程内有效（下一次 `get` 必然 miss）。**判断标准**：agent 只看信封就要能知道"值不值得信、下一步怎么取全量"，而不是去读插件源码或 `plugin.yaml`。
+**能力自身的旁路事实必须自述（ADR-090/091）**：插件把"你拿到的不是全量 / 这份数据只在本次调用有效"这类话写进 `result.warnings`（字符串数组），宿主提升到信封 `warnings` 并从 `result` 摘除。已落地的四类：`http` 响应体被 `--max-bytes` 截断、`db.query` 被 `max_rows`（含缺省 1000）或 `max_bytes` 截断、`cache:memory` 的写入只在本次进程内有效（下一次 `get` 必然 miss）。**判断标准**：agent 只看信封就要能知道"值不值得信、下一步怎么取全量"，而不是去读插件源码或 `plugin.yaml`。
 
 ## 3. 退出码与错误码
 

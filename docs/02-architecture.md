@@ -1477,6 +1477,43 @@ instances:
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
 - **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
 
+### ADR-098 审计只记"意图"，不记"载荷值"
+
+**背景**：`loom db query --params '["S3cr3t-T0ken-abc123"]'` 之后，`audit.jsonl` 的 `detail` 是
+`db.query params=["S3cr3t-T0ken-abc123"] sql=…`——原值落盘。已有脱敏只能认**形态**
+（`sk-*`、`password=`、`Bearer`、JWT），任意形态的 token/口令一律漏过去。
+
+**这不是"外部系统的问题"**：写进审计文件的是 loom 自己，而审计文件会被收集、备份、上传。
+
+**决定**：在 `capabilityDetail`（拼 detail 的地方）把"值是数据而不是意图"的入参脱成
+`<payload N bytes>`：`params`、`documents`、`update`、`value`、`content`。清单刻意很小、只增不改语义。
+
+**为什么不继续加正则**：形态规则是"猜它长得像密钥"，永远追不上；按**键名**判断是结构事实，
+不看内容、不猜、也不需要 agent 遵守约定。代价是这些入参的事后取证只剩长度——
+但 `sql`/`command`/`key`/`path` 这些意图字段照常记录，足以回答"谁在什么时候对什么做了什么"。
+不新增配置项、不新增开关：默认即安全，不允许"为了取证把明文打开"。
+
+### ADR-097 db 族的字节上限：行数上限挡不住"一行很大"
+
+**背景**：`db.query` 只有 `--max-rows`（默认 1000），因为"多少行"是 agent 最容易爆上下文的原因。
+但实测发现另一个维度的失控：PG 返回一个 500 KB 的单格（`repeat('x',500000)`），信封 500,279 B、
+`truncated:false`、`warnings:[]`；两列就 1,000,296 B。`SELECT *` 撞上 JSONB/大文本/blob 列时，
+行数上限等于没有上限——而 `http`/`file` 早就有 `--max-bytes`，db 族是能力面不齐。
+
+**决定**：db 族的 query（以及 mongo 的 query/aggregate）增加 `--max-bytes`，语义与 http/file 一致：
+`0`（默认）= 不限，>0 = 按**行/文档累计**的字节预算。超预算即停，并且必须自己说出来：
+`truncated=true` + `warnings` 一条（写明上限、实际保留行数、约多少字节、下一步怎么办）。
+
+**边界（为什么不做一个"全局输出预算"）**：
+- 宿主不该知道 `rows` / `documents` 是什么——那是插件语义。把截断放在宿主，就等于让宿主猜载荷结构，
+  "薄包装"立刻变成"厚中间件"。
+- 所以预算放进各驱动，共用一份 SDK 原语（`sdk/types.BudgetRows` / `RowBytes`），
+  六个调用点合起来只多一行判断；不新建任何"统一输出层"。
+- 单行本身超预算时返回 0 行而不是硬塞——**不能为了"至少给一行"而越界**，那还是静默撒谎。
+
+**代价**：信封里不再有 `max_bytes` 字段（未在 result schema 声明的键会被宿主判为越界，反而制造噪音）；
+上限值只出现在 `warnings` 文本里。`row_limit` 仍然是行数这一维的机器可读字段。
+
 ### ADR-096 命名建议只走结构规则，不维护别名表（"极简薄包装"的边界）
 - **背景**：agent 最容易踩的不是语义错，而是"同义词幻觉"——它按常识写 `loom db exec`、`loom http request --method GET`，而命令树是能力名（`db.write` / `http.get`）。用别名表兜（`exec→write`、`request→get`）能提高一次成功率，但代价是宿主里多一份需要长期维护的映射，且新增能力时永远可能漏一条——这与"宿主是薄包装、命令树由能力声明生成"的既有前提冲突。
 - **决策 1（宿主 0.5.3）**：`unknown command` / "不是本 kind 下的能力"只给两条**纯结构**建议——① 编辑距离最近（`qery` → `query`，`--max_rows` → `--max-rows`）；② 唯一前缀（`q` → `query`，多候选时不猜）。两者都不中时回落为 `expected.commands` 全清单。

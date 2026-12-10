@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: db
 driver: mongo
 binary: loom-plugin-db-mongo
-version: 0.1.2
+version: 0.1.3
 sdkVersion: 0.2.0
 description: MongoDB（mongo-driver v2；collection+filter 读写、聚合管道原样下发、索引自省）
 capabilities:

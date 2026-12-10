@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.5"
+	version    = "0.1.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -186,8 +186,11 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	// max_rows 是显式翻页参数：给定时读满即停，并如实标注 truncated，
 	// 不做静默截断（ADR-061）。0 = 不限，与 psql 一次取完一致。
 	maxRows := effectiveMaxRows(params)
+	maxBytes := effectiveMaxBytes(params)
 	data := []any{}
+	used := 0
 	truncated := false
+	byteCut := false
 	for rows.Next() {
 		if maxRows > 0 && len(data) >= maxRows {
 			truncated = true
@@ -201,6 +204,12 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		for j, v := range vals {
 			row[j] = norm(v)
 		}
+		rb := types.RowBytes(row)
+		if maxBytes > 0 && used+rb > maxBytes {
+			byteCut = true
+			break
+		}
+		used += rb
 		data = append(data, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -208,8 +217,13 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	}
 	out["rows"] = data
 	out["row_count"] = len(data)
-	out["truncated"] = truncated
+	out["truncated"] = truncated || byteCut
 	out["row_limit"] = maxRows
+	if byteCut {
+		appendWarning(out, fmt.Sprintf(
+			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节；下一行放不下就停了。要更多请调大 --max-bytes，或分页取。",
+			maxBytes, len(data), used))
+	}
 	// COPY ... TO STDOUT 的字节流不在 db.query 的信封契约内：pgx 会把它读空，
 	// 结果看起来是 columns=[] / rows=[] 的"成功"——这属于静默降级。
 	// 按服务不可用如实报出，由调用方改用 SELECT。
@@ -222,9 +236,9 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	// 所以必须自己说出来：agent 拿到 ok=true 却只有第一组 rows 时，
 	// 会把"没返回"误读成"不存在"（例如 `UPDATE …; SELECT count(*) …` 的校验丢失）。
 	if n := types.CountStatements(sqlText); n > 1 {
-		out["warnings"] = []string{fmt.Sprintf(
+		appendWarning(out, fmt.Sprintf(
 			"语句共 %d 条，本次只返回第 1 个结果集（PostgreSQL 驱动只暴露首个结果集）；要拿到后续结果，请把它们拆成独立调用。",
-			n)}
+			n))
 	}
 	return out, nil
 }
@@ -234,6 +248,25 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 // 理由：agent 拿到十万行 JSON 会把上下文撑爆，而"不声不响截断"又是撒谎。
 // 所以给一个保守默认上限 + 如实标注 truncated/row_limit；显式 max_rows=0 表示不限。
 const defaultMaxRows = 1000
+
+// effectiveMaxBytes：字节上限，缺省 0=不限（与 http/file 的 max_bytes 语义一致）。
+func effectiveMaxBytes(params map[string]any) int {
+	if _, ok := params["max_bytes"]; ok {
+		return intParam(params, "max_bytes")
+	}
+	return 0
+}
+
+// appendWarning 追加一条 warnings（多个原因可共存，不互相覆盖）。
+func appendWarning(out map[string]any, msg string) {
+	if w, ok := out["warnings"]; ok {
+		if list, ok2 := w.([]string); ok2 {
+			out["warnings"] = append(list, msg)
+			return
+		}
+	}
+	out["warnings"] = []string{msg}
+}
 
 // effectiveMaxRows 区分"没给"与"显式给 0"：前者落到默认上限，后者不限。
 func effectiveMaxRows(params map[string]any) int {
@@ -514,6 +547,7 @@ func manifestJSON() manifest {
 				"properties": {
 					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
 					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不会静默截断（ADR-087）" },
+					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计，含单元格大小）；缺省 0=不限。大文本/JSON 列会把信封撑到 MB 级，行数上限挡不住，需要它兜底；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
 					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（PostgreSQL 用 $1,$2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false

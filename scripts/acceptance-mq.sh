@@ -236,7 +236,7 @@ case "$MODE" in
       L mq publish --instance app --topic "$TOPIC" --value "hello2"
     ;;
   mqtt|mqtt-auth)
-    assert "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- \
+    assert_net "2.2 retained 发布（订阅者上线即收到）" 0 '"retain":true' -- \
       L mq publish --instance app --topic "$TOPIC" --value "hello-$MODE" --retain
     ;;
 esac
@@ -276,7 +276,7 @@ case "$MODE" in
 esac
 case "$MODE" in
   mqtt|mqtt-auth)
-    assert "3.1 consume 取回 retained 载荷" 0 "\"value\":\"$(b64 "hello-$MODE")\"" -- \
+    assert_net "3.1 consume 取回 retained 载荷" 0 "\"value\":\"$(b64 "hello-$MODE")\"" -- \
       L mq consume --instance app --topic "$TOPIC" --max-messages 1 --wait 3s
     ;;
 esac

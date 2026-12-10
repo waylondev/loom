@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.0"
+	version    = "0.6.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -473,17 +473,62 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if limit > 0 && len(allRows) > limit {
 		allRows = allRows[:limit]
 	}
+	rowCut := limit > 0 && count > limit
 	rows := make([]any, 0, len(allRows))
 	for _, r := range allRows {
 		rows = append(rows, r)
 	}
-	return map[string]any{
+	// 字节上限（ADR-097）：一个 500 KB 的 value（大 JSON/大 blob 的缓存项）就能把
+	// 信封撑到 MB 级，行数上限挡不住；按行累计，超预算即停并如实标注。
+	maxBytes := effectiveMaxBytes(params)
+	used := 0
+	byteCut := false
+	if maxBytes > 0 {
+		kept := make([]any, 0, len(rows))
+		for _, r := range rows {
+			rb := types.RowBytes(asRow(r))
+			if used+rb > maxBytes {
+				byteCut = true
+				break
+			}
+			used += rb
+			kept = append(kept, r)
+		}
+		rows = kept
+	} else {
+		for _, r := range rows {
+			used += types.RowBytes(asRow(r))
+		}
+	}
+	out := map[string]any{
 		"columns":   cols,
 		"rows":      rows,
 		"row_count": len(rows),
 		"row_limit": limit,
-		"truncated": limit > 0 && count > limit,
-	}, nil
+		"truncated": rowCut || byteCut,
+	}
+	if byteCut {
+		out["warnings"] = []string{fmt.Sprintf(
+			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
+			maxBytes, len(rows), used)}
+	}
+	return out, nil
+}
+
+// asRow 把信封里的一行还原成 []any（redis 的 rows 元素本身就是 []any）。
+func asRow(v any) []any {
+	if r, ok := v.([]any); ok {
+		return r
+	}
+	return []any{v}
+}
+
+// effectiveMaxBytes：结果字节上限，缺省 0=不限（ADR-097）。
+func effectiveMaxBytes(params map[string]any) int {
+	if _, ok := params["max_bytes"]; ok {
+		return intParam(params, "max_bytes")
+	}
+	return 0
 }
 
 // effectiveMaxRows 取行数上限：缺省 1000；显式 0 表示不限（与 SQL/mongo 驱动同口径）。
@@ -887,7 +932,8 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" },
-					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "返回行数上限（默认 1000；0=不限，用于 LRANGE/SMEMBERS 这类长度由数据决定的命令）" }
+					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "返回行数上限（默认 1000；0=不限，用于 LRANGE/SMEMBERS 这类长度由数据决定的命令）" },
+					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。单个大 value 就能撑爆信封，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" }
 				},
 				"additionalProperties": false
 			}`),
