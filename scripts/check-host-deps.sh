@@ -18,6 +18,7 @@ ALLOW=(
   "github.com/waylondev/loom"
   "github.com/waylondev/loom/sdk"
   "github.com/spf13/cobra"
+  "github.com/spf13/pflag"      # cobra 的 flag 解析底层，internal/cli/root.go 直接用它（非业务驱动）
   "gopkg.in/yaml.v3"
   "github.com/zalando/go-keyring"
   "github.com/hashicorp/go-plugin"
