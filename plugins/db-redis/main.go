@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.5.3"
+	version    = "0.6.0"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -466,11 +466,46 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	for _, c := range dedupCols(allCols) {
 		cols = append(cols, c)
 	}
+
+	// 默认行数上限与 SQL 驱动一致（1000）：LRANGE/SMEMBERS/KEYS 这类命令的返回长度
+	// 由数据决定，不设上限时一次调用能把整条大 list 拉进信封。显式 --max-rows 0 仍表示不限。
+	limit := effectiveMaxRows(params)
+	if limit > 0 && len(allRows) > limit {
+		allRows = allRows[:limit]
+	}
 	rows := make([]any, 0, len(allRows))
 	for _, r := range allRows {
 		rows = append(rows, r)
 	}
-	return map[string]any{"columns": cols, "rows": rows, "row_count": count}, nil
+	return map[string]any{
+		"columns":   cols,
+		"rows":      rows,
+		"row_count": len(rows),
+		"row_limit": limit,
+		"truncated": limit > 0 && count > limit,
+	}, nil
+}
+
+// effectiveMaxRows 取行数上限：缺省 1000；显式 0 表示不限（与 SQL/mongo 驱动同口径）。
+func effectiveMaxRows(params map[string]any) int {
+	const def = 1000
+	v, ok := params["max_rows"]
+	if !ok || v == nil {
+		return def
+	}
+	switch t := v.(type) {
+	case int:
+		return t
+	case int64:
+		return int(t)
+	case float64:
+		return int(t)
+	case string:
+		if n, err := strconv.Atoi(t); err == nil {
+			return n
+		}
+	}
+	return def
 }
 
 // write 执行 Redis 命令（命令按行分隔，与 redis-cli 批模式一致）。
@@ -851,7 +886,8 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" }
+					"sql": { "type": "string", "description": "Redis 命令（返回 columns+rows 形态，如 GET/TTL/KEYS；权限由 ACL 决定）" },
+					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "返回行数上限（默认 1000；0=不限，用于 LRANGE/SMEMBERS 这类长度由数据决定的命令）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -894,9 +930,11 @@ func manifestJSON() manifest {
 				"properties": {
 					"columns":   { "type": "array", "items": { "type": "string" } },
 					"rows":      { "type": "array", "items": { "type": "array" } },
-					"row_count": { "type": "integer" }
+					"row_count": { "type": "integer", "description": "本次返回的行数（截断时就是上限）" },
+					"row_limit": { "type": "integer", "description": "生效的行数上限（0=不限）" },
+					"truncated": { "type": "boolean", "description": "数据行多于上限、本次只返回前 row_limit 行时为 true" }
 				},
-				"required": ["columns", "rows", "row_count"]
+				"required": ["columns", "rows", "row_count", "row_limit", "truncated"]
 			}`),
 			"db.write": json.RawMessage(`{
 				"type": "object",

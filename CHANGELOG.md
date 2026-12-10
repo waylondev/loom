@@ -2,6 +2,15 @@
 
 ## 未发布
 
+### 云主机就地起四个真后端：空 filter 直接报错、死端口报 TIMEOUT、redis 无行数上限（2026-12-10，ADR-093）
+
+云主机没有 docker 也没有 root，四个后端就地起在 127.0.0.1：Redis 7.2.5（源码构建）、MongoDB 7.0.14、MySQL 8.0.40（官方 minimal tar + 本地 libaio）、PostgreSQL 16.4（源码编译）。36 项矩阵修后 36/36。
+
+- **`db-mongo` 0.1.2**：① 不带 `--filter` 的 `db.query` 直接失败——驱动 v2 的 `Find(ctx,nil)` 回 `document is nil`，被透传成 `GENERIC`；改成缺省归一 `bson.D{}`。② `row_limit` 已在出参里返回却没声明，每次调用都挂一条"未声明键"告警；补进 schema。③ 死端口 10 s 报 `TIMEOUT`(6) 而消息里写着 `connection refused`；新增 `connectErrWithCtx`：宿主未到死线 → `CONNECT_FAILED`，宿主已结束 → 归还宿主的码。
+- **`db-redis` 0.6.0（破坏性）**：`db.query` 没有行数上限（`LRANGE`/`SMEMBERS`/`KEYS` 长度由数据决定），且不标注。改为与 SQL/mongo 同口径：默认 1000 行、`--max-rows 0` 不限、出参补 `row_limit`/`truncated`。
+- **实测确认**：中文/emoji/换行逐字节往返、`column_types` 精确、`row_limit`+`truncated`、服务端原文（`SQLSTATE 42P01`/`Error 1146`）、死端口 0.1 s 归因、mongo 管道与命中数、redis 多命令/扫描游标/pipeline/`WRONGTYPE`。
+- **留证**：redis 的 list 结果一行一元素、hash 结果一行一对象，形状差异没有在 schema 里说清；Oracle 仍无法本机真跑（无 root/docker/公开实例）。
+
 ### 公网免费端点真跑 mq/sftp：file.open 截断不自述、键名三套写法（2026-12-10，ADR-092）
 
 本机没有 docker，四个 SQL 驱动与 kafka 也没有免注册的公开实例可连。改用两类**真的公开、免注册**的端点把 `mq:mqtt` 与 `file:sftp` 跑起来：`broker.hivemq.com:1883`、`test.rebex.net:22`（demo 只读账户，`/pub/example` 16 个真实文件），18 项修后 18/18。

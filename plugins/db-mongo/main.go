@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.0"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -81,7 +81,7 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	if err := c.Ping(ctx, nil); err != nil {
 		_ = c.Disconnect(context.Background())
-		return connectErr(err)
+		return connectErrWithCtx(ctx, err)
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -218,6 +218,11 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	sortDoc, err := docParam(params, "sort")
 	if err != nil {
 		return nil, err
+	}
+	// 缺省 filter 归一成空文档：mongo-driver v2 的 Find 收到 nil 会直接报
+	// "document is nil"（实测 2026-12-10），而"列出整个集合"是最常见的一次调用。
+	if filter == nil {
+		filter = bson.D{}
 	}
 	maxRows := effectiveMaxRows(params)
 	op := options.Find()
@@ -660,6 +665,23 @@ func classify(err error, connect bool) types.ErrorCode {
 	return types.ErrGeneric
 }
 
+// connectErrWithCtx 把"建连失败"归因到正确的一方。
+//
+// 宿主 ctx 先撤/超时 → 归宿主（CANCELED / TIMEOUT，运行期契约）。
+// 宿主还没到死线而 Ping 已经失败 → 这个 deadline 来自插件自己的拓扑选择窗口
+// （默认 10s 或 --timeout 更小者），它描述的是"在这个窗口内连不上"，
+// 不是"跑得慢"：实测死端口 10.1s 报 TIMEOUT(6)，而同一句话里已经写着
+// "connect: connection refused"——类别必须由原因定（ADR-076/079）。
+func connectErrWithCtx(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return types.E(types.CtxCodeOf(ctxErr), sanitize(err.Error()))
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return types.E(types.ErrConnectFailed, sanitize(err.Error()))
+	}
+	return connectErr(err)
+}
+
 func connectErr(err error) error {
 	return types.E(classify(err, true), sanitize(err.Error()))
 }
@@ -800,7 +822,8 @@ const docsOut = `{
 	"properties": {
 		"documents":      { "type": "array", "items": { "type": "object" }, "description": "结果文档（空结果集是 [] 不是 null）" },
 		"document_count": { "type": "integer" },
-		"truncated":      { "type": "boolean", "description": "max_rows 给定且还有后续文档时为 true" }
+		"truncated":      { "type": "boolean", "description": "max_rows 给定且还有后续文档时为 true" },
+		"row_limit":      { "type": "integer", "description": "本次生效的行数上限（保守默认，0 = 不限）" }
 	},
 	"required": ["documents", "document_count", "truncated"]
 }`
