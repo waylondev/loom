@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
