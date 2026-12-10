@@ -9,6 +9,11 @@ loom-plugin-*.exe
 loom-plugin-*
 /plugins/db-redis/db-redis
 /plugins/mq-kafka/mq-kafka
+# 历史上被误提交过的一批（本轮从索引移除，文件仍可在本地构建）
+/plugins/db-file/db-file
+/plugins/db-mysql/db-mysql
+/plugins/db-oracle/db-oracle
+/plugins/db-postgres/db-postgres
 *.dll
 *.so
 *.dylib

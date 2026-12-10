@@ -203,7 +203,6 @@ var Handshake = plugin.HandshakeConfig{
 	MagicCookieValue: types.MagicCookieValue,
 }
 
-
 // ---- 插件侧 stderr 噪音过滤（ADR-087） ----
 
 // pluginNoise 是 go-plugin 自身写到标准库 log 的生命周期噪音特征。

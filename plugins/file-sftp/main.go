@@ -765,4 +765,3 @@ func manifestJSON() manifest {
 		},
 	}
 }
-

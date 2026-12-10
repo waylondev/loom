@@ -99,6 +99,7 @@ class H(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(n) if n else b""
         if self.path == "/echo":
             body = json.dumps({"marker": "loom-http-echo", "method": self.command,
+                                  "body": self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()}, separators=(",", ":"))  # 紧凑：断言按无空格形态比对
                                "body": raw.decode("utf-8", "replace")}).encode()
             self.send_response(200)
         else:

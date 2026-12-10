@@ -2,3 +2,6 @@
 # 若被签出成 CRLF，shebang 后带 \r 会令解释器找不到 `bash\r`。
 # 仅在 Windows 且 core.autocrlf=true 的机器上才有这个风险，故显式钉死。
 *.sh text eol=lf
+# Go 源码必须 LF：Windows 上提交过的 CRLF 会让 Linux CI 的 gofmt 判"需要格式化"
+# （ADR-094 的 CI 红就是这么来的）。这一行保证任何平台签出/入库都归一成 LF。
+*.go text eol=lf

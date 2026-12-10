@@ -80,4 +80,3 @@ func instanceFlag(cmd *cobra.Command) string {
 	v, _ := cmd.Flags().GetString("instance")
 	return v
 }
-
