@@ -982,7 +982,10 @@ func (c *conn) readPartitions(ctx context.Context, topic string) ([]kafka.Partit
 		// Kafka 的 "[3] Unknown Topic Or Partition" 是术语，agent 读不出"是 topic
 		// 还没建还是 broker 坏了"。这里换成人话，其余仍走 fail 的分类。
 		if errors.Is(perr, kafka.UnknownTopicOrPartition) {
-			return nil, types.E(types.ErrGeneric, "topic 不存在（broker 上还没有这个 topic）: "+topic)
+			// 人话在前（agent 要能判断"该先 publish 建出来"），原文在后（排障与
+			// 验收脚本按 Kafka 术语 grep，ADR-094）。丢掉原文等于把上游的证词删了。
+			return nil, types.E(types.ErrGeneric, fmt.Sprintf(
+				"topic 不存在（broker 上还没有这个 topic）: %s（Kafka: %v）", topic, perr))
 		}
 		return nil, fail(types.ErrGeneric, perr)
 	}
