@@ -78,6 +78,8 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >
 > **数组恒为数组**：`warnings`、`result.columns`、`result.rows`、`result.tables`、`result.entries`、`result.messages` 等数组字段**空时是 `[]`，永不是 `null`**（ADR-030）。agent 不需要 `if x == null` 的防御分支。
 >
+> **`warnings` 的两个来源**：① 宿主自己发现的问题（出参声明与真实结果不一致，ADR-044）；② **插件自述的运行期告警**——插件在 `result.warnings`（字符串数组）里放一条，宿主提升到信封 `warnings` 并从 `result` 摘除（ADR-090）。约定成立的理由：`result` 是业务数据，agent 没有理由去翻它；而"结果被截断/上游只给了半份"正是 agent 必须立刻知道的。形状不对（非字符串数组）时宿主原样保留、不改写。
+>
 > **二进制恒为 base64**：`result.data`（`file.open`）、`result.messages[].key` / `.value`（`mq.consume`）在 JSON 里是 **base64 字符串**（ADR-031）。这是唯一不损坏数据的选择——按 UTF-8 文本直出会把二进制静默换成 U+FFFD。要文本请自行 base64 解码。
 >
 > **`db` 的二进制值是对象，不是裸 base64**：`db.query` 行向量里的二进制列出成 `{"$b64":"AP+A/g=="}`（ADR-084），与入参 `params` 里的 `{"$b64":...}` 完全同构——读出的字节可以原样写回去。判据由插件侧给出（驱动自述类型是 BLOB/bytea/RAW 一类，**或**类型名缺失且字节不是合法 UTF-8），agent 只认形状：**值是一个只含 `$b64` 键的对象**就是字节，否则是普通值。`file.open` / `mq.consume` 仍是裸字符串（那两处的响应体本身就是一条字节流，没有歧义）。

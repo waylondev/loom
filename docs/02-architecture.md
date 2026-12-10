@@ -1463,7 +1463,20 @@ instances:
 - **重叠保护**：`applyArgHint` 的通用"子命令不存在"提示在 `error.hint` 已存在时不再覆盖，避免根因被降级成手误提示。
 - **顺带修的自省不一致**：`loom schema` 里宿主兜底的 `file.*`（插件未装，ADR-020 L2）原先没有 `plugin` 字段，8/18 条缺，agent 会读成"这能力不需要插件"。现在恒给 `<kind>:builtin` + `builtin: true`。
 - **验证**：`internal/cli/plugin_missing_test.go` 三个用例（缺插件→`PLUGIN_UNAVAILABLE`+hint+expected 且 stderr 0 B；真拼错→仍 `BAD_ARGUMENT`；schema 每个能力都有 `plugin`，兜底项 `builtin=true`）。真机 19 项宿主矩阵复测见 ADR 落地后报告。
-- **未做**：截断（`truncated=true` 无 `warnings`、`bytes_total`）属 `http` 插件的出参契约，按"插件是外围"的优先级排后。
+- **未做**：截断（`truncated=true` 无 `warnings`、`bytes_total`）属 `http` 插件的出参契约，按"插件是外围"的优先级排后（已由 ADR-090 解决）。
+
+### ADR-090 信封不做 HTML 转义 + 插件告警上抬 + 截断自述（HTTP 实测三处）
+- **背景（公网真机，12/15 → 修后 15/15）**：拿 `http` 插件跑 15 个真实公网场景，三处只有"看信封的人"才会疼的问题：
+  1. 世界银行 300 国 XML（body 138,058 B、5,668 个 `<`），信封 **202,808 B = body 的 146.9%**，其中约 28 KB 是 `encoding/json` 默认把 `< > &` 写成 `\u003c \u003e \u0026`；
+  2. PyPI `orjson`（4.5 MB）默认 `--max-bytes 1 MiB` 截断：`truncated=true`、`size=1048576`，**`warnings=[]`、`exit 0`**，body 正切在 `"sha256":"589e…` 中间——真机 R4 里 loom 因此给出 `wheel=None`（三臂唯一错答案）；
+  3. 两条 `Set-Cookie` 在 `headers` 里被合并成 `"a=1, b=2"`：`Expires=Wed, 21 Oct …` 自带逗号，合并后不可逆，"登录 → 带 cookie 再调"的 agent 直接漏 cookie。
+- **决策 1（宿主）**：信封序列化改 `json.Encoder` + `SetEscapeHTML(false)`。转义只防"把 JSON 塞进 HTML `<script>`"，本契约的 stdout 永远是给程序读的单行 JSON，没有这个用途；解码结果完全不变（`TestBodyNotHTMLEscaped` 断言 stdout 无 `\u003c`、body 解码后逐字节等于原文）。
+- **决策 2（宿主）**：`result.warnings`（字符串数组）由宿主提升到信封 `warnings` 并从 `result` 摘除。此前信封 `warnings` 只有宿主能写（出参对账），插件想说"结果是残卷"只能塞进 `result`——而 `result` 是业务数据，agent 没有理由去翻；不摘除还会被 schemacheck 判成"未声明键"，每次截断多一条噪音。形状不对（非字符串数组）原样保留，不猜。
+- **决策 3（插件 `http` 0.3.1）**：截断自述——`bytes_total`（正文总字节，`-1` = chunked 对端不给长度）恒出现；`truncated=true` 时 `result.warnings` 写明"共 N 字节，只返回前 M 字节（--max-bytes=M），0 表示不截断"。`max_bytes=0` 语义从"参数错误"改为**不截断**（agent 下载资产/校验 sha256 必须有这条路）；`set_cookie` 给原值数组（`headers` 里仍按 RFC 7230 逗号合并，但 Set-Cookie 例外，见决策 3 背景）。
+- **代价**：`result` 多两个键（向后兼容新增）；`max_bytes=0` 从报错变成合法（旧调用方若故意靠它报错，行为变了，但没人会这么用）。
+- **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
+- **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
+
 
 
 ## 6. 架构对需求的覆盖自查

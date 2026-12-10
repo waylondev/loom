@@ -2,6 +2,16 @@
 
 ## 未发布
 
+### HTTP 公网实测三处：信封不转义 HTML、插件告警上抬、截断自述（2026-12-10，ADR-090）
+
+拿 `http` 插件跑 15 个真实公网场景（GitHub / PyPI / httpbingo / 世界银行），修前 12/15。三处问题都属"agent 看不见或看见了也没用"：
+
+- **宿主：信封不再做 HTML 转义**。`encoding/json` 默认把 `< > &` 写成 `\u003c` 等，语义不变但字节虚增——世界银行 300 国 XML（body 138,058 B、5,668 个「<`」）信封 202,808 B = body 的 **146.9%**，约 28 KB 纯属转义；agent 读日志看到的也是转义形态。改 `json.Encoder.SetEscapeHTML(false)`，解码结果不变（`TestBodyNotHTMLEscaped` 钉住）。
+- **宿主：`result.warnings` 提升进信封 warnings**。信封 warnings 此前只有宿主能写，插件说"结果是残卷"只能塞 `result`——agent 不会翻，schemacheck 还会把它当"未声明键"。现在插件放字符串数组，宿主上抬并摘除；形状不对原样保留。
+- **插件 `http` 0.3.1：截断必须自述**。`truncated=true` 时 `result.warnings` 写明"共 N 字节，只返回前 M 字节（--max-bytes=M），0 表示不截断"，`result.bytes_total`（-1 = chunked 无长度）恒出现。此前 PyPI `orjson` 4.5 MB 被切在 `"sha256":"589e…` 中间却 `warnings=[]`、`exit 0`，R4 里 loom 因此给出错答案。
+- **插件：`max_bytes=0` = 不截断**（原来直接 `BAD_ARGUMENT`，agent 想下载资产/校验摘要时无路可走）；**`set_cookie`** 给 Set-Cookie 原值数组（`headers` 里按 RFC 7230 逗号合并，但 Set-Cookie 值含 `Expires=Wed, 21 Oct …` 的逗号，合并不可逆）。
+- **真机复测**：19 项宿主矩阵 18/19（H17 截断转绿），HTTP 15 项矩阵 15/15；PyPI 4.5 MB 信封 4.93 MB（107.7%，含 JSON 引号转义），XML 信封降到 141.8%。
+
 ### 插件缺件归因成 `PLUGIN_UNAVAILABLE`，不再伪装成"命令不存在"（2026-12-10，ADR-089）
 
 来源是宿主层真机矩阵（19 项）里的高严重度缺口，不是设想：驱动插件没装时命令树缺节点，cobra 只能报 `unknown command "http"`、exit 2（`BAD_ARGUMENT`），agent 会去改调用名而不是装插件。

@@ -3,6 +3,7 @@
 package envelope
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -147,10 +148,33 @@ func Reset() {
 	lastExitMu.Unlock()
 }
 
+// marshalNoHTMLEscape 序列化信封，关掉 encoding/json 默认的 HTML 转义。
+//
+// 默认的 json.Marshal 会把 < > & 写成 \u003c \u003e \u0026——JSON 语义不变，
+// 但 body 是 HTML/XML 时每个「<」从 1 字节变成 6 字节：真机测世界银行 300 国
+// XML（body 138,058 B、5,668 个「<」）信封 202,808 B = body 的 146.9%，其中约
+// 28 KB 纯属转义虚增；agent 读日志时看到的也是 \u003c 而不是原文（ADR-090）。
+// 转义只防「把 JSON 塞进 HTML <script>」，本契约的 stdout 永远是给程序读的
+// 单行 JSON，没有这个用途，所以关掉是净收益、且不改变任何解码结果。
+func marshalNoHTMLEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	// Encoder 会追加换行；Write 自己加，避免出现空行。
+	if n := len(b); n > 0 && b[n-1] == '\n' {
+		b = b[:n-1]
+	}
+	return b, nil
+}
+
 // Write 序列化信封到 w（保证单行 JSON；stdout 只有这一行）。
 func Write(w io.Writer, env *Envelope) error {
 	normalize(env)
-	b, err := json.Marshal(env)
+	b, err := marshalNoHTMLEscape(env)
 	if err != nil {
 		// 信封自身 marshaling 失败是宿主 bug——尽力输出最小信封（字段集仍恒定）
 		fallback := fmt.Sprintf(`{"envelope_version":%d,"ok":false,"command":%s,"instance":"","plugin":"","result":null,"warnings":[],`+

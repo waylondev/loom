@@ -29,7 +29,7 @@ func buildManifest() manifest {
     "path": {"type": "string", "description": "相对 base_url 的路径（以 / 开头，不能含 scheme）；可带 ?k=v 查询串，会解析进 query 而不是编码进路径"},
     "query": {"type": "object", "description": "查询参数（JSON 对象；值为字符串/数字/布尔或它们的数组）"},
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
-    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true，不会报错"}
+    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"}
   },
   "required": ["path"],
   "additionalProperties": false
@@ -43,7 +43,7 @@ func buildManifest() manifest {
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
     "body": {"type": "string", "description": "请求体原文（不重新编码；JSON 请自带引号与转义）"},
     "content_type": {"type": "string", "description": "请求 Content-Type；缺省且有 body 时按 application/json"},
-    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true，不会报错"}
+    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"}
   },
   "required": ["method", "path"],
   "additionalProperties": false
@@ -72,12 +72,14 @@ var httpOutputSchema = json.RawMessage(`{
     "body": {"type": "string", "description": "响应体原文：encoding=utf8 时为原样文本（JSON/XML/HTML 都不改写），base64 时为原文字节的 base64"},
     "encoding": {"type": "string", "description": "utf8 | base64"},
     "size": {"type": "integer", "description": "返回的字节数（截断后）"},
-    "truncated": {"type": "boolean", "description": "是否因 max_bytes 截断"},
+    "truncated": {"type": "boolean", "description": "是否因 max_bytes 截断（为 true 时信封 warnings 必有一条说明）"},
+    "bytes_total": {"type": "integer", "description": "整份响应的字节数；-1 表示对端未给长度（chunked）"},
+    "set_cookie": {"type": "array", "description": "响应的 Set-Cookie 原值数组（headers 里的同名项按 RFC 7230 用逗号合并，Set-Cookie 不可合并，做 cookie 串联看这里）", "items": {"type": "string"}},
     "request": {"type": "object", "description": "实际发出的请求（凭据已脱敏）",
       "properties": {"method": {"type": "string"}, "url": {"type": "string"}},
       "required": ["method", "url"]}
   },
-  "required": ["status", "headers", "body", "encoding", "size", "truncated", "request"]
+  "required": ["status", "headers", "body", "encoding", "size", "truncated", "bytes_total", "request"]
 }`)
 
 func main() {
