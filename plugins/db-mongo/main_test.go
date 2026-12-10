@@ -122,10 +122,12 @@ func TestDocsParamShape(t *testing.T) {
 	}
 }
 
-// TestNormBinaryIsBase64：二进制出 base64，不猜文本编码（ADR-037）。
-func TestNormBinaryIsBase64(t *testing.T) {
-	if got := norm(bson.Binary{Subtype: 0, Data: []byte{0x00, 0xFF}}); got != "AP8=" {
-		t.Fatalf("binary=%v want AP8=", got)
+// TestNormBinaryIsB64Tagged：二进制出 {"$b64":"..."}，与 pg/mysql/file/oracle 同一口径
+// （ADR-099）：裸 base64 串无法与文本区分，agent 看不出这是字节还是字面量。
+func TestNormBinaryIsB64Tagged(t *testing.T) {
+	got, ok := norm(bson.Binary{Subtype: 0, Data: []byte{0x00, 0xFF}}).(map[string]any)
+	if !ok || got[types.B64Key] != "AP8=" {
+		t.Fatalf("binary=%v want {$b64:AP8=}", got)
 	}
 	id := bson.NewObjectID()
 	mm, ok := norm(bson.M{"_id": id, "t": bson.DateTime(0), "d": bson.D{{Key: "x", Value: int32(1)}}}).(map[string]any)

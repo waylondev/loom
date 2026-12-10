@@ -3,9 +3,9 @@
 // 能力：db.query / db.write / db.schema。
 //
 // 完整客户端：SQL 原样交给 MySQL（不切分、不改写、不预设只读），与 mysql CLI 一致。
-// 多语句由 DSN 的 multiStatements=true 放行（go-sql-driver 默认禁多语句，是驱动层
-// 的注入防护默认值；loom 的"完整客户端"语义需要它显式打开，语义等同 mysql CLI 的
-// `--delimiter` 交互里逐条 `;` 提交）。
+// DSN 也原样交给驱动，插件不改用户连接串（ADR-099）：多语句放行需要用户在 DSN 里显式
+// 写 `multiStatements=true`（go-sql-driver 默认禁多语句，是驱动层的注入防护默认值）；
+// 没写就是驱动语义——多语句按驱动方式失败，错误原文如实返回。
 //
 // 权限由 MySQL 账号（GRANT）决定，插件与宿主都不做二次授权判定。
 //
@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.6"
+	version    = "0.1.7"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -82,26 +82,12 @@ func (i *impl) connFor(instanceID string) (*engine, error) {
 	return e, nil
 }
 
-// normalizeDSN 保证多语句放行。go-sql-driver 默认 multiStatements=false（注入防护），
-// 完整客户端需要整串多语句下发，故显式打开（与 mysql CLI 交互语义一致）。
-// 用户 DSN 已带该参数时不重复追加。
-func normalizeDSN(dsn string) string {
-	if strings.Contains(strings.ToLower(dsn), "multistatements") {
-		return dsn
-	}
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
-	return dsn + sep + "multiStatements=true"
-}
-
 // Connect 打开 per-instance 连接（幂等可重入：重复 Connect 先关旧连接）。
 func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
 	if cfg.DSN == "" {
 		return types.E(types.ErrBadArgument, "dsn 必须提供（instance config dsn 或 credentials.dsn）")
 	}
-	db, err := sql.Open("mysql", normalizeDSN(cfg.DSN))
+	db, err := sql.Open("mysql", cfg.DSN)
 	if err != nil {
 		return types.E(types.ErrConnectFailed, err.Error())
 	}
@@ -540,7 +526,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）" },
+					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）；多条语句需 DSN 显式 multiStatements=true，否则按驱动语义失败" },
 						"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
 					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。大文本/JSON 列会让信封涨到 MB 级，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
 					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（MySQL 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
@@ -551,7 +537,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
+					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）；多条语句需 DSN 显式 multiStatements=true，否则按驱动语义失败" },
 					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 ?；省略=不绑定。只接受标量 string/number/boolean/null。带参数时按单条语句报 affected（多语句请不带 params）（ADR-082）" }
 				},
 				"additionalProperties": false

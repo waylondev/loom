@@ -1475,7 +1475,42 @@ instances:
 - **决策 3（插件 `http` 0.3.1）**：截断自述——`bytes_total`（正文总字节，`-1` = chunked 对端不给长度）恒出现；`truncated=true` 时 `result.warnings` 写明"共 N 字节，只返回前 M 字节（--max-bytes=M），0 表示不截断"。`max_bytes=0` 语义从"参数错误"改为**不截断**（agent 下载资产/校验 sha256 必须有这条路）；`set_cookie` 给原值数组（`headers` 里仍按 RFC 7230 逗号合并，但 Set-Cookie 例外，见决策 3 背景）。
 - **代价**：`result` 多两个键（向后兼容新增）；`max_bytes=0` 从报错变成合法（旧调用方若故意靠它报错，行为变了，但没人会这么用）。
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
-- **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
+- **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先；ADR-099 起由 `Transport.DisableCompression=true` 真正落实，此前 Go 传输层默认会偷偷协商 gzip 并解压）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
+
+### ADR-099 二进制口径统一：不猜、带标签、可往返（并纠一处"实现与自述不符"）
+
+**背景**：审计全部插件后确认三处偏离"原样透传"，都是 loom 自己加的：
+
+1. `db:mysql` 在用户 DSN 没写 `multiStatements` 时**静默追加** `multiStatements=true`。
+   这不只是"帮个忙"：驱动默认禁多语句是注入防护的默认值，插件替用户把它拆了，
+   而且信封里一个字都不说——agent 完全不知道自己的连接串被改过。
+2. `db:mongo` 把 `bson.Binary` 出成**裸 base64 串**，而 `db:postgres`/`db:mysql`/`db:file`/`db:oracle`
+   一律出 `{"$b64":"..."}`（`types.BinaryValue`）。同一份字节，五家两种写法：agent 看 mongo 的
+   `"AAECAw=="` 无法判断是文本还是字节，看 pg 的 `$b64` 一眼就知道。这是转写造成的信息丢失。
+3. `http` 的 ADR 写着"不因 `Accept-Encoding: gzip` 自行解压（当前不发该头）"，**实际没做到**：
+   Go 传输层默认会偷偷加 `Accept-Encoding: gzip` 并自动解压，然后把 `Content-Encoding` 从
+   响应头里抹掉。agent 看到的字节与请求头都对不上"服务端到底返回了什么"，且自述是假的。
+
+**决定**（三条都不新增语义，只把已发生的行为说清楚或改回原样）：
+
+- **DSN 原样交给驱动**：删掉 `normalizeDSN`，`sql.Open` 收 `cfg.DSN` 原文。没开
+  `multiStatements` 就是驱动语义（多语句失败、错误原文如实返回）；`db.query`/`db.write` 的 `sql`
+  描述里写明"多条语句需 DSN 显式 `multiStatements=true`，否则按驱动语义失败"，让 agent 能自己修。
+- **二进制一律 `{"$b64":"..."}`**：`db:mongo` 的 `bson.Binary` 与 `bson.Raw` 兜底改走
+  `types.BinaryValue`，与其余四家同形。列值混在一行里，必须有类型标签才可逆。
+- **`Transport.DisableCompression = true`**：与 curl 默认一致，不自动协商 gzip；
+  要压缩由调用方在 `headers` 里显式传 `Accept-Encoding`，此时响应体按字节原样进出，
+  压缩流不是合法 UTF-8 → 走 `encoding=base64`，`content-encoding` 头原样保留。
+
+**口径（两类载荷，各自有判据）**：
+- **列值/字段值里的字节**（db 五家）：`{"$b64":"..."}`。判据是驱动自述的列类型（ADR-083/084），不是 Go 类型。
+- **整份就是字节的载荷**（`http.body`、`file.open.data`、`mq.consume` 的每条 `value`）：
+  字符串 + `encoding` 字段自述（`utf8`/`base64`）。`file.open` 与 `mq.consume` 补上 `encoding`
+  （恒为 `base64`），与 `http` 同名字义；`file.write`、`mq.publish` 相应接受可选 `encoding`
+  （缺省 `utf8`），使 `open → write`、`consume → publish` 可直接回喂而不用 agent 自己解码。
+
+**不做**：不按命令语义给 Redis 回复重排形状、不建 mime 猜测、不发明"自动跟随重定向"、
+不在 mongo 里替用户补 `filter={}`、不给 MQ 消息自动判文本/二进制（无类型信息就只能一律 base64 并自述）。
 
 ### ADR-098 审计只记"意图"，不记"载荷值"
 

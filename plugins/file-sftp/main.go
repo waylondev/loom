@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.3.0"
+	version    = "0.3.1"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -385,7 +385,7 @@ func (i *impl) open(ctx context.Context, instanceID string, params map[string]an
 	if rerr != nil {
 		return nil, fsErr("read", p, rerr)
 	}
-	res := map[string]any{"offset": offset}
+	res := map[string]any{"offset": offset, "encoding": "base64"}
 	// 文件总字节数（Stat 与本次 Open 共用同一会话，代价是一次 stat，不额外建连接）。
 	// agent 只看信封就要能算"还差多少"，不必再发一次 file.stat。
 	var total int64 = -1
@@ -415,6 +415,14 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 		return nil, types.E(types.ErrBadArgument, "path 必须提供")
 	}
 	data := strParam(params, "data")
+	// encoding=base64 时才解码；缺省 utf8 表示 data 就是文本原文（与 file.open 的 encoding 自述对称）。
+	if strParam(params, "encoding") == "base64" {
+		raw, derr := base64.StdEncoding.DecodeString(data)
+		if derr != nil {
+			return nil, types.E(types.ErrBadArgument, "encoding=base64 但 data 不是合法 base64："+derr.Error())
+		}
+		data = string(raw)
+	}
 	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
@@ -653,7 +661,8 @@ func manifestJSON() manifest {
 				"required": ["path", "data"],
 				"properties": {
 					"path": { "type": "string" },
-					"data": { "type": "string", "maxLength": 16777216 }
+					"data": { "type": "string", "maxLength": 16777216, "description": "按 UTF-8 原文写入；encoding=base64 时先解码再按字节写入（可直接回喂 file.open 的 data）" },
+					"encoding": { "type": "string", "enum": ["utf8", "base64"], "default": "utf8", "description": "data 的编码：utf8=文本原文（缺省），base64=字节的 base64（用于二进制写入）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -717,11 +726,12 @@ func manifestJSON() manifest {
 				"properties": {
 					"offset": { "type": "integer" },
 					"data":   { "type": "string", "description": "base64 编码的文件内容块" },
+					"encoding": { "type": "string", "description": "恒为 base64：data 是按字节原样返回的 base64；与 http 的 encoding 同名字义（ADR-099）" },
 					"truncated": { "type": "boolean", "description": "还有后续字节未返回时为 true（与 http/db 同名同义，ADR-091）" },
 					"bytes_total": { "type": "integer", "description": "文件总字节数（与本次 Open 同会话 Stat 得到）；-1 表示 Stat 失败、大小未知" },
 					"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述，由宿主提升到信封 warnings 并从 result 摘除（ADR-090）" }
 				},
-				"required": ["offset", "data", "truncated", "bytes_total"]
+				"required": ["offset", "data", "encoding", "truncated", "bytes_total"]
 			}`),
 			"file.write": json.RawMessage(`{
 				"type": "object",

@@ -107,6 +107,18 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 > 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
 > "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显、`truncated` + `row_limit`），而不是靠猜测。
 
+> **二进制只有两种写法，各有判据（ADR-099）**：① **列值/字段值里的字节**（db 五家）一律
+> `{"$b64":"..."}` —— 判据是驱动自述的列类型（ADR-083/084），不是 Go 类型，agent 一眼能把它与同行的
+> 文本值区分开；② **整份就是字节的载荷**（`http.body`、`file.open.data`、`mq.consume` 每条 `value`）是
+> 字符串 + `encoding` 字段（`utf8`|`base64`），与 `http` 同名字义。`file.open`/`mq.consume` 恒为
+> `base64`（无类型信息就不猜，只自述）；`file.write`/`mq.publish` 接受可选 `encoding`（缺省 `utf8`），
+> 使 `open→write`、`consume→publish` 可直接回喂。**插件不因"看起来像文本"就自动把字节转文本，
+> 也不因"是二进制"就替调用方解码。**
+>
+> **HTTP 不替对端做压缩协商（ADR-099）**：默认不发 `Accept-Encoding`（与 curl 一致），对端就没理由
+> 压缩；调用方显式传了 `Accept-Encoding: gzip` 时，body 按字节原样返回（`encoding=base64`），
+> `content-encoding` 头原样保留——不自动解压、也不抹头。
+>
 ### 2.4 脱敏规则（N9）
 
 信封、warnings、error、stderr 日志、审计记录中**禁止出现** DSN、密码、token、私钥内容；SDK 与宿主对错误消息统一脱敏（`***`）。凭据引用本身（`env:PROD_PG_DSN`）可以出现。
