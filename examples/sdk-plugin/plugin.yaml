@@ -3,7 +3,7 @@ kind: sys
 driver: env
 binary: loom-plugin-sys-env
 version: 0.1.0
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: 外部模块用 loom-sdk 写的示例插件（返回宿主环境信息）
 capabilities:
   - sys.info

@@ -5,7 +5,7 @@ kind: echo
 driver: echo
 binary: loom-plugin-echo-echo
 version: 0.1.0
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: 测试专用插件（M1 链路与 stdout 混沌；不属正式 kind）
 capabilities:
   - echo.echo

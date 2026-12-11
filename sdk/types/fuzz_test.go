@@ -24,12 +24,19 @@ func FuzzCanonical(f *testing.F) {
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return // 非 JSON 输入不是本函数的输入域
 		}
-		got := Canonical(v)
+		got, cerr := Canonical(v)
+		if cerr != nil {
+			t.Fatalf("Canonical(%s) 报错：%v", raw, cerr)
+		}
 		if _, err := json.Marshal(got); err != nil {
 			t.Fatalf("Canonical(%s) 结果无法 JSON 序列化：%v", raw, err)
 		}
 		// 规整必须幂等：再规整一次结果不变（否则"一次打击"不成立）。
-		if again, err := json.Marshal(Canonical(got)); err != nil {
+		againVal, cerr2 := Canonical(got)
+		if cerr2 != nil {
+			t.Fatalf("二次 Canonical 报错：%v", cerr2)
+		}
+		if again, err := json.Marshal(againVal); err != nil {
 			t.Fatalf("二次 Canonical 无法序列化：%v", err)
 		} else if first, _ := json.Marshal(got); string(first) != string(again) {
 			t.Fatalf("Canonical 不幂等：%s vs %s", first, again)

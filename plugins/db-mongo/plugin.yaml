@@ -5,7 +5,7 @@ kind: db
 driver: mongo
 binary: loom-plugin-db-mongo
 version: 0.1.5
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: MongoDB（mongo-driver v2；collection+filter 读写、聚合管道原样下发、索引自省）
 capabilities:
   - db.query

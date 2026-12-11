@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -90,7 +91,11 @@ func TestCanonicalMakesAnyJSONValueWireSafe(t *testing.T) {
 	}
 
 	// 规整后：round-trip 还原成 JSON 数组形状（[]any 的 []any）
-	src := InvokeResult{Result: Canonical(raw)}
+	canon, cerr := Canonical(raw)
+	if cerr != nil {
+		t.Fatalf("Canonical 报错: %v", cerr)
+	}
+	src := InvokeResult{Result: canon}
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(&src); err != nil {
 		t.Fatalf("规整后仍无法编码: %v", err)
@@ -129,7 +134,11 @@ func TestCanonicalShapes(t *testing.T) {
 			[][]int{{1, 2}},
 		},
 	}
-	got := Canonical(in).(map[string]any)
+	cv, cerr := Canonical(in)
+	if cerr != nil {
+		t.Fatalf("Canonical 报错: %v", cerr)
+	}
+	got := cv.(map[string]any)
 	if got["n"] != int(7) || got["big"] != int64(8) || got["f"] != float64(1.5) || got["ok"] != true {
 		t.Errorf("标量被改动了: %#v", got)
 	}
@@ -149,7 +158,8 @@ func TestCanonicalShapes(t *testing.T) {
 	}
 	// 非容器入参不 panic
 	for _, v := range []any{nil, "x", 1, 1.5, true} {
-		if Canonical(v) != v {
+		got2, err2 := Canonical(v)
+		if err2 != nil || got2 != v {
 			t.Errorf("%#v 应原样返回", v)
 		}
 	}
@@ -192,4 +202,57 @@ func TestNormalizeJSONEmptySlices(t *testing.T) {
 	NormalizeJSON("x")
 	var s string
 	NormalizeJSON(&s)
+}
+
+// TestCanonicalRejectsUnknownStruct 未登记的结构体必须在**编码前**被判死：
+// 否则 gob 在编码端才失败，宿主只看到 `reading body unexpected EOF`，
+// 结果与原因一起丢（09 §8.19 / §8.29 两次真机事故的同一根因）。
+func TestCanonicalRejectsUnknownStruct(t *testing.T) {
+	type myDoc struct{ A int }
+	_, err := Canonical(map[string]any{"doc": myDoc{A: 1}})
+	if err == nil {
+		t.Fatal("未登记结构体应报错")
+	}
+	if !strings.Contains(err.Error(), "myDoc") || !strings.Contains(err.Error(), "$.doc") {
+		t.Fatalf("错误应点名类型与路径，实际 %v", err)
+	}
+
+	// 已登记的载体（OrderedObject）必须能过，且保持顺序
+	o := OrderedObject{Fields: []Field{{Key: "z", Value: 1}, {Key: "a", Value: 2}}}
+	got, err := Canonical(map[string]any{"o": o})
+	if err != nil {
+		t.Fatalf("OrderedObject 应允许上 wire: %v", err)
+	}
+	b, err := json.Marshal(got)
+	if err != nil || !strings.Contains(string(b), `{"z":1,"a":2}`) {
+		t.Fatalf("OrderedObject 顺序丢失: %s / %v", b, err)
+	}
+}
+
+// TestWireErrorJSONRoundTrip ADR-101：错误也走类型化通道。
+// 用例刻意选带冒号的目标系统报错——旧的前缀解析会把 `dial tcp 127.0.0.1`
+// 当成 code，静默退化成 GENERIC（这正是要消灭的"文本契约"脆性）。
+func TestWireErrorJSONRoundTrip(t *testing.T) {
+	orig := &PluginError{Code: ErrConnectFailed, Message: `dial tcp 127.0.0.1:5432: connect: refused`}
+	wire := Wire(orig)
+	if !strings.HasPrefix(wire.Error(), "{") {
+		t.Fatalf("线协议应是 JSON，实际 %q", wire.Error())
+	}
+	got := DecodeWireError(wire)
+	pe, ok := got.(*PluginError)
+	if !ok {
+		t.Fatalf("解码应得 *PluginError，实际 %T", got)
+	}
+	if pe.Code != ErrConnectFailed {
+		t.Fatalf("code 丢了：%q（原始 message %q）", pe.Code, pe.Message)
+	}
+	if pe.Message != orig.Message {
+		t.Fatalf("message 应逐字保留：%q", pe.Message)
+	}
+
+	// 目标系统自己返回的 JSON 报错原文，不得被当成信封吃掉
+	raw := DecodeWireError(errors.New(`{"error":"invalid jql"}`)).(*PluginError)
+	if raw.Code != ErrGeneric || raw.Message != `{"error":"invalid jql"}` {
+		t.Fatalf("非信封 JSON 应原样保留，实际 %#v", raw)
+	}
 }

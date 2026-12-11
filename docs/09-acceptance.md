@@ -2749,3 +2749,18 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 
 其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
 新增驱动时请在此表补一行，并写清"为什么测不了"，而不是把该驱动悄悄留在"已实现"里。
+
+### ADR-101 结构体判死 + 错误 JSON 化：真机复跑
+
+- **出参类型**：`types.Canonical` 改严格后，未登记结构体在**编码前**报错并带路径与类型名
+  （`$.doc 是 myDoc：结构体不能上 wire…`），单测 `TestCanonicalRejectsUnknownStruct`；
+  `OrderedObject` 仍可过并保序。
+- **错误通道**：`Wire()` 把 `PluginError` 编成单行 JSON。取证用的是**真实** MySQL 死端口：
+  旧前缀解析会把 `dial tcp 127.0.0.1` 当 code → 退化成 GENERIC；现在
+  `CONNECT_FAILED` + message 逐字保留（`dial tcp 127.0.0.1:3310: connect: connection refused`）。
+- **声明边界**：`scripts/check-plugin-versions.sh` 同时对账 `version` 与 `sdkVersion`
+  （后者以 `types.SDKVersion` 为唯一事实源），进 CI lint job。
+- **回归**（全部真机）：四后端 36/36、extra 14/14、Kafka 12/12、http 验收 14 PASS + 1 N/A、
+  业务场景 15 PASS / 0 FAIL / 0 SKIP。
+- **顺手修**：`Makefile build-plugins` 漏了 `plugins/db-mongo` —— 打成发布包会带旧 mongo
+  二进制（install 时 MANIFEST_MISMATCH）。已补。

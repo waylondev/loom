@@ -34,6 +34,7 @@ func init() {
 	// 所以信封里需要一种"带顺序的 object"载体（ADR-099）。
 	gob.Register(OrderedObject{})
 	gob.Register(Field{})
+	RegisterWireStruct(OrderedObject{})
 }
 
 // Field 是有序对象里的一对键值。
@@ -178,17 +179,18 @@ func FromError(err error) *PluginError {
 	return &PluginError{Code: ErrGeneric, Message: err.Error()}
 }
 
-// ---- 错误码的线协议编码（ADR-017） ----
+// ---- 错误码的线协议编码（ADR-017 / ADR-101） ----
 //
 // net/rpc（gob）只能传 error 的**文本**（server 端 `err.Error()` → client 端
 // `errors.New(...)`），具体类型会在跨进程时蒸发。若不额外编码，插件侧
 // `CONNECT_FAILED` / `SERVICE_NOT_AVAILABLE` / `PATH_VIOLATION` 等结论一律
 // 退化为 GENERIC（退出码 1），03 §3 / 08 §4 的 code→exit 映射就失效。
 //
-// 约定：SDK 侧错误文本固定为 `<CODE>: <message>`（即 PluginError.Error() 的
-// 既有形态），宿主 client 侧用 DecodeWireError 还原为 *PluginError。
-// gob 消息体不变，故本编码对第三方插件向后兼容——插件无需感知，只需
-// 照旧 `return types.E(code, msg)`。
+// 约定（ADR-101 起）：SDK 把 *PluginError 编成 **单行 JSON** 作为 error 文本，
+// 宿主 client 侧用 DecodeWireError 还原。为什么不是 `<CODE>: <message>` 前缀：
+// message 里本身就可能出现冒号（`dial tcp 127.0.0.1:5432`），前缀解析会把
+// `dial tcp 127.0.0.1` 误当 code → 静默退化成 GENERIC；且文本前缀装不下
+// 任何额外字段。JSON 自带边界，插件无需感知，照旧 `return types.E(code, msg)`。
 const wireSep = ": "
 
 // DecodeWireError 把线协议错误文本还原为 *PluginError（未知前缀 → GENERIC）。
@@ -201,12 +203,55 @@ func DecodeWireError(err error) error {
 		return err
 	}
 	msg := err.Error()
+
+	// 现行形态：SDK 侧的 JSON 编码。
+	if strings.HasPrefix(msg, "{") {
+		var pe PluginError
+		if json.Unmarshal([]byte(msg), &pe) == nil {
+			if !IsKnownCode(pe.Code) {
+				pe.Code = ErrGeneric
+			}
+			if pe.Message == "" && pe.Code == ErrGeneric {
+				// 不是我们的信封（例如目标系统返回的 JSON 报错原文），原样保留
+				return &PluginError{Code: ErrGeneric, Message: msg}
+			}
+			return &PluginError{Code: pe.Code, Message: pe.Message}
+		}
+	}
+
+	// 旧形态（0.2.x 插件）：`<CODE>: <message>`。保留是为了让手工装的旧包
+	// 报错仍然可读，而不是把整段文本塞进 GENERIC——它不改变判定口径。
 	if i := strings.Index(msg, wireSep); i > 0 {
 		if code := ErrorCode(msg[:i]); IsKnownCode(code) {
 			return &PluginError{Code: code, Message: msg[i+len(wireSep):]}
 		}
 	}
 	return &PluginError{Code: ErrGeneric, Message: msg}
+}
+
+// wireErr 是 *PluginError 的**线协议载体**：net/rpc 只传 error 文本，
+// 这里让文本本身就是 JSON（ADR-101）。
+//
+// 为什么不改 PluginError.Error()：同一份 Error() 还用于日志与信封 message，
+// 那些地方要的是人能读的 `CODE: msg`；编码只在跨进程这一刻发生。
+type wireErr struct{ pe *PluginError }
+
+func (w *wireErr) Error() string {
+	b, err := json.Marshal(w.pe)
+	if err != nil { // 理论上不可达：两个字符串字段
+		return string(w.pe.Code) + wireSep + w.pe.Message
+	}
+	return string(b)
+}
+
+func (w *wireErr) Unwrap() error { return w.pe }
+
+// Wire 把任意 error 规整并以 JSON 形态返回，供 SDK 在 RPC 返回值上使用。
+func Wire(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &wireErr{pe: FromError(err)}
 }
 
 // ---- 线协议值规整（gob 只认已注册的具体类型） ----
@@ -229,57 +274,90 @@ func DecodeWireError(err error) error {
 // ——改数值类型会改变宿主/插件既有断言；[]byte 原样保留（已在 init 注册）。
 // 结构体不在规整范围：能力出参的契约里没有 struct，遇到即由 gob 如实报错，
 // 不在这里替插件"翻译"成 map（那会掩盖插件一侧的类型错误）。
-func Canonical(v any) any { return canonicalValue(reflect.ValueOf(v), 0) }
+func Canonical(v any) (any, error) { return canonicalValue(reflect.ValueOf(v), 0, "$") }
 
-func canonicalValue(v reflect.Value, depth int) any {
+func canonicalValue(v reflect.Value, depth int, path string) (any, error) {
 	if depth > maxNormalizeDepth || !v.IsValid() {
-		return nil
+		return nil, nil
 	}
 	switch v.Kind() {
 	case reflect.Interface, reflect.Ptr:
 		if v.IsNil() {
-			return nil
+			return nil, nil
 		}
-		return canonicalValue(v.Elem(), depth+1)
+		return canonicalValue(v.Elem(), depth+1, path)
 	case reflect.Map:
 		if v.IsNil() {
-			return nil
+			return nil, nil
 		}
 		out := make(map[string]any, v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
 			// JSON 对象的键恒为字符串；非字符串键按文本取（plugin 若返回
 			// map[int]x，这里也只是让它能上 wire，不猜业务语义）。
-			out[fmt.Sprint(iter.Key().Interface())] = canonicalValue(iter.Value(), depth+1)
+			k := fmt.Sprint(iter.Key().Interface())
+			val, err := canonicalValue(iter.Value(), depth+1, path+"."+k)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = val
 		}
-		return out
+		return out, nil
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 { // []byte（含命名类型）
 			if v.IsNil() {
-				return nil
+				return nil, nil
 			}
 			b := make([]byte, v.Len())
 			copy(b, v.Bytes())
-			return b
+			return b, nil
 		}
 		if v.IsNil() {
-			return nil
+			return nil, nil
 		}
 		out := make([]any, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			out[i] = canonicalValue(v.Index(i), depth+1)
+			val, err := canonicalValue(v.Index(i), depth+1, fmt.Sprintf("%s[%d]", path, i))
+			if err != nil {
+				return nil, err
+			}
+			out[i] = val
 		}
-		return out
+		return out, nil
 	case reflect.Array:
 		out := make([]any, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			out[i] = canonicalValue(v.Index(i), depth+1)
+			val, err := canonicalValue(v.Index(i), depth+1, fmt.Sprintf("%s[%d]", path, i))
+			if err != nil {
+				return nil, err
+			}
+			out[i] = val
 		}
-		return out
+		return out, nil
+	case reflect.Struct:
+		// 结构体上不了 wire——gob 对 interface 里的具体类型要求两端都注册过，
+		// 未注册的结构体在**编码端**才失败，宿主只看到 `reading body unexpected EOF`，
+		// 结果与错误一起丢（09 §8.19 / §8.29 两次真机事故）。
+		// 所以在这里提前判死，并说清楚该改成什么（04 §4.2）。
+		if _, ok := wireStructs[v.Type()]; ok {
+			return v.Interface(), nil
+		}
+		return nil, fmt.Errorf("%s 是 %s：结构体不能上 wire；按 04 §4.2 摊成 JSON 原生值"+
+			"（时间用 RFC3339 字符串、库结构体取其标量字段）；确有必要新增载体类型时只能加在 sdk/types 并登记 wireStructs",
+			path, v.Type().String())
 	default:
-		return v.Interface()
+		return v.Interface(), nil
 	}
 }
+
+// wireStructs 是"允许以结构体形态上 wire"的白名单。
+//
+// 只有在 sdk/types 里定义、并在 init 里 gob.Register 过的载体类型才能进这里——
+// 两侧共用同一份 sdk，"能上 wire"的判定才有一处事实源。插件不得自造类型塞进来。
+var wireStructs = map[reflect.Type]bool{}
+
+// RegisterWireStruct 登记一个可上 wire 的结构体载体（仅限 sdk/types 内部使用）。
+func RegisterWireStruct(v any) { wireStructs[reflect.TypeOf(v)] = true }
 
 // NormalizeJSON 把 JSON 可见的 nil 切片就地替换为空切片。
 //

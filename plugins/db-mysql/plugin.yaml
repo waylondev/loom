@@ -5,7 +5,7 @@ kind: db
 driver: mysql
 binary: loom-plugin-db-mysql
 version: 0.1.7
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: MySQL 数据库（原样下发 SQL，多语句与复合语句由服务端解释）
 capabilities:
   - db.query

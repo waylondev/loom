@@ -167,6 +167,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ## 3. 退出码与错误码
 
+**错误只以结构化形态跨进程（ADR-101）**：插件侧 `types.PluginError{code,message}` 在写 wire 前编成
+单行 JSON，宿主解码后落进信封 `error`。不要假设存在"`CODE: message` 文本前缀"——它只是 0.2.x
+旧包的回落兼容；从 message 里切 code 会因目标系统报错自带冒号（`dial tcp 127.0.0.1:3310`）而误判。
+
 ### 3.1 退出码（进程）
 
 | 码 | 含义 | 信封 error.code 示例 |

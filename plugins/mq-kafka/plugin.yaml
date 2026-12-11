@@ -5,7 +5,7 @@ kind: mq
 driver: kafka
 binary: loom-plugin-mq-kafka
 version: 0.4.6
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: Kafka（kafka-go；发布/消费/分区/位点/消费组）
 capabilities:
   - mq.consume

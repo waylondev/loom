@@ -18,7 +18,7 @@ go mod tidy
 #    只有两种情况才动它：
 #    a) 要改 SDK 本体 / 完全离线 → 取消注释 replace 指到 /path/to/loom/sdk；
 #    b) SDK 发布了新模块版本 → 只改 require 的版本号；manifest 的 sdk_version 是
-#       **握手号**（types.SDKVersion=0.2.0），不随模块版本走——改它会让已装插件
+#       **握手号**（types.SDKVersion=0.3.0），不随模块版本走——改它会让已装插件
 #       全部 SDK_VERSION_MISMATCH(4)。
 
 # 3. 构建（CGO_ENABLED=0，-ldflags "-s -w"）
