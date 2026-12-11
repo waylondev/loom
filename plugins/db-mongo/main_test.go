@@ -140,8 +140,27 @@ func TestNormBinaryIsB64Tagged(t *testing.T) {
 	if _, ok := mm["t"].(string); !ok {
 		t.Errorf("DateTime=%T want string(RFC3339)", mm["t"])
 	}
-	if inner, ok := mm["d"].(map[string]any); !ok || inner["x"] != int32(1) {
+	inner, ok := mm["d"].(types.OrderedObject)
+	if !ok || len(inner.Fields) != 1 || inner.Fields[0].Key != "x" || inner.Fields[0].Value != int32(1) {
 		t.Errorf("嵌套 bson.D=%v", mm["d"])
+	}
+}
+
+// TestNormDocKeepsFieldOrder：Mongo 文档是有序的，信封里字段顺序必须与库里一致——
+// 解成 Go map 再进 JSON 会被 encoding/json 按键名重排（ADR-099：不替用户重写形状）。
+func TestNormDocKeepsFieldOrder(t *testing.T) {
+	d := bson.D{
+		{Key: "z", Value: int32(1)},
+		{Key: "a", Value: int32(2)},
+		{Key: "m", Value: bson.D{{Key: "y", Value: int32(3)}, {Key: "b", Value: int32(4)}}},
+	}
+	raw, err := json.Marshal(norm(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"z":1,"a":2,"m":{"y":3,"b":4}}`
+	if string(raw) != want {
+		t.Fatalf("信封顺序=%s want %s", raw, want)
 	}
 }
 

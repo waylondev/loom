@@ -1505,9 +1505,12 @@ instances:
 **口径（两类载荷，各自有判据）**：
 - **列值/字段值里的字节**（db 五家）：`{"$b64":"..."}`。判据是驱动自述的列类型（ADR-083/084），不是 Go 类型。
 - **整份就是字节的载荷**（`http.body`、`file.open.data`、`mq.consume` 的每条 `value`）：
-  字符串 + `encoding` 字段自述（`utf8`/`base64`）。`file.open` 与 `mq.consume` 补上 `encoding`
-  （恒为 `base64`），与 `http` 同名字义；`file.write`、`mq.publish` 相应接受可选 `encoding`
-  （缺省 `utf8`），使 `open → write`、`consume → publish` 可直接回喂而不用 agent 自己解码。
+  字符串 + `encoding` 字段自述（`utf8`/`base64`）。`file.open` 与 `mq.consume` 恒为 `base64`
+  （无类型信息就不猜，只自述）。**写侧不另设参数**：`file.write` / `mq.publish` 只收 UTF-8 原文，
+  不做任何转码——加了 `encoding` 入参就是替调用方改语义，agent 自己解码再传原文即可。
+- **字段顺序不重排**：BSON 文档有序，落成 Go map 再进 JSON 会被 `encoding/json` 按键名排序。
+  信封侧用 `types.OrderedObject`（两端共享的 wire 类型，`MarshalJSON` 按原序输出），
+  `db:mongo` 的结果按库里顺序原样给出——顺序也是数据。
 
 **不做**：不按命令语义给 Redis 回复重排形状、不建 mime 猜测、不发明"自动跟随重定向"、
 不在 mongo 里替用户补 `filter={}`、不给 MQ 消息自动判文本/二进制（无类型信息就只能一律 base64 并自述）。

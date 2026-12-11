@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- **撤掉写侧的 `encoding` 入参，改成"写什么就是什么"**（`file.write` 0.3.2、`mq.publish` 0.4.6 / 0.2.4）：写侧只收 UTF-8 原文，解码交给调用方。读侧仍自述 `encoding:"base64"`（没有类型信息就只能照字节给，并说清）。理由：入参是替调用方改语义，出参才是如实自述——这个不对称是刻意的。
+- **`db:mongo` 不再丢字段顺序**（0.1.5）：`bson.D` 解出来按原序进 JSON。踩坑：第一版用插件私有类型，**gob 上 wire 直接报 `gob: type not registered for interface: bson.E`**（真机一跑就现形）——跨进程 interface 的具体类型必须两端都注册过，所以载体落在 `sdk/types.OrderedObject`（struct，`MarshalJSON` 按原序输出，校验层按 `reflect.Struct` 认作 object）。真机回读 `{z:1,a:2,m:{y:3,b:4}}` 字段顺序与写入一致。
 - **补上"真产品 + 真鉴权"这块缺口：本机真 Jenkins 2.580.3 八项场景全通**（`docs/09` 新增专节）。对端是 `jenkins.war` + 本地用户库（`admin`，匿名读关闭，`useCrumbs=true`），不是夹具：鉴权 GET 200/匿名 403/错密码 401/带 crumb 的 POST **201 + queue location（真排队）**/不带 crumb 的 POST 403 `No valid crumb`/构建后 `lastBuild` 为 `number:1, result:SUCCESS`/`--max-bytes 300` 截断自述/404 原文。审计同时核对：8 次调用无一处记录口令。附一条口径：Jira / Confluence 当年是协议级服务（`api_atlassian.py`），**不是真产品**（需 license + 数 GB），不要当成"真产品已验"。
 - **工具链升到 go1.26.12 + x/net v0.64.0（修 govulncheck 新报两条漏洞）**：`GO-2026-7051`（net/http IDNA）、`GO-2026-7052`（httputil.ReverseProxy）。升版后 `go mod tidy` 把 `github.com/spf13/pflag` 的 `// indirect` 摘掉——这是**事实归位**（`internal/cli/root.go` 直接 import 它，此前标注是陈旧的）。于是 `scripts/check-host-deps.sh` 的白名单补一行 `spf13/pflag`（cobra 的 flag 解析底层，非业务驱动，v1.0.9 本来就在 go.mod 里）。白名单仍只放 CLI/配置/凭据/插件传输四类，没有放开任何数据库/缓存/消息/文件传输驱动，薄宿主判据不变。踩坑记录：先把 `// indirect` 硬贴回去，build 能过，但 `release-package.sh` 立刻报 `updates to go.mod needed`，`release dryrun` 两平台全红——go.mod 的标注可以说谎，go 命令不会陪你说谎，按事实改才对。
 - **ADR-099 二进制口径统一（不再自行包装/转写，三处纠偏）**：

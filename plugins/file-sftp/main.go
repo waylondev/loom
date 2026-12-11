@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.3.1"
+	version    = "0.3.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -414,15 +414,8 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if p == "" {
 		return nil, types.E(types.ErrBadArgument, "path 必须提供")
 	}
+	// data 就是原文（ADR-099：宿主不替用户转码，写什么就写什么）。
 	data := strParam(params, "data")
-	// encoding=base64 时才解码；缺省 utf8 表示 data 就是文本原文（与 file.open 的 encoding 自述对称）。
-	if strParam(params, "encoding") == "base64" {
-		raw, derr := base64.StdEncoding.DecodeString(data)
-		if derr != nil {
-			return nil, types.E(types.ErrBadArgument, "encoding=base64 但 data 不是合法 base64："+derr.Error())
-		}
-		data = string(raw)
-	}
 	c, err := i.get(instanceID)
 	if err != nil {
 		return nil, err
@@ -661,8 +654,7 @@ func manifestJSON() manifest {
 				"required": ["path", "data"],
 				"properties": {
 					"path": { "type": "string" },
-					"data": { "type": "string", "maxLength": 16777216, "description": "按 UTF-8 原文写入；encoding=base64 时先解码再按字节写入（可直接回喂 file.open 的 data）" },
-					"encoding": { "type": "string", "enum": ["utf8", "base64"], "default": "utf8", "description": "data 的编码：utf8=文本原文（缺省），base64=字节的 base64（用于二进制写入）" }
+					"data": { "type": "string", "maxLength": 16777216, "description": "按 UTF-8 原文写入（不做任何转码）" }
 				},
 				"additionalProperties": false
 			}`),

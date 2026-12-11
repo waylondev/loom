@@ -38,7 +38,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "kafka"
-	version    = "0.4.5"
+	version    = "0.4.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 单次消费条数上限（05 §3.6；宿主也校验 1..1000，这里是插件侧的第二道）
@@ -492,14 +492,7 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	if value == "" {
 		return nil, types.E(types.ErrBadArgument, "value 必须提供")
 	}
-	// encoding=base64 时先解码再发（与 mq.consume 的 encoding 自述对称，可直接回喂）。
-	if strParam(params, "encoding") == "base64" {
-		raw, derr := base64.StdEncoding.DecodeString(value)
-		if derr != nil {
-			return nil, types.E(types.ErrBadArgument, "encoding=base64 但 value 不是合法 base64："+derr.Error())
-		}
-		value = string(raw)
-	}
+	// value 就是原文（ADR-099：宿主不替用户转码，发什么就发什么）。
 	key := strParam(params, "key")
 	msg := kafka.Message{
 		Value: []byte(value),
@@ -1086,8 +1079,7 @@ func manifestJSON() manifest {
 				"properties": {
 					"topic": { "type": "string" },
 					"key":   { "type": "string", "description": "分区键（省略=随机分区；给了就按 Murmur2 稳定落同一分区）" },
-					"value": { "type": "string", "description": "消息体（UTF-8 原文，≤1MB，宿主按上限校验）；encoding=base64 时按 base64 解码后再发" },
-					"encoding": { "type": "string", "enum": ["utf8", "base64"], "default": "utf8", "description": "value 的编码：utf8=文本原文（缺省），base64=字节的 base64（可直接回喂 mq.consume 的 value）" }
+					"value": { "type": "string", "description": "消息体（UTF-8 原文，≤1MB，宿主按上限校验；不做任何转码）" }
 				},
 				"additionalProperties": false
 			}`),

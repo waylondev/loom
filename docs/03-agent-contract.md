@@ -111,9 +111,11 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 > `{"$b64":"..."}` —— 判据是驱动自述的列类型（ADR-083/084），不是 Go 类型，agent 一眼能把它与同行的
 > 文本值区分开；② **整份就是字节的载荷**（`http.body`、`file.open.data`、`mq.consume` 每条 `value`）是
 > 字符串 + `encoding` 字段（`utf8`|`base64`），与 `http` 同名字义。`file.open`/`mq.consume` 恒为
-> `base64`（无类型信息就不猜，只自述）；`file.write`/`mq.publish` 接受可选 `encoding`（缺省 `utf8`），
-> 使 `open→write`、`consume→publish` 可直接回喂。**插件不因"看起来像文本"就自动把字节转文本，
+> `base64`（无类型信息就不猜，只自述）；`file.write`/`mq.publish` **只收 UTF-8 原文、没有 `encoding` 入参**
+> ——写侧不转码是刻意的：解码是调用方的事，宿主不替它改语义。**插件不因"看起来像文本"就自动把字节转文本，
 > 也不因"是二进制"就替调用方解码。**
+>
+> **字段顺序也算数据**：`db:mongo` 的文档按库里的顺序原样输出（`types.OrderedObject`，不按键名排序）。
 >
 > **HTTP 不替对端做压缩协商（ADR-099）**：默认不发 `Accept-Encoding`（与 curl 一致），对端就没理由
 > 压缩；调用方显式传了 `Accept-Encoding: gzip` 时，body 按字节原样返回（`encoding=base64`），
