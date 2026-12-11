@@ -92,7 +92,7 @@ type Handler interface {
 func Serve(meta Meta, impls map[string]any) // 类型断言探测 Handler；未实现则拒绝注册
 ```
 
-> **ADR-041 元驱动**：旧的每能力强类型 struct（`QueryRequest/WriteRequest/SchemaRequest/ListRequest/ConsumeRequest/PublishRequest/…`）与每 kind 一族接口（`DBQuery/DBWrite/MQConsume/MQPublish/FileRead/FileWrite/Cache`）**全部删除**。能力从「编译期代码」变为「manifest 自述数据」：入参/出参 schema 由插件 manifest（`config_schemas` + `output_schemas`）自述，运行时经通用 `Invoke` 以 `map[string]any` 承载，插件侧按 `capability` 分派。`SDKVersion = "0.2.0"`，旧插件握手时报 `SDK_VERSION_MISMATCH`（不保留迁移兼容代码）。
+> **ADR-041 元驱动**：旧的每能力强类型 struct（`QueryRequest/WriteRequest/SchemaRequest/ListRequest/ConsumeRequest/PublishRequest/…`）与每 kind 一族接口（`DBQuery/DBWrite/MQConsume/MQPublish/FileRead/FileWrite/Cache`）**全部删除**。能力从「编译期代码」变为「manifest 自述数据」：入参/出参 schema 由插件 manifest（`config_schemas` + `output_schemas`）自述，运行时经通用 `Invoke` 以 `map[string]any` 承载，插件侧按 `capability` 分派。`SDKVersion = "0.2.0"`（ADR-041 当时的值；现行 0.3.0，见 ADR-101），旧插件握手时报 `SDK_VERSION_MISMATCH`（不保留迁移兼容代码）。
 
 - **Stdout 物理保护（H8，顺序关键）**：`Serve` 第一行**先捕获** `fd1 := os.NewFile(1, "stdout")` 并交给 go-plugin 握手输出（magic-cookie/监听地址行写 fd1），**然后**才把 `os.Stdout` 重定向到 stderr，最后注册服务。顺序颠倒掐断握手（04 §5）。
 - **错误封装**：插件返回 `error` → SDK 转 `PluginError`，线协议编码为 `<CODE>: <message>`；宿主 `types.DecodeWireError` 还原，`typesMsg()` 只取 `Message` 写入信封——**`<CODE>: ` 前缀不进信封**（ADR-017 + ADR-028）。
