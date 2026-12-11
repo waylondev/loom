@@ -102,6 +102,12 @@ jobs:
         shell: bash
         run: bash scripts/check-host-deps.sh
 
+      # 版本两处同改（plugin.yaml / 代码常量）：对不上就 install 报
+      # MANIFEST_MISMATCH，或装新版按旧版本登记。见 04 §4.2。
+      - name: Plugin version single source
+        shell: bash
+        run: bash scripts/check-plugin-versions.sh
+
       # SDK 是独立 module：仓库内靠 go.work 看不出问题，必须在"外部作者视角"
       # （无 go.work、无 replace）下真编一次，否则 sdk 悄悄 import internal 也全绿。
       - name: SDK external dependency smoke
