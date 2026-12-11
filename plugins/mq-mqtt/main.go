@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.2.3"
+	version    = "0.2.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -287,15 +287,8 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	if topic == "" {
 		return nil, types.E(types.ErrBadArgument, "topic 必须提供")
 	}
+	// value 就是原文（ADR-099：宿主不替用户转码）。
 	value := strParam(params, "value")
-	// encoding=base64 时先解码再发（与 mq.consume 的 encoding 自述对称）。
-	if strParam(params, "encoding") == "base64" {
-		raw, derr := base64.StdEncoding.DecodeString(value)
-		if derr != nil {
-			return nil, types.E(types.ErrBadArgument, "encoding=base64 但 value 不是合法 base64："+derr.Error())
-		}
-		value = string(raw)
-	}
 	cli := mqtt.NewClient(c.opts())
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
@@ -354,8 +347,7 @@ func manifestJSON() manifest {
 				"required": ["topic"],
 				"properties": {
 					"topic":  { "type": "string", "description": "发布主题" },
-					"value":  { "type": "string", "description": "消息载荷（UTF-8 原文）；encoding=base64 时按 base64 解码后再发" },
-					"encoding": { "type": "string", "enum": ["utf8", "base64"], "default": "utf8", "description": "value 的编码：utf8=文本原文（缺省），base64=字节的 base64（可直接回喂 mq.consume 的 value）" },
+					"value":  { "type": "string", "description": "消息载荷（UTF-8 原文，不做任何转码）" },
 					"retain": { "type": "boolean", "description": "保留消息（订阅者上线即收到最后一条；MQTT 无历史回放，retained 是唯一补位手段）" }
 				},
 				"additionalProperties": false

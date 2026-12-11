@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.4"
+	version    = "0.1.5"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -273,7 +273,9 @@ func drain(ctx context.Context, cur *mongo.Cursor, maxRows, maxBytes int) (map[s
 			truncated = true
 			break
 		}
-		var m bson.M
+		// 解成 bson.D 而不是 bson.M：Mongo 的文档是有序的，先落进 Go map 再进 JSON 会被
+		// encoding/json 按键名重排，字段顺序就丢了（ADR-099：不替用户重写形状）。
+		var m bson.D
 		if err := cur.Decode(&m); err != nil {
 			return nil, queryErr("decode", err)
 		}
@@ -615,11 +617,11 @@ func norm(v any) any {
 	case time.Time:
 		return t.UTC().Format(time.RFC3339Nano)
 	case bson.Raw:
-		var m bson.M
-		if err := bson.Unmarshal(t, &m); err != nil {
+		var d bson.D
+		if err := bson.Unmarshal(t, &d); err != nil {
 			return types.BinaryValue(t)
 		}
-		return normMap(m)
+		return normDoc(d)
 	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return t
 	}
@@ -635,12 +637,14 @@ func normMap(m map[string]any) map[string]any {
 	return out
 }
 
-func normDoc(d bson.D) map[string]any {
-	out := make(map[string]any, len(d))
-	for _, e := range d {
-		out[e.Key] = norm(e.Value)
+// normDoc 保留文档的字段顺序（bson.D 有序；落到 map 再进 JSON 会被按键名重排）。
+// 载体用 types.OrderedObject：它是两端共享的 wire 类型，宿主侧按原序输出（ADR-099）。
+func normDoc(d bson.D) types.OrderedObject {
+	out := make([]types.Field, len(d))
+	for i, e := range d {
+		out[i] = types.Field{Key: e.Key, Value: norm(e.Value)}
 	}
-	return out
+	return types.OrderedObject{Fields: out}
 }
 
 func normList(l []any) []any {

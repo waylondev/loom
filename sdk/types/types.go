@@ -10,6 +10,7 @@ package types
 
 import (
 	"encoding/gob"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -29,6 +30,50 @@ func init() {
 	// []byte 也是合法的 JSON 值载体（二进制按 03 §2.3 由信封侧转 base64）。
 	// 与上面两种容器同理：作为 interface 里的具体类型，不注册就无法上 wire。
 	gob.Register([]byte{})
+	// 有序对象同理：BSON 文档是有序的，落到 Go map 再进 JSON 会被按键名重排，
+	// 所以信封里需要一种"带顺序的 object"载体（ADR-099）。
+	gob.Register(OrderedObject{})
+	gob.Register(Field{})
+}
+
+// Field 是有序对象里的一对键值。
+type Field struct {
+	Key   string
+	Value any
+}
+
+// OrderedObject 是保留字段顺序的 JSON 对象。
+//
+// 存在的唯一理由：JSON 的 object 在 Go 里默认落成 map，encoding/json 输出时按键名排序，
+// 顺序就丢了；而 BSON 文档、以及很多服务端返回本来就是有序的。这里按原序序列化，
+// 不重排、不合并、不改名（ADR-099：宿主不替用户重写形状）。
+//
+// 形状上是 struct（校验层按 reflect.Struct 认作 object），JSON 上就是普通对象。
+type OrderedObject struct {
+	Fields []Field
+}
+
+func (o OrderedObject) MarshalJSON() ([]byte, error) {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, f := range o.Fields {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		k, err := json.Marshal(f.Key)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(k)
+		b.WriteByte(':')
+		v, err := json.Marshal(f.Value)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(v)
+	}
+	b.WriteByte('}')
+	return []byte(b.String()), nil
 }
 
 // ConnConfig 是宿主传给插件的连接描述符。
