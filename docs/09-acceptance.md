@@ -11,6 +11,31 @@
 >    所以 `SCAN` 家族是 `rows[0][0]`=游标、`rows[1]`=成员列表。**这是 Redis 协议的形状，不是缺陷，也不改**——
 >    要用"每个命令定制形状"的代价，正好是我们要避免的自研。形状已写进 `loom schema` 里 redis `db.query` 的 `sql` 描述。
 
+## 真实 Jenkins（真产品 · 真鉴权 · 真 crumb）闭环（2026-12-11，Windows 本机）
+
+对端是**本机真 Jenkins 2.580.3**（`jenkins.war` + `dist/jenkinshome`，`init.groovy.d/01-security.groovy` 建了
+本地用户库 `admin` 并 `setAllowAnonymousRead(false)`、`useCrumbs=true`），不是夹具。实例配置一行：
+`auth=basic` + `preflight=jenkins-crumb`（ADR-067 的"令牌与它所属会话必须同行"就靠这一格）。
+
+| # | 场景 | 只用信封能看到的事实 |
+|---|---|---|
+| S1 | 带 Basic 鉴权的 `GET /api/json` | `status=200`、`jobs=[loom-param, loom-probe]`、`useSecurity=true`、`useCrumbs=true`、`bytes_total=-1`（chunked，自述） |
+| S2 | 匿名 `GET /api/json`（匿名读已关） | `status=403` + 登录页 HTML 原文（**不是 401**——Jenkins 走 `meta refresh` 到 `/login`）；状态即数据，不假报 error |
+| S3 | 错密码 | `status=401` + HTML 原文，`ok` 仍为 true（认证失败是对端语义，不是 loom 故障） |
+| S4 | `POST /job/loom-probe/build`（带 crumb） | `status=201`、`location=http://127.0.0.1:8080/queue/item/5/` —— **真排上队** |
+| S5 | 同一账号 `POST` 但**不带 crumb** | `status=403` + `No valid crumb` 原文（对照组，证明 preflight 真起作用，不是"Jenkins 恰好放行"） |
+| S6 | 构建后 `GET /job/loom-probe/lastBuild/api/json?tree=number,result,building,url` | `{"number":1,"result":"SUCCESS","building":false}` —— 构建真跑完 |
+| S7 | `GET /api/json --max-bytes 300` | `size=300`、`truncated=true`、`warnings=[…只返回前 300 字节…]` |
+| S8 | `GET /job/nope/api/json` | `status=404`、85 KB Jenkins 404 HTML 原文（不猜、不摘要） |
+
+**8/8 全部按设计**。审计侧同时核对：这 8 次调用的 `audit.jsonl` 只有 `instance/plugin/command/path/query`，
+`admin:admin-pw-123` 一个字节都没落盘（ADR-098 之后的行为）。
+
+> 边界：Jira / Confluence **没有**在这台机器上装真实产品（Atlassian 需 license + 数 GB 安装），
+> 2026-12-09 那次报告里的 Jira/Confluence 是 `loom-bench/api_atlassian.py` 起**协议级服务**（请求/响应形状与官方 REST
+> v2/v1 一致，含 Basic 认证、分页 `total`、401/404、POST 201）。所以这两家目前的证据性质是"契约级"，不是"真产品"；
+> 认证代码路径与 Jenkins 这条同源（`auth` + `preflight`），但要"真产品"结论仍缺一台装得起的实例。
+
 ## 业务场景验收（ADR-095 之后，真后端）
 
 验收不看接口清单，看**三个 agent 真会做的动作**能否只靠信封走通（脚本 `scripts/business-scenarios.sh`，云主机四个真后端就地起）。
@@ -2723,4 +2748,3 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 
 其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
 新增驱动时请在此表补一行，并写清"为什么测不了"，而不是把该驱动悄悄留在"已实现"里。
-

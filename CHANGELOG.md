@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **补上"真产品 + 真鉴权"这块缺口：本机真 Jenkins 2.580.3 八项场景全通**（`docs/09` 新增专节）。对端是 `jenkins.war` + 本地用户库（`admin`，匿名读关闭，`useCrumbs=true`），不是夹具：鉴权 GET 200/匿名 403/错密码 401/带 crumb 的 POST **201 + queue location（真排队）**/不带 crumb 的 POST 403 `No valid crumb`/构建后 `lastBuild` 为 `number:1, result:SUCCESS`/`--max-bytes 300` 截断自述/404 原文。审计同时核对：8 次调用无一处记录口令。附一条口径：Jira / Confluence 当年是协议级服务（`api_atlassian.py`），**不是真产品**（需 license + 数 GB），不要当成"真产品已验"。
 - **工具链升到 go1.26.12 + x/net v0.64.0（修 govulncheck 新报两条漏洞）**：`GO-2026-7051`（net/http IDNA）、`GO-2026-7052`（httputil.ReverseProxy）。升版后 `go mod tidy` 把 `github.com/spf13/pflag` 的 `// indirect` 摘掉——这是**事实归位**（`internal/cli/root.go` 直接 import 它，此前标注是陈旧的）。于是 `scripts/check-host-deps.sh` 的白名单补一行 `spf13/pflag`（cobra 的 flag 解析底层，非业务驱动，v1.0.9 本来就在 go.mod 里）。白名单仍只放 CLI/配置/凭据/插件传输四类，没有放开任何数据库/缓存/消息/文件传输驱动，薄宿主判据不变。踩坑记录：先把 `// indirect` 硬贴回去，build 能过，但 `release-package.sh` 立刻报 `updates to go.mod needed`，`release dryrun` 两平台全红——go.mod 的标注可以说谎，go 命令不会陪你说谎，按事实改才对。
 - **ADR-099 二进制口径统一（不再自行包装/转写，三处纠偏）**：
   - `db:mysql`（0.1.7）：**删掉 `normalizeDSN`**，用户 DSN 原样交驱动。此前没写 `multiStatements` 就静默追加 `multiStatements=true`——插件替用户拆掉驱动默认的注入防护，信封里还一个字不说。现在按驱动语义失败、错误原文透传；`db.query`/`db.write` 的 `sql` 描述写明"多条语句需 DSN 显式 `multiStatements=true`"，agent 读 schema 就能自己修。
