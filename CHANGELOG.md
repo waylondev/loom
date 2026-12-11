@@ -6,6 +6,7 @@
 - **未登记结构体在编码前判死（ADR-100）**：`types.Canonical` 改 `(any, error)`，报错带**路径 + 类型名**（`$.doc 是 myDoc：结构体不能上 wire…`），不再等到 gob 编码端崩成 `reading body unexpected EOF`；可上 wire 的只有 `map/slice/标量/[]byte` + `sdk/types` 登记过的载体（`RegisterWireStruct`，当前仅 `OrderedObject`）。
 - **声明边界加守卫**：`scripts/check-plugin-versions.sh` 对账 `plugin.yaml` 的 `version` / `sdkVersion` 与代码常量、`types.SDKVersion`，并进 CI lint job（此前 version 已两次对不上，sdkVersion 无守卫）。
 - **修 `Makefile build-plugins` 漏掉 `plugins/db-mongo`**：发布包会带旧 mongo 二进制，install 时 MANIFEST_MISMATCH。已补 12 个插件全编。
+- **文档/编码一致性复查（纯修正，零行为变化）**：`docs/04` 曾被打进 NUL 与制表符，正文里出现 `现 \0.2.0`、`= <TAB>ypes.SDKVersion` 这类不可见脏字节（`git` 已把它当二进制处理）；`examples/sdk-plugin/README.md` 与 `plugins/cache-memory/plugin.yaml` 是 CRLF。已全部修回 LF + 现行口径（协议版本 0.3.0），并全仓扫了一遍控制字符（`*.md/*.go/*.yaml/*.sh/*.json` 零命中）。
 
 - **撤掉写侧的 `encoding` 入参，改成"写什么就是什么"**（`file.write` 0.3.2、`mq.publish` 0.4.6 / 0.2.4）：写侧只收 UTF-8 原文，解码交给调用方。读侧仍自述 `encoding:"base64"`（没有类型信息就只能照字节给，并说清）。理由：入参是替调用方改语义，出参才是如实自述——这个不对称是刻意的。
 - **`db:mongo` 不再丢字段顺序**（0.1.5）：`bson.D` 解出来按原序进 JSON。踩坑：第一版用插件私有类型，**gob 上 wire 直接报 `gob: type not registered for interface: bson.E`**（真机一跑就现形）——跨进程 interface 的具体类型必须两端都注册过，所以载体落在 `sdk/types.OrderedObject`（struct，`MarshalJSON` 按原序输出，校验层按 `reflect.Struct` 认作 object）。真机回读 `{z:1,a:2,m:{y:3,b:4}}` 字段顺序与写入一致。

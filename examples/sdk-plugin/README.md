@@ -32,7 +32,7 @@ loom sys info --instance hostenv
 ## 注意两个版本号
 
 - `require ... v0.3.0` 是**模块版本**（Go 子模块 tag，管 `go get` 解析，发过的号不能回收）；
-- `plugin.yaml` 的 `sdkVersion: 0.2.0` 是**握手版本**（`types.SDKVersion`，管插件与宿主协议自洽）。
+- `plugin.yaml` 的 `sdkVersion: 0.3.0` 是**握手版本**（`types.SDKVersion`，管插件与宿主协议自洽）。
 
 两者不随彼此变动：改握手号会打断所有已装插件，改模块号回退则让 go.mod 指向旧代码。
 

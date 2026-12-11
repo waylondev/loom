@@ -44,7 +44,7 @@ go {GOVER}
 require github.com/waylondev/loom/sdk v{SDKV}
 
 // 这一行是 SDK 的**模块版本**（tag sdk/v{SDKV}），不是握手号：manifest 的 sdk_version
-// 取的是 types.SDKVersion（0.2.0），两套号分开演进——模块版本管 go get 解析，
+// 取的是 types.SDKVersion（现 0.3.0），两套号分开演进——模块版本管 go get 解析，
 // 握手版本管"插件与宿主协议自洽"，混用会打断已装插件。
 //
 // 离线 / 在 loom 仓库内开发时改成本地目录（此时 require 的版本号只是为了满足语法）：
