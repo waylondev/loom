@@ -24,6 +24,7 @@ build-plugins:
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-postgres -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-postgres .
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-mysql    -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-mysql .
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-oracle   -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-oracle .
+	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/db-mongo    -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-db-mongo .
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/mq-kafka    -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-mq-kafka .
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/mq-mqtt     -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-mq-mqtt .
 	CGO_ENABLED=0 GOPROXY=$(GOPROXY) GOWORK=off $(GO) build -C plugins/file-sftp   -ldflags="$(LDFLAGS)" -o ../../dist/plugins/loom-plugin-file-sftp .

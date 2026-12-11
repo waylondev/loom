@@ -5,7 +5,7 @@ kind: mq
 driver: mqtt
 binary: loom-plugin-mq-mqtt
 version: 0.2.4
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: MQTT（paho；订阅/发布；无 offset 语义，如实退化）
 capabilities:
   - mq.consume

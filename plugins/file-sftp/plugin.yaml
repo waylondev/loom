@@ -5,7 +5,7 @@ kind: file
 driver: sftp
 binary: loom-plugin-file-sftp
 version: 0.3.2
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: SFTP 文件操作（pkg/sftp；root 边界内的 list/open/write/delete/stat/rename/mkdir/chmod）
 capabilities:
   - file.list

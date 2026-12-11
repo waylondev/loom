@@ -1477,6 +1477,54 @@ instances:
 - **验证**：插件 `TestMaxBytesZeroMeansUnlimited` / `TestTruncationSelfReports` / `TestTruncationWithoutContentLength` / `TestSetCookieNotMerged`；宿主 `TestBodyNotHTMLEscaped` / `TestLiftResultWarnings*`；真机 15 项 HTTP 矩阵复跑（见报告）。
 - **不做**：不跟随重定向（3xx 是数据，agent 自己决定）；不因 `Accept-Encoding: gzip` 自行解压（当前不发该头，body 就是线上一份，透传原则优先；ADR-099 起由 `Transport.DisableCompression=true` 真正落实，此前 Go 传输层默认会偷偷协商 gzip 并解压）；不把 headers 改成多值映射（只有 Set-Cookie 需要，单开一个字段更省字节）。
 
+### ADR-101 错误也走类型化通道：JSON 线编码 + 结构体编码前判死
+
+**背景**：ADR-100 把"结构体不能上 wire"从约定升为强制，但错误这一半仍是文本契约：
+net/rpc 只传 `error.Error()`，SDK 约定 `<CODE>: <message>`，宿主再切分还原成 code。
+两个真实缺陷：
+
+1. **message 自带冒号**。目标系统的报错几乎都带 `host:port`（`dial tcp 127.0.0.1:3310: connect:
+   refused`）。切到第一个 `: ` 得到 `dial tcp 127.0.0.1`，不是已知 code → 静默退化成 `GENERIC`，
+   退出码从 5 变 1。agent 拿到的是"通用失败"，丢掉"连接没建立"这个可行动信息。
+2. **装不下任何细节**。code 与 message 是唯一两个"字段"，想补字段名、原始错误、重试建议
+   就只能拼进 message，于是 message 更不可解析。
+
+**决定**（不新增 RPC、不改 gob 消息体）：
+
+- **错误文本 = 单行 JSON**（`PluginError{code,message}`），由 `types.Wire` 在 SDK 侧编码、
+  `types.DecodeWireError` 在宿主侧解码。JSON 自带边界，message 里有什么都不影响解析。
+- **旧前缀形态保留为回落**：手装的 0.2.x 旧包报错仍然可读（不改变判定口径）。
+- **目标系统自己返回的 JSON 报错不被吃掉**：解码时若无 `code` 字段，按原文塞进 `GENERIC.message`。
+- **`PluginError.Error()` 不变**（仍是 `CODE: msg`），因为日志与信封 message 要给人读；
+  编码只发生在跨进程那一刻。
+- **协议号 bump 到 0.3.0**：旧宿主会把 JSON 当 message 吞掉、code 退化成 GENERIC，
+  这属于不可忽略的行为差异。bump 后"装了旧包"在 `install` 与运行期握手处以
+  `SDK_VERSION_MISMATCH` 明确报出，不会静默降级。协议号（`types.SDKVersion`）与
+  module tag（`sdk/vX.Y.Z`）仍是两套编号（ADR-057）。
+
+### ADR-100 wire 只接受已注册类型：未登记的结构体在编码前判死（不支持非 Go 插件）
+
+**背景**：验收期连续两次同源事故——db-redis 出 `[][]any`（09 §8.19）、Kafka 的 `message.Time`
+与 mqtt 结构体（09 §8.29）——现象都是宿主侧 `reading body unexpected EOF`，能力结果与错误原文
+一起丢。根因统一：`types.Canonical` 的 `default: return v.Interface()` 把未注册类型**原样放上 wire**，
+gob 在编码端才失败；而两次都被当成"某个插件的出参没摊平"逐个打补丁，没上升为约束。
+再往下一层：载体类型只能由两侧共同注册，而"两侧"在实践中就是共享的 `sdk/types`——
+插件自造类型（如私有 `type orderedDoc bson.D`）必然炸 `type not registered`，这与"插件完全独立"矛盾。
+
+**决定**：
+
+- **接口边界只接受两类值**：① `map[string]any` / `[]any` / 标量 / `[]byte`；② 由 `sdk/types`
+  定义并 `RegisterWireStruct` 登记过的载体（当前仅 `OrderedObject`，为保字段顺序）。
+- **`Canonical` 改严格**：签名变 `(any, error)`，遇到未登记结构体返回带路径与类型名的错误，
+  SDK 在写 wire 前返回 `GENERIC`——agent 看到的是"哪个字段是什么类型、该怎么改"，而不是 EOF。
+- **支持范围就是 Go 插件**：go-plugin + 一次性 `Invoke` + gob 保持不变。不引入 gRPC 第二后端、
+  不做多语言扩展——那会把"两端注册"的简单约束换成需要长期维护的跨语言契约，与"薄宿主、少自研"冲突。
+- **版本两处同改由脚本守**：`scripts/check-plugin-versions.sh` 对账 `plugin.yaml` 与代码常量，
+  进 CI。不做代码生成——版本号不该有第二套机器可写的真相源。
+
+**后果**：新增能力不需要任何额外注册（只要出参是 JSON 原生值）；写错类型错得早、错得具体；
+插件作者少一条只在真连真跑时才炸的隐性规则。
+
 ### ADR-099 二进制口径统一：不猜、带标签、可往返（并纠一处"实现与自述不符"）
 
 **背景**：审计全部插件后确认三处偏离"原样透传"，都是 loom 自己加的：

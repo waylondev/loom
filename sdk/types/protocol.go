@@ -44,5 +44,8 @@ const (
 	// ADR-041（元驱动）是本 SDK 的一次**协议跃迁**：能力从强类型 RPC 收敛为
 	// 通用 Invoke + map 入参。故 bump 到 0.2.0，旧插件（0.1.x）在握手时即被
 	// 宿主拒绝（SDK_VERSION_MISMATCH），不做跨版本兼容迁移。
-	SDKVersion = "0.2.0"
+	// ADR-101：错误改为 JSON 线编码（旧前缀形态解析不了冒号 message）。
+	// 旧宿主会把 JSON 当 message 文本吞掉、code 退化为 GENERIC —— 故 bump
+	// 到 0.3.0，让"装了旧包"在 install / 握手这一步就明确报 SDK_VERSION_MISMATCH。
+	SDKVersion = "0.3.0"
 )

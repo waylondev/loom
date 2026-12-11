@@ -142,10 +142,10 @@ func (s *server) Connect(req types.ConnectReq, out *types.EmptyResult) error {
 	defer done()
 	h, ok := pick(s, s.handlers, req.InstanceID)
 	if !ok {
-		return types.E(types.ErrUnknownInstance, "no impl for instance "+req.InstanceID)
+		return types.Wire(types.E(types.ErrUnknownInstance, "no impl for instance "+req.InstanceID))
 	}
 	if err := h.Connect(ctx, req.InstanceID, req.Config); err != nil {
-		return types.FromError(err)
+		return types.Wire(err)
 	}
 	*out = types.EmptyResult{}
 	return nil
@@ -161,16 +161,21 @@ func (s *server) Invoke(req types.InvokeRequest, out *types.InvokeResult) error 
 	defer done()
 	h, ok := pick(s, s.handlers, req.InstanceID)
 	if !ok {
-		return types.E(types.ErrUnknownInstance, "no impl for instance "+req.InstanceID)
+		return types.Wire(types.E(types.ErrUnknownInstance, "no impl for instance "+req.InstanceID))
 	}
 	res, err := h.Invoke(ctx, req.InstanceID, req.Capability, req.Params)
 	if err != nil {
-		return types.FromError(err)
+		return types.Wire(err)
 	}
 	// 出参是"任意 JSON 值"，但 gob 只认 init 里注册过的具体类型：插件若返回
 	// [][]any / []string 这类合法的 JSON 数组，不规整就会在编码端失败，宿主
 	// 收到的是 `reading body unexpected EOF`（ADR-041 出参契约 / 04 §4.2）。
-	out.Result = types.Canonical(res)
+	// 结构体同理——Canonical 在这里提前判死并给出路径与类型名，而不是等编码端爆。
+	canon, cerr := types.Canonical(res)
+	if cerr != nil {
+		return types.Wire(types.E(types.ErrGeneric, cerr.Error()))
+	}
+	out.Result = canon
 	return nil
 }
 

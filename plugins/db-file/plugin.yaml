@@ -5,7 +5,7 @@ kind: db
 driver: file
 binary: loom-plugin-db-file
 version: 0.1.2
-sdkVersion: 0.2.0
+sdkVersion: 0.3.0
 description: SQLite 数据库（database/sql；SQL 原样下发，不切分不改写）
 capabilities:
   - db.query
