@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **`db.schema` 加信封字节上限（ADR-102，五个 db 驱动各 +1 patch）**：`tables` 数组按 JSON 字节累计不超过 1 MiB，超限按**整表**从头保留、其余省略，并恒给 `truncated`（未截断为 `false`）+ `warnings`（保留数/总数/下一步）。真机取证（PG 16.4 临时建 250 张 × 101 列）：改前信封 1,101,913 B、agent 一次吃光；改后 `tables 134 张`、`truncated: true`、warning 写明"仅返回 134/251 张表"。正常库（lite/redis/mysql）`truncated: false`，`db.query` 无回归。不加过滤入参、不改写 SQL、不自动降级成摘要模式。
 - **`mq:mqtt` 消息元数据透传（0.2.5）**：`mq.consume` 的每条消息补 `qos` / `retain` / `dup` —— broker **实际投递**的属性，不是订阅时请求的 qos。agent 据此能分辨"retained 补位消息 vs 实时推送"和"QoS1/2 重发造成的重复投递"。`retain` 与 `dup` 在真机（本地 mochi broker）取证：retained 消息 `retain:true`、实时推送 `retain:false`、`qos:1` 为实际值。
 - **`mq:mqtt` 默认 `client_id` 改为每次随机**：MQTT 同 client_id 再连会踢掉前一条连接，而 agent 会并发调 consume/publish，固定默认 `loom-mqtt` 会让两次并行调用互相顶掉（实测：实时消费一条都收不到）。显式配置 client_id 仍原样使用，便于按 client id 配 broker ACL。
 - **缺口如实记录**：MQTT5 user properties 无法透传（`paho.mqtt.golang` v1.5 只支持 3.1/3.1.1），换客户端库属扩依赖，不做。

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.5"
+	version    = "0.1.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -275,6 +275,39 @@ type column struct {
 // Oracle 的自省视图是 user_tables（当前用户拥有的表）与 all_tab_columns（列）。
 // 只列当前用户拥有的表/视图，避免把整个实例的表都拖出来（与 sqlplus 的
 // `SELECT table_name FROM user_tables` 对齐）。
+// schemaCapBytes 是 db.schema 信封的字节上限（ADR-102）。
+//
+// 理由：db.query 有 max_rows/max_bytes（ADR-087/097），db.schema 却没有任何上限——
+// 几百张表 × 几十列的库会把信封撑到 MB 级，agent 一次全吃下去，真正要用的上下文就没了。
+// 这里按表累计 JSON 字节截断，并且如实标注 truncated + warnings（不静默少给）。
+const schemaCapBytes = 1 << 20
+
+// trimTables 按 JSON 字节累计裁剪 tables，返回保留项、总数、是否截断。
+//
+// 第一张表无论多大都保留：至少给出一个可行动的结果；这与 db.query"单行超预算返回 0 行"
+// 不同，因为 schema 里一张表就是一次可用的查询线索。
+func trimTables(tables []any) ([]any, int, bool) {
+	total := len(tables)
+	if total == 0 {
+		return tables, 0, false
+	}
+	kept := make([]any, 0, total)
+	n := 0
+	for i, t := range tables {
+		b, err := json.Marshal(t)
+		if err != nil {
+			kept = append(kept, t)
+			continue
+		}
+		if i > 0 && n+len(b) > schemaCapBytes {
+			return kept, total, true
+		}
+		kept = append(kept, t)
+		n += len(b)
+	}
+	return kept, total, false
+}
+
 func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	e, err := i.connFor(instanceID)
 	if err != nil {
@@ -319,7 +352,14 @@ ORDER BY t.table_name, c.column_id`
 		m["columns"] = cols
 		out = append(out, m)
 	}
-	return map[string]any{"tables": out}, rows.Err()
+	kept, total, cut := trimTables(out)
+	res := map[string]any{"tables": kept, "truncated": cut}
+	if cut {
+		res["warnings"] = []string{fmt.Sprintf(
+			"db.schema 输出超过 %d 字节上限：仅返回 %d/%d 张表，其余已省略；请用 db.query 查 user_tab_columns 精确取单表结构后再建语句",
+			schemaCapBytes, len(kept), total)}
+	}
+	return res, rows.Err()
 }
 
 // write 执行写语句：SQL 原样交给 Oracle（DDL/DML/PL/SQL 块均支持）。
@@ -486,9 +526,10 @@ func manifestJSON() manifest {
 							} }
 						},
 						"required": ["name", "kind"]
-					} }
+					} },
+					"truncated": { "type": "boolean", "description": "表清单因超出 1 MiB 信封上限被裁剪时为 true；warnings 写明保留数与总数（ADR-102）" }
 				},
-				"required": ["tables"]
+				"required": ["tables", "truncated"]
 			}`),
 		},
 	}

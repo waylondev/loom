@@ -113,6 +113,7 @@
 | 12 | **`http` 自述"不自行解压"但实际没做到**：Go 传输层默认偷偷加 `Accept-Encoding: gzip` 并自动解压、抹掉 `Content-Encoding`，agent 看到的字节与请求头对不上服务端 | **已修（ADR-099，0.3.3）**：`Transport.DisableCompression=true`（与 curl 一致）；显式传 `Accept-Encoding` 时 body 按字节原样（`encoding=base64`）、`content-encoding` 保留；截断且总量未知时 warnings 补"总量未知（chunked）" |
 | 13 | **`file.open` / `mq.consume` 的 base64 载荷没有 `encoding` 字段**（只在 schema 描述里说） | **已修（ADR-099，file-sftp 0.3.2 / mq-kafka 0.4.6 / mq-mqtt 0.2.4）**：出参补 `encoding:"base64"`（与 http 同名字义）。原先还给写侧加了可选 `encoding` 入参，**已撤销**——写侧只收 UTF-8 原文，不替调用方转码 |
 | 14 | **`db:mongo` 丢文档字段顺序**：`bson.D` 解成 `map`，`encoding/json` 按键名重排，agent 拿到的字段顺序与库里不一致 | **已修（ADR-099，db-mongo 0.1.5）**：结果解码走 `bson.D`，信封侧用共享类型 `types.OrderedObject`（按原序 `MarshalJSON`）。真机 `{z,a,m{y,b}}` 原样回读。踩坑记录：第一版用插件私有类型，**gob 上 wire 报 `type not registered for interface: bson.E`**——跨进程的 interface 值必须是两端都注册过的类型，所以载体只能放 `sdk/types` |
+| 15 | **`db.schema` 无上限**：全库全表全列，251 张 × 101 列的库信封 1,101,913 B，agent 一次吃光上下文 | **已修（ADR-102，mysql 0.1.8 / postgres 0.1.7 / oracle 0.1.6 / file 0.1.3 / redis 0.6.3）**：`tables` 数组 ≤ 1 MiB，超限按整表截断并恒给 `truncated` + `warnings`；真机 134/251 截断取证、正常库 `truncated:false` |
 | 9 | **公网 MQTT broker 抖动会被判成产品失败**：同一脚本两轮全绿、第三轮 2 条 `CONNECT_FAILED` | **已修（脚本层）**：`assert_net` 同一断言重试 3 次，仍 `CONNECT_FAILED` → `SKIP`（写明次数）；其它错误照常 FAIL |
 
 

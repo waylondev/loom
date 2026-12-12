@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -592,3 +593,45 @@ func (e redisErr) RedisError()   {}
 
 // 编译期断言：替身必须真的是服务端错误类型（redis.Error 接口）。
 var _ redis.Error = redisErr("")
+
+// TestTrimTablesCap 断言 db.schema 信封上限（ADR-102）：
+// 超限按表截断、首表无论多大必留、总数如实、未超限不标截断。
+func TestTrimTablesCap(t *testing.T) {
+	big := strings.Repeat("x", schemaCapBytes/4)
+	mk := func(names ...string) []any {
+		out := make([]any, 0, len(names))
+		for _, n := range names {
+			out = append(out, map[string]any{
+				"name":    n,
+				"columns": []any{map[string]any{"name": "c", "type": big}},
+			})
+		}
+		return out
+	}
+
+	// 4 张约 256 KiB 的表：只装得下 3 张，第 4 张必须被省略。
+	kept, total, cut := trimTables(mk("t1", "t2", "t3", "t4"))
+	if !cut || total != 4 || len(kept) != 3 {
+		t.Fatalf("want kept=3 total=4 cut=true, got kept=%d total=%d cut=%v", len(kept), total, cut)
+	}
+
+	// 未超限：不标截断。
+	kept, total, cut = trimTables(mk("a"))
+	if len(kept) != 1 || total != 1 || cut {
+		t.Fatalf("no cut expected, got kept=%d total=%d cut=%v", len(kept), total, cut)
+	}
+
+	// 空 schema：不崩、不标截断。
+	kept, total, cut = trimTables(nil)
+	if len(kept) != 0 || total != 0 || cut {
+		t.Fatalf("empty schema, got kept=%d total=%d cut=%v", len(kept), total, cut)
+	}
+}
+
+// TestSchemaDeclaresTruncated db.schema 出参必须声明 truncated 并列入 required。
+func TestSchemaDeclaresTruncated(t *testing.T) {
+	out := string(manifestJSON().OutputSchemas["db.schema"])
+	if !strings.Contains(out, `"truncated"`) || !strings.Contains(out, `["tables", "truncated"]`) {
+		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
+	}
+}

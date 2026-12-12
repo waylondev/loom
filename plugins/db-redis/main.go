@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.2"
+	version    = "0.6.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -579,6 +579,39 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 }
 
 // schema 返回键列表（redis：无表，键即命名空间，05 §1.3 db.schema 语义）。
+// schemaCapBytes 是 db.schema 信封的字节上限（ADR-102）。
+//
+// 理由：db.query 有 max_rows/max_bytes（ADR-087/097），db.schema 却没有任何上限——
+// 键空间大的实例（KEYS * 全量回）会把信封撑到 MB 级，agent 一次全吃下去，真正要用的上下文就没了。
+// 这里按键累计 JSON 字节截断，并且如实标注 truncated + warnings（不静默少给）。
+const schemaCapBytes = 1 << 20
+
+// trimTables 按 JSON 字节累计裁剪 tables，返回保留项、总数、是否截断。
+//
+// 第一项无论多大都保留：至少给出一个可行动的结果；这与 db.query"单行超预算返回 0 行"
+// 不同，因为 schema 里一个键就是一次可用的查询线索。
+func trimTables(tables []any) ([]any, int, bool) {
+	total := len(tables)
+	if total == 0 {
+		return tables, 0, false
+	}
+	kept := make([]any, 0, total)
+	n := 0
+	for i, t := range tables {
+		b, err := json.Marshal(t)
+		if err != nil {
+			kept = append(kept, t)
+			continue
+		}
+		if i > 0 && n+len(b) > schemaCapBytes {
+			return kept, total, true
+		}
+		kept = append(kept, t)
+		n += len(b)
+	}
+	return kept, total, false
+}
+
 func (i *impl) schema(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	e, err := i.connFor(instanceID)
 	if err != nil {
@@ -640,7 +673,14 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 	for _, k := range sorted {
 		tables = append(tables, map[string]any{"name": k, "kind": "key"})
 	}
-	return map[string]any{"tables": tables}, nil
+	kept, total, cut := trimTables(tables)
+	res := map[string]any{"tables": kept, "truncated": cut}
+	if cut {
+		res["warnings"] = []string{fmt.Sprintf(
+			"db.schema 输出超过 %d 字节上限：仅返回 %d/%d 个键，其余已省略；请用 db.scan 按 pattern 分页取键名",
+			schemaCapBytes, len(kept), total)}
+	}
+	return res, nil
 }
 
 // scan 用 SCAN 游标翻页（不应提供 KEYS 全量遍历：SCAN 是 Redis 官方给的分批原语，
@@ -992,9 +1032,10 @@ func manifestJSON() manifest {
 			"db.schema": json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"tables": { "type": "array", "items": { "type": "object" } }
+					"tables": { "type": "array", "items": { "type": "object" } },
+					"truncated": { "type": "boolean", "description": "键清单因超出 1 MiB 信封上限被裁剪时为 true；warnings 写明保留数与总数（ADR-102）" }
 				},
-				"required": ["tables"]
+				"required": ["tables", "truncated"]
 			}`),
 			"db.scan": json.RawMessage(`{
 				"type": "object",

@@ -1600,6 +1600,48 @@ gob 在编码端才失败；而两次都被当成"某个插件的出参没摊平
 **代价**：信封里不再有 `max_bytes` 字段（未在 result schema 声明的键会被宿主判为越界，反而制造噪音）；
 上限值只出现在 `warnings` 文本里。`row_limit` 仍然是行数这一维的机器可读字段。
 
+### ADR-102 `db.schema` 信封上限：schema 也要自己说"只给了多少张表"
+
+**背景**：ADR-087/097 给 `db.query` 上了行数与字节双上限，`db.schema` 却一直是"全库全表全列"，
+入参声明是 `properties: {}` + `additionalProperties: false`——**没有任何收窄的余地，也没有任何上限**。
+企业库几百张表 × 几十列时，这个信封本身就是上下文炸弹：本机实测 PG 251 张表（每表 101 列），
+`db.schema` 信封 **1,101,913 B**，agent 一次全吃下去，后面真正要用的查询结果就没有位置了。
+
+**外部对账（不是拍脑袋）**：主流 MCP 数据库服务的经验值同向——pgEdge 的 `get_schema_info`
+按 schema 过滤能省 90%、精确到一张表省 95%，超过 10 张表就自动转摘要模式；
+DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个工具 1.4k tokens）。
+差别在于：它们是"减少暴露"，本项目的原则是"**不隐瞒，只如实标注**"。
+
+**决定**：五个 db 驱动（mysql/postgres/oracle/file/redis）的 `db.schema` 输出 `tables` 数组
+按 JSON 字节累计不超过 **1 MiB**，超限即**按整表**从头保留、其余省略，并同时给出：
+`truncated: true`（恒定字段，未截断时为 `false`）+ `warnings` 一条
+（写明上限、保留数与总数、下一步：用 `db.query` 查 `information_schema` / `user_tab_columns` /
+`sqlite_master` / `db.scan` 精确取单表结构）。
+
+**边界**：
+- **预算在插件侧，不进宿主**。宿主不知道 `tables` 是什么——与 ADR-097 拒绝"全局输出预算"同一条理由。
+- **按表裁、不按列裁**。半张表（缺列）会直接误导建语句，比"少几张表"更坏。
+- **第一张表无论多大都保留**。这与 `db.query`"单行超预算返回 0 行"刻意不同：schema 里一张表
+  就是一条可执行的查询线索，给 0 张等于什么都没说。
+- **不自动降级成"摘要模式"**（只给表名不给列）。那是语义改写；本项目只做"少给 + 说清"，
+  不给 agent 一个它没要过的形状。
+- **不加 `tables`/`schema` 过滤入参**（B 方案）。它省得更多，但要改五个驱动的契约与查询语句；
+  等真实大库反馈证明需要时再单独立 ADR。
+
+**代价**：`db.schema` 出参多一个恒定键 `truncated`（向后兼容新增）；数组口径是 1 MiB，
+信封总字节会略高（固定字段开销约 5%），`warnings` 里写明是"tables 数组"的预算；
+五个插件各 +1 patch（mysql 0.1.8 / postgres 0.1.7 / oracle 0.1.6 / file 0.1.3 / redis 0.6.3）。
+
+**验证**：
+- 单测：`TestTrimTablesCap`（4 张 ≈256 KiB 表只留 3 张、未超限不标、空 schema 不崩）、
+  `TestSchemaDeclaresTruncated`（出参必须声明 `truncated` 且列入 `required`）。
+- 真机（云端 PG 16.4，临时建 250 张 × 101 列表）：`db.schema` → `tables 134 张`、
+  `truncated: true`、信封 `warnings` 命中"仅返回 134/251 张表"；删掉造数后同一实例
+  回到 1 张表、`truncated: false`；`lite` / `rds` / `my` 三个正常实例 `truncated: false`；
+  `db.query` 信封无回归（`truncated:false`、`row_limit:1000` 原样）。
+
+**不做**：不改写 / 注入 `LIMIT`（SQL 原样交驱动，ADR-099）；不动 `envelope_version`（新增可选键属兼容演进）。
+
 ### ADR-096 命名建议只走结构规则，不维护别名表（"极简薄包装"的边界）
 - **背景**：agent 最容易踩的不是语义错，而是"同义词幻觉"——它按常识写 `loom db exec`、`loom http request --method GET`，而命令树是能力名（`db.write` / `http.get`）。用别名表兜（`exec→write`、`request→get`）能提高一次成功率，但代价是宿主里多一份需要长期维护的映射，且新增能力时永远可能漏一条——这与"宿主是薄包装、命令树由能力声明生成"的既有前提冲突。
 - **决策 1（宿主 0.5.3）**：`unknown command` / "不是本 kind 下的能力"只给两条**纯结构**建议——① 编辑距离最近（`qery` → `query`，`--max_rows` → `--max-rows`）；② 唯一前缀（`q` → `query`，多候选时不猜）。两者都不中时回落为 `expected.commands` 全清单。
