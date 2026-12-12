@@ -31,8 +31,8 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 {
   "kind": "db",
   "driver": "postgres",
-  "version": "0.2.0",
-  "sdk_version": "0.2.0",
+  "version": "0.3.0",
+  "sdk_version": "0.3.0",
   "capabilities": ["db.query", "db.write", "db.schema"],
   "config_schemas": {
     "db.query": {
@@ -62,7 +62,7 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 
 1. `capabilities`：能力名清单，格式 `<kind>.<name>`（条款 6）。声明什么，宿主才装配什么（N13）；未声明 → `SERVICE_NOT_AVAILABLE`(4)。
 2. **能力声明不承载授权**：`capabilities` 只说明"这个插件能做什么"，不说明"当前是否允许做"。manifest 中**没有** `readOnly`、`guard` 之类的授权字段——授权归目标系统（ADR-027）。
-3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。**当前为 `0.2.0`（ADR-041 元驱动能力模型）**。
+3. `sdk_version`：SemVer 约束（`0.x` 要求全等），宿主启动时静态校验 + 握手时运行时核对（防 manifest 陈旧）。**当前为 `0.3.0`（ADR-041 元驱动能力模型）**。
 4. `config_schemas`（ADR-016）：`capability → draft-07 JSON Schema`，定义**入参**契约；宿主 `loom schema <service>` 据此合成 `properties`/`required`。不声明 = 向后兼容（省略 `properties`）。
 5. `output_schemas`（ADR-041）：`capability → draft-07 JSON Schema`，定义**出参**契约。元驱动下出参**由插件自述**，不再由宿主从 SDK 结果类型反射推导（旧 `outschema.go` 已删除）。`loom schema` 的 `output` 字段直接取此 schema；缺省 → 省略 `output`。入参 + 出参成对，能力签名（入参/出参）完全归插件。
 6. **保留 flag（ADR-009）**：`--instance`/`--timeout`/`--wait`/`--output`/`--help`/`-h` 为宿主保留字；`configSchema` 属性不得同名（冲突 → 拒绝加载，exit 2）。
