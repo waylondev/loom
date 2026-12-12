@@ -19,6 +19,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,8 +262,78 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 		mergeFallbackSpecs(c, kind, seenKind)
 	}
 
+	// 命令面按**已安装插件**补齐（ADR-105）：上面那圈只遍历 config 里的实例，
+	// 于是"插件装了但没声明实例"的能力在命令树上不存在，调用时退化成
+	// `unknown command "<kind>"`——agent 从 `loom schema` 明明看得到这个能力。
+	// 这里把插件目录里每个可解析的二进制读一遍 manifest（走缓存，命中时零进程），
+	// 把它的能力挂进 specs：命令存在、schema 可见、执行时由 bind 报 UNKNOWN_INSTANCE。
+	addInstalledPlugins(c, env)
+
 	sort.Strings(c.kinds)
 	return c
+}
+
+// addInstalledPlugins 把插件目录里已安装的能力并进命令目录（ADR-105）。
+//
+// 与实例无关：capInstances 只记配置里的实例（自省视图的"哪些实例能用"），
+// 这里只补"能力存在"这一件事。
+func addInstalledPlugins(c *catalog, env env) {
+	entries, rerr := os.ReadDir(env.pluginDir)
+	if rerr != nil {
+		// 目录不存在/不可读：没有可补的插件（不是错误——没装就是没装）
+		return
+	}
+	type installed struct {
+		name, kind, driver, bin string
+		m                       *registry.Manifest
+	}
+	list := make([]installed, 0, len(entries))
+	for _, e := range entries {
+		kind, driver, ok := parseBinaryName(e.Name())
+		if !ok {
+			continue
+		}
+		list = append(list, installed{
+			name: e.Name(), kind: kind, driver: driver,
+			bin: filepath.Join(env.pluginDir, e.Name()),
+		})
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, manifestWorkers)
+	for i := range list {
+		wg.Add(1)
+		go func(p *installed) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if m, merr := registry.ReadManifestCached(env.home, p.bin, []string{}); merr == nil {
+				p.m = m
+			}
+		}(&list[i])
+	}
+	wg.Wait()
+	for _, p := range list {
+		if p.m == nil {
+			continue
+		}
+		ref := p.kind + ":" + p.driver
+		for _, capName := range p.m.Capabilities {
+			c.addCap(p.kind, capName, ref, p.m)
+		}
+		if !seenKindOf(c, p.kind) {
+			c.kinds = append(c.kinds, p.kind)
+		}
+	}
+}
+
+// seenKindOf 判断某 kind 是否已进 kinds（插件补全时避免重复追加）。
+func seenKindOf(c *catalog, kind string) bool {
+	for _, k := range c.kinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // builtinFallbacks 是「插件未安装也要生成命令」的内建声明表（ADR-020 L2 先于 L3）。

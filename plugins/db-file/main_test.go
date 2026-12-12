@@ -371,3 +371,45 @@ func TestSchemaDeclaresTruncated(t *testing.T) {
 		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
 	}
 }
+
+// TestWriteMultiPartialReportsApplied（ADR-105）：多语句中途撞约束时，
+// 失败信封必须带上"失败前已改了多少行"的读数——否则 agent 以为整批没做。
+func TestWriteMultiPartialReportsApplied(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "p", types.ConnConfig{DSN: filepath.Join(dir, "p.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = i.Close(ctx, "p") }()
+	if _, err := invoke(i, ctx, "p", "db.write", map[string]any{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_, err := invoke(i, ctx, "p", "db.write", map[string]any{
+		"sql": "INSERT INTO t(id,v) VALUES(1,'a'); INSERT INTO t(id,v) VALUES(1,'b');",
+	})
+	if err == nil {
+		t.Fatal("期望多语句失败")
+	}
+	pe := types.FromError(err)
+	if !strings.Contains(pe.Message, "UNIQUE constraint failed") {
+		t.Fatalf("message 必须是驱动原文，得到 %q", pe.Message)
+	}
+	if pe.Partial == nil {
+		t.Fatal("partial 缺失：失败前已写入 1 行，不能吞掉这个读数")
+	}
+	if got := int(pe.Partial["applied"].(int)); got != 1 {
+		t.Fatalf("partial.applied=%d want 1 (%v)", got, pe.Partial)
+	}
+	if pe.Partial["unit"] != "rows" || pe.Partial["rolled_back"] != false {
+		t.Fatalf("partial 形状不对: %v", pe.Partial)
+	}
+
+	// 单语句失败：没有"已应用"的事实，就不该给 partial。
+	_, err = invoke(i, ctx, "p", "db.write", map[string]any{
+		"sql": "INSERT INTO t(id,v) VALUES(1,'dup');",
+	})
+	pe2 := types.FromError(err)
+	if pe2.Partial != nil {
+		t.Fatalf("单语句失败不应带 partial: %v", pe2.Partial)
+	}
+}

@@ -2828,3 +2828,25 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 | `http get` 出参 | 无 `json` 键（ADR-088 早已改），body 为原文；旧观测来自 `dist/loom.exe` 旧构建 |
 
 门禁：`go test ./...` 全绿（`internal/cli` 284.8s）、`go test -C plugins/cache-memory ./...` 绿、`gofmt -l` 对本次改动文件为空、`go vet ./...` 通过。
+
+### 8.69 复测剩余四处：不造库、失败说清改了几条、命令面跟插件走、引号不吞字符（ADR-105，0.5.5，2026-12-12）
+
+**被测对象**：`dist2\loom.exe`（0.5.5，`go build -ldflags="-s -w"`），夹具 `%TEMP%\loom-rpt`（`biz-only.yaml` 只有 db:file 实例）
+与 `%TEMP%\loom-envcwd2`（专门验证"不再造 `${}` 文件"的工作目录）。
+
+| 用例 | 结果 |
+|---|---|
+| `config.yaml` 里 `dsn: "${LOOM_PROBE_DSN}"`，变量未定义 → `db query "SELECT 1"` | `ok:false` / `CONFIG_INVALID` / exit 2，message 点名 `LOOM_PROBE_DSN`；**CWD 里不再出现名为 `${LOOM_PROBE_DSN}` 的文件**（改前曾造出 0 字节库并返回 `ok:true`） |
+| 同上，变量已定义（`LOOM_PROBE_DSN=C:/…/env.db`） | `ok:true`、`rows:[[1]]` |
+| `${VAR}` 语法边界 | `$1` / `$$` / 裸 `$` 不展开；`${}` → 报"空的"；`${X` → 报"未闭合"（单测 `TestExpandEnvRefs` 9 例） |
+| `db.write` 多语句中途撞唯一约束（db:file 0.1.4） | `{"ok":false,"code":"GENERIC","message":"constraint failed: UNIQUE constraint failed: t.id (1555)","partial":{"applied":1,"rolled_back":false,"unit":"rows"},"exit_code":1}`；`SELECT count(*)` = `[1]`，与 `partial.applied` 一致 |
+| 单语句写失败 | 不带 `partial`（没有"已应用"的事实就不给） |
+| `partial` 跨进程保真 | `TestWireErrorKeepsPartial`：兼容 `<CODE>: <message>` 旧前缀之外，线协议 JSON 里 `partial` 原样到达宿主（改前 `DecodeWireError` 重建对象会丢字段） |
+| 配置里没有且插件也未安装的 kind | 仍 `BAD_ARGUMENT: unknown command`（命令不存在） |
+| 插件已安装、config 无实例（cache / mq） | 命令与能力和 `schema` 都在（`TestCatalogAddsInstalledPlugins`），执行给 `UNKNOWN_INSTANCE`(2)：`{"ok":false,"command":"cache.get","code":"UNKNOWN_INSTANCE","message":"instance \"mem\" not configured","exit_code":2}`；`capInstances` 不含凭空实例 |
+| Redis 嵌套引号（db:redis 0.6.4） | `SET k "{"uid":1}"` → 报错并提示两种合法写法；`SET k '{"uid":1}'` 与 `SET k "{\"uid\":1}"` 正常写成 `{"uid":1}`；未闭合引号仍报错（`TestTokenizeRejectsNestedQuotes`） |
+
+**缺口如实记录**：`db:mysql` / `db:oracle` 的失败信封**没有** `partial`——驱动在失败语句上不暴露"已应用条数"，
+按"取不到就不填"处理，不用 `RowsAffected()` 猜测。要原子性仍由调用方显式 `BEGIN … COMMIT`（ADR-029，不代包事务）。
+
+**门禁**：`go test ./...` 全绿、四个改动插件 `go test -C plugins/<name> ./...` 全绿、`gofmt -l` 对改动文件为空、`go vet ./...` 通过。

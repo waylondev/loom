@@ -58,6 +58,12 @@ type Err struct {
 	//   unknown instance→ {"given":"nope","instances":["app","web",…]}
 	// 只在字段名稳定、取值有限时提供；不做自由文本。
 	Expected any `json:"expected,omitempty"`
+
+	// Partial 是失败前已发生的事实（ADR-105）：多语句写中途失败时，
+	// 目标系统已经接受了一部分，而 ok:false 只能说明"这次调用没成功"。
+	// 形状 `{"applied":N,"unit":"rows"|"statements","rolled_back":false}`，
+	// 只在能读到真实计数时出现；拿不到就不填（不写"可能已写入"这种半吊子事实）。
+	Partial map[string]any `json:"partial,omitempty"`
 }
 
 // WithHint 给已构造的失败信封补修正位，返回同一指针（链式用）。

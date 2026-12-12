@@ -426,6 +426,16 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		s.auditOutcome(resultEvent, "failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code))
 		return s.fail(code, msg)
 	}
+	// failedFrom 保留插件给出的 error.partial（ADR-105）：多语句写中途失败时，
+	// ok:false 只说"这次没成"，已应用多少是目标系统的读数，不能丢。
+	failedFrom := func(err error) *envelope.Envelope {
+		pe := types.FromError(err)
+		env := failed(string(pe.Code), pe.Message)
+		if len(pe.Partial) > 0 {
+			env.Error.Partial = pe.Partial
+		}
+		return env
+	}
 	connCfg, cerr := s.connConfig()
 	if cerr != nil {
 		return failed("CREDENTIAL_NOT_FOUND", cerr.Error())
@@ -449,7 +459,7 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	start = time.Now() // 结果事件的耗时只算"这一次调用"，不含拉起与建连
 	res, err := cl.RPC().InvokeOn(s.ctx, s.instReq(), s.capability, params)
 	if err != nil {
-		return failed(typesCode(err), typesMsg(err))
+		return failedFrom(err)
 	}
 	// ADR-006：先回收进程（管道 EOF 排空全部输出）再判 stdout 污染，
 	// 避免"RPC 先返回、污染数据后到"的竞态漏判。

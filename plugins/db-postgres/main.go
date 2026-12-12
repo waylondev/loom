@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.7"
+	version    = "0.1.8"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -419,6 +419,21 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	mrr := c.c.PgConn().Exec(ctx, sqlText)
 	results, err := mrr.ReadAll()
 	if err != nil {
+		// ADR-105：simple protocol 下"失败前已完成的语句"就是 results 里已经回来的
+		// CommandComplete 条数——服务端给的读数，不是猜的。没有就不填。
+		if len(results) > 0 {
+			var rows int64
+			for _, r := range results {
+				rows += r.CommandTag.RowsAffected()
+			}
+			pe := types.FromError(queryErr("write", err))
+			return nil, types.EPartial(pe.Code, pe.Message, map[string]any{
+				"applied":     len(results),
+				"unit":        "statements",
+				"rows":        int(rows),
+				"rolled_back": false,
+			})
+		}
 		return nil, queryErr("write", err)
 	}
 	var affected int64

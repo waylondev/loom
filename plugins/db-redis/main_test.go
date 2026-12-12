@@ -635,3 +635,24 @@ func TestSchemaDeclaresTruncated(t *testing.T) {
 		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
 	}
 }
+
+// TestTokenizeRejectsNestedQuotes（ADR-105）：`SET k "{"uid":1}"` 会被旧实现
+// 静默剥成 `{uid:1}` 写进 Redis；现在必须 fail-closed，并保持合法写法可用。
+func TestTokenizeRejectsNestedQuotes(t *testing.T) {
+	if _, err := tokenize(`SET k "{"uid":1}"`); err == nil {
+		t.Fatal("嵌套引号必须报错，不能静默吞字符")
+	}
+	// 合法写法：整体单引号 / 内部转义。
+	got, err := tokenize(`SET k '{"uid":1}'`)
+	if err != nil || len(got) != 3 || got[2] != `{"uid":1}` {
+		t.Fatalf("单引号写法应可用: %v %v", got, err)
+	}
+	got, err = tokenize(`SET k "{\"uid\":1}"`)
+	if err != nil || len(got) != 3 || got[2] != `{"uid":1}` {
+		t.Fatalf("转义写法应可用: %v %v", got, err)
+	}
+	// 未闭合引号仍报错。
+	if _, err := tokenize(`SET k "abc`); err == nil {
+		t.Fatal("未闭合引号必须报错")
+	}
+}

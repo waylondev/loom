@@ -70,7 +70,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | `plugin` | string | `<kind>-<driver>` | 服务类命令必须出现；豁免命令输出空串 `""` |
 | `result` | object\|null | 能力返回的结构化数据 | 失败时为 null |
 | `warnings` | array\<string\> | 非致命告警 | 可缺省为 `[]` |
-| `error` | object\|null | `{ code, message }`，code 见 §3.1 | 成功为 null |
+| `error` | object\|null | `{ code, message }`，可选 `hint`/`expected`（§3.2.1）、`partial`（§3.2.2）；code 见 §3.1 | 成功为 null |
 | `metrics` | object | `{ duration_ms }`（未来可加） | 必须出现 |
 | `exit_code` | int | 成功为 0；失败时与进程退出码恒等（见 §3） | 所有信封都必须出现 |
 
@@ -235,6 +235,32 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - **命名建议只走两条纯结构规则**（ADR-096）：编辑距离最近、唯一前缀。宿主**不维护同义词/别名表**——
   命令树就是能力名（`db.query` → `loom db query`、`http.get` → `loom http get`）；
   因此 `db exec`、`http request --method` 这类"同义词幻觉"只会得到 `expected.commands` 全清单，不会被猜成某个具体命令。
+
+### 3.2.2 error.partial（失败前已经发生的事实，ADR-105）
+
+失败信封还可以带 **`error.partial`**：写操作在**中途**失败时，用来回答"到底改了几条"。
+没有它，agent 只能按 `ok:false` 重放，而第一条可能已经落库。
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `error.partial.applied` | number | 失败前已经生效的量（行数或语句数，由 `unit` 决定） |
+| `error.partial.unit` | string | `"rows"`（`db:file` 用 `total_changes()` 差值）或 `"statements"`（`db:postgres` 已完成的 `CommandComplete` 条数） |
+| `error.partial.rolled_back` | boolean | 恒 `false`：loom 不替调用方包事务，因此"已应用"就是"还留在库里" |
+
+约定：
+
+- **只在确实产生副作用时出现**；单语句失败、或驱动拿不到已应用计数（mysql / oracle）时**整体省略**——
+  "取不到"不等于"0 条"，不造数。
+- 它**不是事务**：loom 不替调用方切分语句、不替调用方包事务（AGENTS §2.4 / ADR-029）。
+  要原子性请在同一 `db.write` 里显式写 `BEGIN … COMMIT`。
+- 兼容新增：不递增 `envelope_version`；agent 读到 `partial` 就知道"这次失败已经留下痕迹"，不要盲目重放整批。
+
+### 3.2.3 配置里的 `${VAR}`（ADR-105）
+
+`config.yaml` 的 `config:`（递归）、`credentials:`、`root:` 支持 `${NAME}` 展开，指向环境变量。
+**未定义 / 未闭合 / 空名一律 `CONFIG_INVALID`(2)，message 点名变量**——绝不把 `${NAME}` 当字面量交给驱动
+（那会让 SQLite 在工作目录静默造出一个名为 `${NAME}` 的空库，且探活返回 `ok:true`）。
+只认 `${NAME}`：`$1`、`$$`、裸 `$` 不展开；不支持 `${NAME:-默认值}` 之类 shell 语法（配置是数据不是脚本）。
 
 此外 03 §1 的"失败绝不静默"由**信封本身**承担：宿主不再往 stderr 复述错误
 （旧版 `loom: unknown flag: --max_rows` 那 31 B 已去掉），因此"stderr 恒 0 字节"在成功与

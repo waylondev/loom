@@ -152,6 +152,12 @@ const (
 type PluginError struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+
+	// Partial 是**失败前已经发生的事实的读数**（ADR-105）：只用于"目标系统接受了
+	// 一部分、随后失败"的场景（典型是多语句写中途撞约束）。字段值必须来自目标系统
+	// 自己的计数（SQLite total_changes 差值、PG 已完成的 CommandComplete），取不到就
+	// 不填——不猜、不拿"可能已写入"当事实。
+	Partial map[string]any `json:"partial,omitempty"`
 }
 
 // Error 实现 error；文本形态即**线协议编码**（ADR-017）：恒为 `<CODE>: <message>`。
@@ -166,6 +172,12 @@ func (e *PluginError) Error() string {
 // E 便捷构造：E(ErrConnectFailed, "dial failed")
 func E(code ErrorCode, msg string) error {
 	return &PluginError{Code: code, Message: msg}
+}
+
+// EPartial 构造"带部分生效读数"的错误（ADR-105）。
+// partial 只在能读到真实计数时给；读不到就不要用这个构造函数。
+func EPartial(code ErrorCode, msg string, partial map[string]any) error {
+	return &PluginError{Code: code, Message: msg, Partial: partial}
 }
 
 // FromError 把任意 error 规整为 *PluginError（未知错误 → GENERIC）。
@@ -215,7 +227,9 @@ func DecodeWireError(err error) error {
 				// 不是我们的信封（例如目标系统返回的 JSON 报错原文），原样保留
 				return &PluginError{Code: ErrGeneric, Message: msg}
 			}
-			return &PluginError{Code: pe.Code, Message: pe.Message}
+			// 保留 Partial（ADR-105）：它是"失败前已发生的事实"的读数，
+			// 在这里重建一个只带 code/message 的新对象就会把它丢掉。
+			return &pe
 		}
 	}
 

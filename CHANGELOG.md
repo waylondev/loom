@@ -1,7 +1,11 @@
 # Changelog
 
-## 未发布
+## 0.5.5 — 2026-12-12
 
+- **`${VAR}` 未定义即报错，不再静默造库（ADR-105 D1）**：`config:`（递归）/`credentials:`/`root:` 里的 `${NAME}` 现在展开环境变量；未定义、未闭合、空名 → `CONFIG_INVALID`(2) 并点名变量。此前 `dsn: "${LOOM_PROBE_DSN}"` 在变量没设时被当字面量交给 SQLite，会在工作目录**造出一个名为 `${LOOM_PROBE_DSN}` 的 0 字节库**并让 `SELECT 1` 返回 `ok:true`。只认 `${NAME}`：`$1`、`$$`、裸 `$` 不展开，不做 `${NAME:-默认}`。
+- **失败信封能回答"改了几条"：`error.partial`（ADR-105 D2，db-file 0.1.4 / db-postgres 0.1.8）**：多语句写在中途失败时，`error.partial` 给出 `{"applied":n,"unit":"rows|statements","rolled_back":false}`，让 agent 知道别按 `ok:false` 重放整批。`db:file` 用 SQLite `total_changes()` 差值、`db:postgres` 用已完成 `CommandComplete` 计数；mysql/oracle 取不到就不填（不造数）。**仍不代包事务**（ADR-029）。顺带修 `DecodeWireError` 重建对象丢字段的问题（否则 `partial` 恒为 `null`）。
+- **命令面跟着已安装插件走（ADR-105 D3）**：插件装了但 config 里没为它声明实例时，命令与 `schema` 此前都不存在，调用退化成 `BAD_ARGUMENT: unknown command "cache"`；现在扫插件目录（走 manifest 缓存、命中零进程）把能力挂进命令树，执行时给 `UNKNOWN_INSTANCE`(2)。`capInstances` 仍只记配置实例。
+- **Redis 不再吞引号字符（ADR-105 D4，db-redis 0.6.4）**：`SET k "{"uid":1}"` 会被旧分词器静默写成 `{uid:1}` 且 `ok:true`；现在闭合引号后紧跟非空白即报错，并提示"整体单引号包裹"或"内部 `\"` 转义"。
 - **`plugin list` 从 3.4s 降到"一次最慢握手"（ADR-104 D1）**：它此前逐个 `registry.ReadManifest`，每个插件都真起一个进程做 `validate` 握手——磁盘缓存（`ReadManifestCached`）早就写好了，只是这条命令没走它。现在改走缓存 + 并行握手（上限 8），缓存命中零进程启动。`plugin show` 同步走缓存。
 - **`doctor` 把射程说全（ADR-104 D2）**：检查名 `instance:<id>` → `instance_binary:<id>`，加 `verifies:"binary_present_and_executable"`，成功时 detail 明写 `connectivity NOT verified`，信封增 `scope:"host-only"`。此前 PG 没启动、broker 在 `192.0.2.99` 上，doctor 全绿——绿得没错，但它没说自己绿的是"文件在"。**不新增"真连"**：没有安全且通用的探针，属能力面扩张。
 - **`cache.set` / `cache.del` 不再假成功（ADR-104 D3，`cache-memory 0.1.2`）**：回 `ok:true` 然后下次 `get` 必然 miss，是这套输出契约里最贵的一种谎；现在一律 `SERVICE_NOT_AVAILABLE`(4)，message 写明"一次调用一个插件进程"，`write_capabilities` 随之删除。`cache.get` 保持 `found:false`（"这里什么都没有"是事实）。修订 ADR-091 决策 3。

@@ -256,3 +256,30 @@ func TestWireErrorJSONRoundTrip(t *testing.T) {
 		t.Fatalf("非信封 JSON 应原样保留，实际 %#v", raw)
 	}
 }
+
+// TestWireErrorKeepsPartial（ADR-105）：partial 必须跑完"插件进程 → 宿主"这一趟线协议。
+// 旧 DecodeWireError 用 &PluginError{Code, Message} 重建对象，会把 partial 丢掉，
+// 于是信封里永远是 null——这类丢字段只有跨进程测才抓得到。
+func TestWireErrorKeepsPartial(t *testing.T) {
+	orig := EPartial(ErrGeneric, "constraint failed: UNIQUE constraint failed: t.id (1555)",
+		map[string]any{"applied": 1, "unit": "rows", "rolled_back": false})
+	wire := Wire(orig)
+	if !strings.Contains(wire.Error(), `"partial"`) {
+		t.Fatalf("线协议里没有 partial：%s", wire.Error())
+	}
+	pe := DecodeWireError(wire).(*PluginError)
+	if pe.Code != ErrGeneric || !strings.Contains(pe.Message, "UNIQUE constraint failed") {
+		t.Fatalf("code/message 丢了：%#v", pe)
+	}
+	if got := pe.Partial["applied"]; got != float64(1) && got != 1 {
+		t.Fatalf("partial.applied 丢了：%#v", pe.Partial)
+	}
+	if pe.Partial["unit"] != "rows" || pe.Partial["rolled_back"] != false {
+		t.Fatalf("partial 形状变了：%#v", pe.Partial)
+	}
+
+	// 没有 partial 的错误仍是干净的 nil（信封里 omitempty 不产生空对象）。
+	if plain := DecodeWireError(Wire(&PluginError{Code: ErrTimeout, Message: "deadline exceeded"})).(*PluginError); plain.Partial != nil {
+		t.Fatalf("无 partial 的错误不应凭空长出 partial：%#v", plain.Partial)
+	}
+}

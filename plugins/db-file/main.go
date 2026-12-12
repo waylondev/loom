@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.3"
+	version    = "0.1.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -493,6 +493,18 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	before, haveBefore := totalChanges(ctx, c)
 	r, err := c.ExecContext(ctx, sqlText, args...)
 	if err != nil {
+		// ADR-105：多语句中途失败时，`ok:false` 只说"这次没成"，但 SQLite 自己知道
+		// 失败前已经改了多少行（total_changes 差值）。这个读数必须交给 agent——
+		// 否则它以为"整批没做"，实际写了半批。
+		if haveBefore {
+			if after, ok := totalChanges(ctx, c); ok && after > before {
+				return nil, types.EPartial(types.ErrGeneric, err.Error(), map[string]any{
+					"applied":     int(after - before),
+					"unit":        "rows",
+					"rolled_back": false,
+				})
+			}
+		}
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	if haveBefore {

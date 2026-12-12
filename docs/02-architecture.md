@@ -1854,3 +1854,55 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 
 **不做**：不给 `plugin list` 加并发上限参数（8 是经验值，非旋钮）；不把 doctor 拆成两个命令；
 不为了让 `cache` 用起来好看而引入进程池（ADR-010 的"每请求独立进程"不动）。
+
+### ADR-105 复测剩余的四处"不诚实"：默认不造库、失败要说改了几条、命令面跟着已装插件走、引号不许吞字符（0.5.5，2026-12-12）
+
+**背景**：一份第三方复测报告（被测 0.4.2，38 能力 / 29 次实际调用）逐条复验后，九条已在 ADR-088/098/104 兑现，
+四条在当前版本（0.5.4）仍可复现。它们的共同点不是"能力不够"，而是**返回的信封没有把实际发生的事说完**——
+一次 `ok:true` 背后是"什么都还没做"，一次 `ok:false` 背后是"其实已经写进去一行"，一次 `unknown command`
+背后是"这个插件你装了，只是没配实例"。ADR-104 的口径在这里继续执行：**能自述的必须自述，做不到的必须报错。**
+
+**决定**（四处，均不新增协议、不新增 kind、不改分层）：
+
+- **D1 `${VAR}` 未定义即 fail-closed（宿主，`internal/config/config.go`）**：
+  此前 `dsn: "${LOOM_PROBE_DSN}"` 在变量未定义时被当字面量交给 `db:file`，SQLite 就会在当前工作目录
+  **造出一个名为 `${LOOM_PROBE_DSN}` 的 0 字节库**，`SELECT 1` 返回 `ok:true`——一次"探活成功"实际是"我按你给的字符串
+  新建了一个库"。现在 `Validate()` 对 `config`（递归 map/slice）、`credentials`、`root` 展开 `${NAME}`：
+  未定义 / 未闭合 / 空名 → 返回错误并**点名变量**，经 `config.Load` 变成 `CONFIG_INVALID`(2)。
+  只认 `${NAME}`：`$1`、`$$`（PG dollar-quoting）、裸 `$`（Redis `$` 前缀）不展开，也不做 `${NAME:-默认值}` 这类 shell 语法——
+  配置是数据不是脚本，缺值就该报错而不是替用户挑一个值。
+- **D2 失败信封带"失败前已发生的事实"（`sdk/types` + 宿主 + `db:file` / `db:postgres`）**：
+  多语句写在中途撞约束时回 `ok:false` / `GENERIC` / exit 1，但第一条已经落库；agent 若按 `ok:false` 重放，
+  就会重复写入。修法是**读数就报读数**，但绝不替用户包事务（AGENTS §2.4）：`error` 对象新增
+  `partial`（`{"applied":n,"unit":"rows|statements","rolled_back":false}`），只在"确实已经产生副作用"时出现。
+  取数方式：`db:file` 在同一 `*sql.Conn` 上用 SQLite `total_changes()` 前后差值（数据库自己的计数，不是推断）；
+  `db:postgres` 用失败前已收到的 `CommandComplete` 条数与行数。**取不到就不填**：mysql / oracle 驱动拿不到
+  已应用条数，宁可不报也不造数（按"取不到 ≠ 就是 0"记缺口）。
+  顺带修掉一个只有跨进程才暴露的 bug：`DecodeWireError` 原先用 `&PluginError{Code, Message}` 重建对象，
+  会把 `partial` 丢掉（信封里恒为 `null`），改为返回解码得到的原对象。
+- **D3 命令面按已安装插件补齐（宿主，`internal/cli/dynamic.go`）**：
+  `buildCatalog` 只遍历 config 里的实例，于是"插件装了、但没为它声明实例"的能力在命令树上不存在，
+  而 `loom schema` 又看得到它——调用退化成 `BAD_ARGUMENT: unknown command "cache"`，看起来像宿主不认识这个 kind。
+  现在扫插件目录里每个可解析的 `loom-plugin-<kind>-<driver>`，走 `ReadManifestCached`（命中即零进程）把能力挂进 `specs`；
+  `capInstances` **仍只记配置实例**（"哪些实例能用"是自省视图的语义，不能凭空长出来）。
+  执行时由 `session.bind` 给出 `UNKNOWN_INSTANCE`(2)：命令存在、话说得准。
+- **D4 Redis 引号不许吞字符（`db:redis` 0.6.4）**：`SET k "{"uid":1}"` 会被分词器在第一个闭合引号处切断，
+  静默写成 `{uid:1}`（少了引号，值变了而信封 `ok:true`）。现在闭合引号后紧跟非空白字符即报错，
+  并提示两条合法写法（整体单引号包裹 / 内部 `\"` 转义）。**不改写用户输入**：能读就读，读不懂就报错。
+
+**被否决的方案**：
+
+- 给 `${VAR}` 做默认值语法（`${VAR:-x}`）：配置是数据不是模板引擎，缺值应当报错；多一种语法就多一处"同一事实两种表达"。
+- 默认给写调用包事务（报告建议的修法）：直接违反 AGENTS §2.4"不替用户切分、不替用户包事务"，
+  也把"是否原子"这个语义决定从调用方手里拿走；要原子性请显式 `BEGIN … COMMIT`（ADR-029）。这里只补"失败时说不出写了几条"的那一半。
+- 在 mysql/oracle 上用 `RowsAffected()` 估算已应用行数：该 API 在失败语句上返回的含义按驱动而异，
+  用它填 `partial` 等于把"不知道"包装成数字。
+- 让 `unknown command "<kind>"` 保持不变、只在文档里写清楚：agent 读不到文档，它读的是命令树和 `schema`。
+
+**后果**：`ok:true` 不再可能是"按你的字符串新建了一个库"；`ok:false` 不再可能是"但已经写了一条"；
+"装了却调不到"从"宿主不认识这种协议族"变成"这个实例没配"。四条都只改"说不说得准"，
+`error.code` 的分类不变（db 层业务错误仍是 `GENERIC` + 目标系统原文，见 `docs/01-requirements.md` 与 ADR-064/079）。
+`partial` 是新的对外可见字段，契约见 `docs/03-agent-contract.md` §4.1；验收读数见 `docs/09-acceptance.md` §8.69。
+
+**不做**：不开 `--default` / `--allow-missing` 之类绕过 `${VAR}` 展开的开关；不给 `partial` 加"回滚建议"字段；
+不把 `cache` 加进 `builtinFallbacks`（兜底表只服务"无实例也要让宿主边界先于插件定位"的 kind，ADR-020）。

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -198,5 +199,52 @@ func TestRootFromConfigField(t *testing.T) {
 		if got := want[inst.ID]; inst.Root != got {
 			t.Errorf("instance %s root = %q, want %q", inst.ID, inst.Root, got)
 		}
+	}
+}
+
+// TestExpandEnvRefs（ADR-105）：`${NAME}` 展开；未定义即报错并点名变量；
+// `$1` / `$$` / 裸 `$` 不展开（SQL 与 Redis 里天天出现）。
+func TestExpandEnvRefs(t *testing.T) {
+	t.Setenv("LOOM_TEST_DSN", "C:/tmp/x.db")
+	cases := []struct {
+		in      string
+		want    string
+		wantErr string
+	}{
+		{in: "C:/tmp/x.db", want: "C:/tmp/x.db"},
+		{in: "${LOOM_TEST_DSN}", want: "C:/tmp/x.db"},
+		{in: "file:${LOOM_TEST_DSN}", want: "file:C:/tmp/x.db"},
+		{in: "$1", want: "$1"},
+		{in: "SELECT $$", want: "SELECT $$"},
+		{in: "$", want: "$"},
+		{in: "${LOOM_TEST_UNSET_VAR}", wantErr: "LOOM_TEST_UNSET_VAR"},
+		{in: "${LOOM_TEST_DSN", wantErr: "未闭合"},
+		{in: "${}", wantErr: "空的"},
+	}
+	for _, c := range cases {
+		got, err := expandEnvRefs(c.in)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("expandEnvRefs(%q) err=%v，期望含 %q", c.in, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("expandEnvRefs(%q): %v", c.in, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("expandEnvRefs(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestEnvRefNotTurnedIntoFileName：未定义变量必须 CONFIG_INVALID 级失败，
+// 而不是把 `${VAR}` 当文件路径（那会静默造出一个空库、探活全绿）。
+func TestEnvRefNotTurnedIntoFileName(t *testing.T) {
+	body := "version: 1\ninstances:\n  db:\n    plugin: db:file\n    config:\n      dsn: \"${LOOM_TEST_UNDEFINED_DSN}\"\n"
+	_, err := write(t, body)
+	if err == nil || !strings.Contains(err.Error(), "LOOM_TEST_UNDEFINED_DSN") {
+		t.Fatalf("期望报未定义变量，得到 %v", err)
 	}
 }

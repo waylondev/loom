@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.3"
+	version    = "0.6.4"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -320,6 +320,11 @@ func (e *engine) do(ctx context.Context, cmdline string) (any, error) {
 
 // tokenize 按 shell 风格切分命令行：空白分隔，单/双引号保护含空格的值，
 // 双引号内支持 \" \\ 转义；未闭合引号 → 错误（fail-closed）。
+//
+// ADR-105：**闭合引号后紧跟非空白字符**一律报错。这不是 shell 语义里的
+// "拼接"（`"a"b` = `ab`）值得支持，而是 `SET k "{"uid":1}"` 这类"嵌套引号
+// 忘了转义"的唯一表现——旧实现会把内部引号静默吃掉，写进 Redis 的值成了
+// `{uid:1}`，`ok:true` 且无告警。写坏数据比拒绝一次调用贵得多。
 func tokenize(line string) ([]string, error) {
 	var out []string
 	var cur strings.Builder
@@ -330,12 +335,18 @@ func tokenize(line string) ([]string, error) {
 		case inSingle:
 			if c == '\'' {
 				inSingle = false
+				if err := afterQuote(line, i); err != nil {
+					return nil, err
+				}
 			} else {
 				cur.WriteByte(c)
 			}
 		case inDouble:
 			if c == '"' {
 				inDouble = false
+				if err := afterQuote(line, i); err != nil {
+					return nil, err
+				}
 			} else if c == '\\' && i+1 < len(line) {
 				i++
 				cur.WriteByte(line[i])
@@ -363,6 +374,20 @@ func tokenize(line string) ([]string, error) {
 		out = append(out, cur.String())
 	}
 	return out, nil
+}
+
+// afterQuote 校验闭合引号的字符位置 i 之后必须紧跟空白或行尾。
+// 否则说明调用方在引号里又塞了未转义的同类引号（内层引号被当成了闭合）。
+func afterQuote(line string, i int) error {
+	if i+1 >= len(line) {
+		return nil
+	}
+	switch line[i+1] {
+	case ' ', '\t', '\r', '\n':
+		return nil
+	}
+	return fmt.Errorf("引号在位置 %d 闭合后紧跟字符 %q（可能是嵌套引号未转义）："+
+		"请用单引号包裹整体，或把内部引号写成 \\\"", i, line[i+1])
 }
 
 // rowsFor 把 Redis 返回值摊平成信封 rows（列数 = 最深数组元素数）。
