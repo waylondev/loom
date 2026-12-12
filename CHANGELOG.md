@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **文档结构整理（README 只留"是什么/怎么跑"）**：README 从 467 行压到 171 行——安装、配置、凭据、常见误用移入 `docs/11-getting-started.md`，各驱动配置（PG/Redis/Kafka/SFTP/HTTP、云免费实例、续读分页、令牌缓存口径）移入 `docs/12-connectors.md`，历史审计报告移到 `docs/audit/`；`index.html` 同步精简（去掉架构图/适用场景/设计取舍正文，只留 hero + 快速开始 + 插件 + 错误码 + 文档索引），版本号对齐 0.5.3。README 仍保留机器门禁需要的三段结构（能力表、插件目录树、审计事件计数），`TestDocs*` 全绿。
 - **错误改为类型化通道：`PluginError` 跨进程编成单行 JSON（协议号 bump 到 0.3.0，ADR-101）**。旧形态是 `<CODE>: <message>` 文本前缀，目标系统报错自带冒号（`dial tcp 127.0.0.1:3310: connect: refused`）时前缀切分会把 `dial tcp 127.0.0.1` 误当 code → 静默退化成 `GENERIC`（真机取证：MySQL 死端口由 `GENERIC/1` 修正为 `CONNECT_FAILED/5`，message 逐字保留）。旧前缀保留为回落，`PluginError.Error()` 不变（日志/信封仍给人读）。
 - **未登记结构体在编码前判死（ADR-100）**：`types.Canonical` 改 `(any, error)`，报错带**路径 + 类型名**（`$.doc 是 myDoc：结构体不能上 wire…`），不再等到 gob 编码端崩成 `reading body unexpected EOF`；可上 wire 的只有 `map/slice/标量/[]byte` + `sdk/types` 登记过的载体（`RegisterWireStruct`，当前仅 `OrderedObject`）。
 - **声明边界加守卫**：`scripts/check-plugin-versions.sh` 对账 `plugin.yaml` 的 `version` / `sdkVersion` 与代码常量、`types.SDKVersion`，并进 CI lint job（此前 version 已两次对不上，sdkVersion 无守卫）。
@@ -571,7 +572,7 @@
   逐项过：读、写、多语句 `affected` 聚合（两条 INSERT → 2，PG 与 MySQL 都是**真实计数**）、
   回读一致、自省（`db.schema`/`db.scan`/`mq.partitions`/`mq.offsets`）、错误原样保真
   （PG `SQLSTATE 42P01`、MySQL `Error 1146 (42S02)`、Redis `ERR unknown command` 均原文）、
-  `--timeout` → `TIMEOUT` exit 6。报告见 `AUDIT-v0.2.1.md`。
+  `--timeout` → `TIMEOUT` exit 6。报告见 `docs/audit/audit-v0.2.1.md`。
 - **修掉 1 个真缺陷：同能力多插件时 schema/校验归属错位**。真实症状是向 Kafka 发布成功后
   仍报 `warnings:["result 缺少 required 键 \"retain\""]`——宿主按"config 里第一个出现的插件"
   取声明，把 mqtt 的出参 schema 套到了 Kafka 的真实结果上。同一根因还导致
@@ -601,7 +602,7 @@
 - **`apiVersion` 统一**：`plugin init` 与 example 模板由 `v1` 改为 `loom/v1`（与 `plugins/http` 一致）。
 - **验证口径**：`go vet` / 根包 9 个包测试 / 11 个插件 module 测试 / `plugin check --strict` 11/11 /
   37 个能力 schema 自省 37/37 / 公网真实系统 19 项场景全通过（httpbingo、api.github.com、
-  test.rebex.net、broker.hivemq.com）。完整报告见 `AUDIT-v0.2.0.md`。
+  test.rebex.net、broker.hivemq.com）。完整报告见 `docs/audit/audit-v0.2.0.md`。
 - **未修（记为债务）**：宿主 `internal/cli` 错误码仍是字面量（69 处），共享类型面只覆盖插件侧；
   属零行为变更重构，单独立 ADR 再做。
 
