@@ -142,7 +142,7 @@ func sdkVersionConst() string { return types.SDKVersion }
 //  2. 必须与握手号分开演进（见上）。
 //
 // 发布 sdk/v0.3.1 之后，这里同步 bump 到 "0.3.1"，并把 04 §3.4 与 plugin-guide 的版本串一起改。
-const sdkModuleVersion = "0.3.0"
+const sdkModuleVersion = "0.3.1"
 
 // defaultCaps 返回该 kind 的默认能力集（`loom plugin init` 生成模板的脚手架起点）。
 // 这是**模板默认值**，不是宿主的能力枚举——插件作者可自由增删能力（ADR-041 元驱动）。

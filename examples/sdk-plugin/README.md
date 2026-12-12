@@ -26,7 +26,7 @@ loom sys info --instance hostenv
 
 ## 在仓库外怎么用
 
-把 `go.mod` 里的 `replace` 删掉，`require github.com/waylondev/loom/sdk v0.3.0` 走你配置的 GOPROXY 即可
+把 `go.mod` 里的 `replace` 删掉，`require github.com/waylondev/loom/sdk v0.3.1` 走你配置的 GOPROXY 即可
 （tag 为 `sdk/v0.3.0`；本批 SDK 改动对应的 `sdk/v0.3.1` 发布后再 bump）。离线、或要改 SDK 本体时，才把 `replace` 指到本机 `loom/sdk`。
 
 ## 注意两个版本号

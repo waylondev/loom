@@ -27,12 +27,16 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +48,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.2.5"
+	version    = "0.2.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -77,6 +81,11 @@ type conn struct {
 	client string // client id
 	user   string
 	pass   string
+	// TLS 证书材料（ADR-103）：只在实例显式给出时覆盖 paho 的默认 TLS 配置。
+	// 缺省保持 paho 行为（ssl:// → 只用系统根、校验证书链与主机名），不静默放宽。
+	caFile   string
+	certFile string
+	keyFile  string
 }
 
 type impl struct {
@@ -121,15 +130,23 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 
 	c := &conn{
-		broker: broker,
-		qos:    qos,
-		client: clientID,
-		user:   cfg.Params["username"],
-		pass:   cfg.Params["password"],
+		broker:   broker,
+		qos:      qos,
+		client:   clientID,
+		user:     cfg.Params["username"],
+		pass:     cfg.Params["password"],
+		caFile:   cfg.Params["tls_ca"],
+		certFile: cfg.Params["tls_cert"],
+		keyFile:  cfg.Params["tls_key"],
 	}
 
-	// 可达性探测：真连一次（失败 → CONNECT_FAILED，配错凭据在此暴露而非首次收发）。
-	opts := c.opts()
+	// 证书材料先校验（契约问题在连 broker 之前就要判死，ADR-103）。
+	opts, oErr := c.opts()
+	if oErr != nil {
+		return oErr
+	}
+
+	// 可达性探测：真连一次（失败 → CONNECT_FAILED，配错凭据在这一步暴露，而不是首次收发时）。
 	cli := mqtt.NewClient(opts)
 	token := cli.Connect()
 	if !token.WaitTimeout(5 * time.Second) {
@@ -156,7 +173,10 @@ func defaultClientID() string {
 }
 
 // opts 构造 paho 客户端选项（安全层与凭据由 broker 形态决定，插件只透传）。
-func (c *conn) opts() *mqtt.ClientOptions {
+//
+// 第二个返回值只在证书材料本身有问题时非空（BAD_ARGUMENT，fail-closed）：
+// 给了 ca/cert/key 却连明文 broker，等于把 TLS 配置静默丢掉——那是最坏的一种"以为加密了"。
+func (c *conn) opts() (*mqtt.ClientOptions, error) {
 	opts := mqtt.NewClientOptions().AddBroker(c.broker).SetClientID(c.client)
 	opts.SetConnectTimeout(5 * time.Second)
 	opts.SetAutoReconnect(false)
@@ -164,7 +184,56 @@ func (c *conn) opts() *mqtt.ClientOptions {
 		opts.SetUsername(c.user)
 		opts.SetPassword(c.pass)
 	}
-	return opts
+	tcfg, err := c.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	if tcfg != nil {
+		opts.SetTLSConfig(tcfg)
+	}
+	return opts, nil
+}
+
+// tlsSchemes 是 paho 认可的加密 scheme（tcp 是明文，不在其中）。
+var tlsSchemes = map[string]bool{"ssl": true, "tls": true, "tcps": true, "mqtts": true}
+
+// tlsConfig 依实例配置构造 TLS 配置；没有任何证书材料时返回 (nil, nil)，交回 paho 默认。
+//
+// 只做"把用户给的证书材料装进 TLS 配置"这一件事，不提供 skip-verify：跳过校验等于
+// 把加密降级成"看起来加密"，与本项目的 fail-closed 口径冲突。
+func (c *conn) tlsConfig() (*tls.Config, error) {
+	if c.caFile == "" && c.certFile == "" && c.keyFile == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(c.broker)
+	if err != nil || !tlsSchemes[strings.ToLower(u.Scheme)] {
+		return nil, types.E(types.ErrBadArgument,
+			"tls_ca/tls_cert/tls_key 要求 broker 使用加密 scheme（ssl:// / tls:// / tcps:// / mqtts://），当前为 "+c.broker)
+	}
+	if (c.certFile == "") != (c.keyFile == "") {
+		return nil, types.E(types.ErrBadArgument, "tls_cert 与 tls_key 必须成对给出（只给一半无法完成握手）")
+	}
+
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}
+	if c.caFile != "" {
+		pem, err := os.ReadFile(c.caFile)
+		if err != nil {
+			return nil, types.E(types.ErrBadArgument, "tls_ca 读取失败："+err.Error())
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, types.E(types.ErrBadArgument, "tls_ca 不含 PEM 证书（该文件解析不出任何 CA）")
+		}
+		cfg.RootCAs = pool
+	}
+	if c.certFile != "" {
+		pair, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
+		if err != nil {
+			return nil, types.E(types.ErrBadArgument, "tls_cert/tls_key 加载失败："+err.Error())
+		}
+		cfg.Certificates = []tls.Certificate{pair}
+	}
+	return cfg, nil
 }
 
 // Invoke 按能力名分派（ADR-041 元驱动：Handler 唯一能力入口）。
@@ -245,7 +314,11 @@ func (i *impl) consume(ctx context.Context, instanceID string, params map[string
 		return nil, werr
 	}
 
-	cli := mqtt.NewClient(c.opts())
+	opts, oErr := c.opts()
+	if oErr != nil {
+		return nil, oErr
+	}
+	cli := mqtt.NewClient(opts)
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
 		return nil, types.E(types.ErrConnectFailed, connErrText(token.Error()))
@@ -313,7 +386,11 @@ func (i *impl) publish(ctx context.Context, instanceID string, params map[string
 	}
 	// value 就是原文（ADR-099：宿主不替用户转码）。
 	value := strParam(params, "value")
-	cli := mqtt.NewClient(c.opts())
+	opts, oErr := c.opts()
+	if oErr != nil {
+		return nil, oErr
+	}
+	cli := mqtt.NewClient(opts)
 	token := cli.Connect()
 	if !token.WaitTimeout(5*time.Second) || token.Error() != nil {
 		return nil, types.E(types.ErrConnectFailed, connErrText(token.Error()))

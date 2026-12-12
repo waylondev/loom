@@ -114,6 +114,7 @@
 | 13 | **`file.open` / `mq.consume` 的 base64 载荷没有 `encoding` 字段**（只在 schema 描述里说） | **已修（ADR-099，file-sftp 0.3.2 / mq-kafka 0.4.6 / mq-mqtt 0.2.4）**：出参补 `encoding:"base64"`（与 http 同名字义）。原先还给写侧加了可选 `encoding` 入参，**已撤销**——写侧只收 UTF-8 原文，不替调用方转码 |
 | 14 | **`db:mongo` 丢文档字段顺序**：`bson.D` 解成 `map`，`encoding/json` 按键名重排，agent 拿到的字段顺序与库里不一致 | **已修（ADR-099，db-mongo 0.1.5）**：结果解码走 `bson.D`，信封侧用共享类型 `types.OrderedObject`（按原序 `MarshalJSON`）。真机 `{z,a,m{y,b}}` 原样回读。踩坑记录：第一版用插件私有类型，**gob 上 wire 报 `type not registered for interface: bson.E`**——跨进程的 interface 值必须是两端都注册过的类型，所以载体只能放 `sdk/types` |
 | 15 | **`db.schema` 无上限**：全库全表全列，251 张 × 101 列的库信封 1,101,913 B，agent 一次吃光上下文 | **已修（ADR-102，mysql 0.1.8 / postgres 0.1.7 / oracle 0.1.6 / file 0.1.3 / redis 0.6.3）**：`tables` 数组 ≤ 1 MiB，超限按整表截断并恒给 `truncated` + `warnings`；真机 134/251 截断取证、正常库 `truncated:false` |
+| 16 | **`mq:mqtt` 只有用户名密码，没有证书材料**：12 个插件里 kafka 有 SASL/mTLS、http 有客户端证书、sftp 有密码/私钥，只有 mqtt 把 TLS 全交给 paho 默认（只认系统根）；自签 broker 报 `x509: ... unknown authority`，要双向 TLS 的 broker 无路可走 | **已修（ADR-103，mq-mqtt 0.2.6）**：实例配置 `tls_ca` / `tls_cert` / `tls_key`；三条 fail-closed（`tcp://` 给证书 → `BAD_ARGUMENT`、只给一半 → `BAD_ARGUMENT`、文件读不到/非 PEM → `BAD_ARGUMENT`）；**不提供 skip-verify**。真机取证（mochi-mqtt v2.7.9 + openssl 自签，明文 `:18830` / 双向 TLS `:18883`）：正向 publish→consume 收到 `qos:1`/`retain:true`，缺 CA → `CONNECT_FAILED`(5) `x509` 原文，缺客户端证书 → `CONNECT_FAILED`(5) `tls: certificate required`，明文实例无回归 |
 | 9 | **公网 MQTT broker 抖动会被判成产品失败**：同一脚本两轮全绿、第三轮 2 条 `CONNECT_FAILED` | **已修（脚本层）**：`assert_net` 同一断言重试 3 次，仍 `CONNECT_FAILED` → `SKIP`（写明次数）；其它错误照常 FAIL |
 
 
@@ -2765,3 +2766,33 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
   业务场景 15 PASS / 0 FAIL / 0 SKIP。
 - **顺手修**：`Makefile build-plugins` 漏了 `plugins/db-mongo` —— 打成发布包会带旧 mongo
   二进制（install 时 MANIFEST_MISMATCH）。已补。
+
+### 8.66 ADR-102 的取证从"手工"变成"可复现"（2026-12-12）
+
+`db.schema` 的 1 MiB 上限当初在云端 PG 上手工造 250 表 × 101 列验完即 DROP，下一次只能靠叙述。
+新增 `scripts/acceptance-schema-cap.sh`（纯 Go、零外部依赖，用 `db:file`/SQLite 复现同一件事）并进 CI
+（job `e2e-schema-cap`，`STRICT=1`）。口径是**上限逻辑**而非某个后端的元数据形状：五个驱动各有一份同构实现。
+
+- 造数：300 张表 × 100 列 + `id`（列名 30+ 字符，逼到 MB 级信封）；批次 20 表一次 `db.write`。
+- 断言（16 PASS / 0 FAIL / 0 SKIP）：`truncated:true`、信封 1,045,432 B（≤1.15 MB）、
+  保留 161 张（落在 50–250）、告警同时给"字节上限 / 保留数与总数 / 改用 `db.query`"；
+  对照组 2 张表 `truncated:false` 且无告警；`db.query` 无回归。
+- 与手册取证的差：PG 上保留 134 张（列对象字段更多），本夹具 161 张——同一 1 MiB 预算，不同元数据体积，
+  这正是"按字节不按表数"的必然结果。
+
+### 8.67 MQTT TLS：自签 CA 与双向 TLS 的真机取证（ADR-103，2026-12-12）
+
+**夹具**：mochi-mqtt v2.7.9（明文 `:18830`、双向 TLS `:18883`，`ClientAuth: RequireAndVerifyClientCert`），
+证书用 openssl 自签（CA + 服务端 SAN `IP:127.0.0.1,DNS:localhost` + 客户端）。
+
+| 用例 | 结果 |
+|---|---|
+| `tls_ca` + `tls_cert` + `tls_key` publish/consume | `ok`；consume 收到 `qos:1 / retain:true / dup:false / value`（base64 `hello-tls`） |
+| 缺 CA（自签链） | `CONNECT_FAILED`(5) `tls: failed to verify certificate: x509: certificate signed by unknown authority` |
+| 缺客户端证书（服务端强制） | `CONNECT_FAILED`(5) `remote error: tls: certificate required` |
+| 只给 `tls_cert` | `BAD_ARGUMENT`(2)「tls_cert 与 tls_key 必须成对给出」 |
+| `tcp://` + `tls_ca` | `BAD_ARGUMENT`(2)「要求 broker 使用加密 scheme…当前为 tcp://…」 |
+| 明文实例回归 | `ok`（行为与 0.2.5 一致） |
+
+失败面的分类边界很清楚：**我方契约错**（配置自相矛盾、文件不可用）在连 broker 之前就 `BAD_ARGUMENT`；
+**对端的 TLS 判断**（链不过、要证书）才落到 `CONNECT_FAILED` 并透出 driver 原文。
