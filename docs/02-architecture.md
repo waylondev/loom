@@ -1801,3 +1801,56 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 
 - ❌ 宿主加「能力名枚举」「SQL 动词白名单」「结果截断/裁剪」——违反 ADR-013/027/031，把宿主拽回「每次扩展都要改」。
 - ❌ `ConnConfig` 加类型化字段（如 `Brokers []string`）——ADR-018 已定 `Params` 是开放弱类型表，宿主对键名零语义，这是优势不是缺陷。
+
+### ADR-104 把已经承诺的事情兑现：自省延迟、doctor 射程、cache 不谎报（未发布，2026-12-12）
+
+**背景**：连续多轮真实使用（agent 视角，十几次调用）后，三处"不是能力缺失、是承诺没兑现"的问题被点名，
+它们合起来的效果比单个缺陷更贵——**第一次被返回值和盘托出的假象骗到之后，agent 会对每一次返回值做二次校验**，
+而这恰好是这个工具要替 agent 消灭的东西。
+
+1. `loom plugin list` 实测 2.6–4.0s（11 个插件）：它逐个 `registry.ReadManifest`，每次真起一个插件进程做
+   `validate` 握手。**磁盘缓存（`registry.ReadManifestCached`）早就存在，只是这条命令没走它。**
+   这是唯一一个会让 agent 直接放弃的硬门槛：连"我有什么"都要等 3 秒。
+2. `loom doctor` 的 `instance:<id>` 检查只验证"二进制存在 + 可执行"，却与"能连上"共用一个看起来全绿的字段。
+   PG 没启动、broker 在 `192.0.2.99` 上，doctor 照样绿——绿得没错，**但它没说自己绿的是哪件事**。
+3. `cache.set` 回 `ok:true`，下一次 `get` 必然 `found:false`。ADR-091 决策 3 选择了"警告自述"而不是"落盘"，
+   理由是 driver 名 `memory` 与持久化行为脱节；但 `ok:true` 本身就是那句谎，警告只是附在谎言后面的注脚。
+
+**决定**（三件，都不涉及协议与分层）：
+
+- **D1（宿主，`internal/cli/plugin.go` + `internal/registry/manifest_cache.go` + `internal/cli/dynamic.go`）**：
+  `plugin list` / `plugin show` 改走 `registry.ReadManifestCached`，并对目录中的插件**并行握手**（上限 8，`manifestWorkers`）。
+  改完实测才发现还有第二层：**缓存键用的是路径原文**，`buildCatalog` 经 `registry.Find` 得到 `…\plugins\x.exe`，
+  `plugin list` 自己拼 `pluginDir + "/" + name` 得到 `…\plugins/x.exe`——Windows 上同一个文件、两个字符串，
+  于是缓存永不命中，每条命令的命令树构建仍要付 11 次 `validate`。因此在 `ReadManifestCached` 入口把路径归一化
+  （`filepath.Abs` + `filepath.Clean`）：缓存身份与调用点的字符串写法解耦；`buildCatalog` 的 manifest 读取也改为
+  并行（上限同上），聚合保持串行（`specs`/`capInstances` 是共享 map，顺序决定命令树输出顺序）。
+  语义不变：缓存 key 仍是归一化 `路径 + size + mtime`，二进制一变即失效；SHA-256 校验照旧独立执行。
+- **D2（宿主，`internal/cli/status.go`）**：doctor 把射程说全。检查名从 `instance:<id>` 改为
+  `instance_binary:<id>`，加 `verifies:"binary_present_and_executable"`，成功时 detail 明写
+  `connectivity NOT verified`；信封 result 增 `scope:"host-only"`。**不新增"真连"**——那需要在每个驱动上
+  开一条 ping 能力，属能力面扩张，留待单独 ADR；这里的取舍是"先把话说准，再谈做不做"。
+- **D3（插件，`cache-memory` 0.1.2）**：`cache.set` / `cache.del` 一律 `SERVICE_NOT_AVAILABLE`（exit 4），
+  并在 message 里写明原因（一次调用一个插件进程）。`write_capabilities` 随之删除——声明了却永远不写，
+  等于在审计面上留一个假分类。`cache.get` 保持 `found:false`：那是"这里什么都没有"的事实，不是"存过又丢了"。
+  **修订 ADR-091 决策 3**：自述不够，一个"成功"的返回值必须真的成功。
+
+**被否决的方案**：
+
+- 只加 `--no-cache` / `--fast` 开关：把默认行为留成 3 秒，等于让 agent 先踩坑再学开关名。
+- 给 doctor 加 `--connect` 并用各驱动现有能力探测：`db.query 'select 1'` 在 Oracle 上要 `FROM dual`，
+  `db.schema` 会拉整库元数据，`file.list` 需要 root——**没有一个"安全且通用"的探针**，
+  属于"为一次自检扩张能力面"，与本项目的零号原则相冲突。
+- 把 `cache:memory` 改名为 `cache:file` 并落盘：能让 set/get 真跑通，但 driver 名、插件目录、12 份文档、
+  README/index 的插件表全要跟着改，收益（一个示例插件的可用性）与改动面不成比例；诚实地说"不支持"
+  与 `memory` 这个名字一致，成本是两行代码。
+
+**后果**：`plugin list` 冷启动从"11 次握手相加"变成"一次最慢握手"（本机实测 3.4s → 冷缓存 1.76s、热缓存命令体 0–4ms）；
+缓存命中后是纯文件读，**不再启动任何插件进程**（20ms 轮询采样为 0 个）。要说明的是热路径剩下的 256ms 墙钟
+主要不是 loom 的工作，而是 Windows 启动一个 15MB 进程的地板——同机 `loom version` 为 171–224ms，故"<100ms"这个数字
+在本机不可能靠命令体优化达到，能做到的是"命令体 ≤5ms、且不因插件数量增长"。
+`doctor` 的 `ok:true` 从此只表示"宿主环境没毛病"，不再被误读成"实例可用"。
+`cache.set` 失去"假成功"，agent 可以放心地把它当作"这个后端不支持跨调用缓存"的确定结论。
+
+**不做**：不给 `plugin list` 加并发上限参数（8 是经验值，非旋钮）；不把 doctor 拆成两个命令；
+不为了让 `cache` 用起来好看而引入进程池（ADR-010 的"每请求独立进程"不动）。

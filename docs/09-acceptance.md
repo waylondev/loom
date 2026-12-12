@@ -2796,3 +2796,35 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 
 失败面的分类边界很清楚：**我方契约错**（配置自相矛盾、文件不可用）在连 broker 之前就 `BAD_ARGUMENT`；
 **对端的 TLS 判断**（链不过、要证书）才落到 `CONNECT_FAILED` 并透出 driver 原文。
+
+### 8.68 自省延迟、doctor 射程、cache 不谎报（ADR-104，2026-12-12，未发版）
+
+**夹具**：`dist2/home`（11 个插件二进制 + 25 个实例的 config），Windows 本机，冷/热各测三轮取中位。
+
+| 用例 | 改前 | 改后 |
+|---|---|---|
+| `plugin list` 命令体耗时（信封 `metrics.duration_ms`） | 3.9s / 3.4s / 2.6s | **0–4ms** |
+| `plugin list` 整条命令墙钟 | 3.4s | **256–258ms**（其中约 200ms 是 Windows 进程启动地板：同时测 `loom version` 为 171–224ms） |
+| 缓存为空时（`rm -rf home/cache`）首次 `plugin list` | — | 1.76s（11 个插件并行 validate，上限 8 并发） |
+| 热路径是否启动插件进程（20ms 轮询采样） | 11 个插件都起一次 | **0 个** |
+
+**根因两层，第二层是改完才发现的主因**：
+
+1. `plugin list` 没走 `registry.ReadManifestCached`，逐个调 `ReadManifest`（每个插件一次 `validate` 进程）。
+2. 即使改走缓存，**缓存键是路径原文**：`buildCatalog` 经 `registry.Find` 拿到 `…\plugins\x.exe`，`plugin list` 自己拼
+   `pluginDir + "/" + x.exe` 得到 `…\plugins/x.exe` —— Windows 上同一个文件，两个字符串，于是缓存永不命中，
+   每条命令的命令树构建仍要为 11 个插件各起一次 `validate`。修法是**在 `ReadManifestCached` 入口归一化**
+   （`filepath.Abs` + `Clean`），缓存身份与调用点写法解耦；同时 `buildCatalog` 的 manifest 读取改为并行（上限 8），
+   聚合仍串行（`specs`/`capInstances` 是共享 map，顺序决定命令树输出顺序）。
+
+**其余两处（同一 ADR）的验收**：
+
+| 用例 | 结果 |
+|---|---|
+| `doctor` 实例检查名 | `instance_binary:<id>`，`verifies:"binary_present_and_executable"`，信封含 `scope:"host-only"`，成功项 detail 明写 `connectivity NOT verified` —— 未启动的 PG、`192.0.2.99` 上的 MQTT 不再呈现为"绿=连得上" |
+| `cache set` / `cache del`（cache-memory 0.1.2） | 一律 `SERVICE_NOT_AVAILABLE`(4)，message 为 `cache.set is not supported: loom starts one plugin process per call, so a write cannot survive to the next call`；`plugin show cache:memory` 不再声明 `write_capabilities` |
+| `cache get` | 仍为 `found:false`（"这里没有东西"是事实，不是失败） |
+| `loom schema --capability db.query` | 与位置参数同结果；两者同时给 → `BAD_ARGUMENT`(2) |
+| `http get` 出参 | 无 `json` 键（ADR-088 早已改），body 为原文；旧观测来自 `dist/loom.exe` 旧构建 |
+
+门禁：`go test ./...` 全绿（`internal/cli` 284.8s）、`go test -C plugins/cache-memory ./...` 绿、`gofmt -l` 对本次改动文件为空、`go vet ./...` 通过。

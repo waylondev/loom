@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/waylondev/loom/internal/audit"
@@ -177,39 +178,75 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 	c := &catalog{specs: map[string]map[string]*capabilitySpec{}, capInstances: map[string][]map[string]any{}}
 	seenKind := map[string]bool{}
 
+	// 先定位（找二进制），再**并行**读 manifest，最后串行聚合。
+	// 为什么并行：冷缓存时每个 manifest 是一次插件进程启动（Windows ≈80–150ms），
+	// 串行 11 个实例 ≈1.5–2.5s，且这笔开销在**每条命令**上都要付一次（命令树要先建）。
+	// 聚合仍需串行：specs/capInstances 是共享 map，顺序决定命令树输出顺序。
+	type instPlan struct {
+		inst   config.Instance
+		kind   string
+		driver string
+		bin    string
+		found  bool
+		m      *registry.Manifest
+	}
+	plans := make([]instPlan, 0, len(cfg.Instances))
 	for _, inst := range cfg.Instances {
 		kind, driver, perr := parseRef(inst.Plugin)
-		if perr != nil {
-			continue
-		}
-		bin, ferr := registry.Find(kind, driver, env.pluginDir)
-		if ferr != nil {
-			// 插件未安装：仅 file 类保留协议边界兜底，其余跳过。
-			if _, ok := c.specs[kind]; !ok {
-				c.specs[kind] = map[string]*capabilitySpec{}
+		p := instPlan{inst: inst, kind: kind, driver: driver}
+		if perr == nil {
+			if bin, ferr := registry.Find(kind, driver, env.pluginDir); ferr == nil {
+				p.bin, p.found = bin, true
 			}
-			mergeFallbackSpecs(c, kind, seenKind)
+		}
+		plans = append(plans, p)
+	}
+
+	// 并行读 manifest：缓存命中时是 1ms 级，冷缓存时付"最慢的那一个"而不是 11 个相加。
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, manifestWorkers)
+	for i := range plans {
+		if !plans[i].found {
 			continue
 		}
-		m, merr := registry.ReadManifestCached(env.home, bin, []string{})
-		if merr != nil {
-			mergeFallbackSpecs(c, kind, seenKind)
+		wg.Add(1)
+		go func(p *instPlan) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if m, merr := registry.ReadManifestCached(env.home, p.bin, []string{}); merr == nil {
+				p.m = m
+			}
+		}(&plans[i])
+	}
+	wg.Wait()
+
+	for _, p := range plans {
+		if p.kind == "" {
 			continue
 		}
-		if _, ok := c.specs[kind]; !ok {
-			c.specs[kind] = map[string]*capabilitySpec{}
+		// 插件未安装 / manifest 不可读：仅 file 类保留协议边界兜底，其余跳过。
+		if !p.found || p.m == nil {
+			if _, ok := c.specs[p.kind]; !ok {
+				c.specs[p.kind] = map[string]*capabilitySpec{}
+			}
+			mergeFallbackSpecs(c, p.kind, seenKind)
+			continue
 		}
-		for _, capName := range m.Capabilities {
+		if _, ok := c.specs[p.kind]; !ok {
+			c.specs[p.kind] = map[string]*capabilitySpec{}
+		}
+		for _, capName := range p.m.Capabilities {
 			// 实例归属先记：同能力多插件时，"哪些实例能用"仍要完整（自省视图用）。
 			c.capInstances[capName] = append(c.capInstances[capName], map[string]any{
-				"id":     inst.ID,
-				"plugin": inst.Plugin,
+				"id":     p.inst.ID,
+				"plugin": p.inst.Plugin,
 			})
-			c.addCap(kind, capName, canonicalRef(inst.Plugin), m)
+			c.addCap(p.kind, capName, canonicalRef(p.inst.Plugin), p.m)
 		}
-		if !seenKind[kind] {
-			seenKind[kind] = true
-			c.kinds = append(c.kinds, kind)
+		if !seenKind[p.kind] {
+			seenKind[p.kind] = true
+			c.kinds = append(c.kinds, p.kind)
 		}
 	}
 	// 遍历结束后补齐内建兜底：catalog 是按 config 的 instance 驱动的，若配置里没有

@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+- **`plugin list` 从 3.4s 降到"一次最慢握手"（ADR-104 D1）**：它此前逐个 `registry.ReadManifest`，每个插件都真起一个进程做 `validate` 握手——磁盘缓存（`ReadManifestCached`）早就写好了，只是这条命令没走它。现在改走缓存 + 并行握手（上限 8），缓存命中零进程启动。`plugin show` 同步走缓存。
+- **`doctor` 把射程说全（ADR-104 D2）**：检查名 `instance:<id>` → `instance_binary:<id>`，加 `verifies:"binary_present_and_executable"`，成功时 detail 明写 `connectivity NOT verified`，信封增 `scope:"host-only"`。此前 PG 没启动、broker 在 `192.0.2.99` 上，doctor 全绿——绿得没错，但它没说自己绿的是"文件在"。**不新增"真连"**：没有安全且通用的探针，属能力面扩张。
+- **`cache.set` / `cache.del` 不再假成功（ADR-104 D3，`cache-memory 0.1.2`）**：回 `ok:true` 然后下次 `get` 必然 miss，是这套输出契约里最贵的一种谎；现在一律 `SERVICE_NOT_AVAILABLE`(4)，message 写明"一次调用一个插件进程"，`write_capabilities` 随之删除。`cache.get` 保持 `found:false`（"这里什么都没有"是事实）。修订 ADR-091 决策 3。
+- **`loom schema` 接受 `--capability`（ADR-104）**：与位置参数同义，同时给则 `BAD_ARGUMENT`。此前按"flag 才叫参数"的直觉写 `schema --capability db.query` 只会拿到空视图。
+
 ## 0.5.4 — 2026-12-12
 
 - **宿主 0.5.4**：只 bump 版本号（本版无宿主行为变化）；承载 `mq:mqtt 0.2.6`（TLS）与五个 db 驱动的 `db.schema` 上限 patch，SDK 同步 `sdk/v0.3.1`。

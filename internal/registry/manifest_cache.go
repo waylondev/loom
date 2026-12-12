@@ -52,6 +52,16 @@ func ManifestCachePath(home, bin string) string {
 //
 // 语义与 ReadManifest 一致（manifest 不可解析/不合法即错误），只是不重复付进程启动。
 func ReadManifestCached(home, bin string, extraEnv []string) (*Manifest, error) {
+	// 身份键必须是**归一化**的绝对路径：同一个二进制会被不同调用点拼成不同写法
+	// （buildCatalog 走 registry.Find 得到 `…\plugins\x.exe`，`plugin list` 自己
+	// 拼 `pluginDir + "/" + name` 得到 `…\plugins/x.exe`）。若拿原文当键，两种写法
+	// 在 Windows 上是同一个文件却是两个键 —— 缓存永远不命中，等于没加缓存
+	// （实测：list 仍要为 11 个插件各起一次 validate，约 1.0–1.3s）。
+	if abs, aerr := filepath.Abs(bin); aerr == nil {
+		bin = filepath.Clean(abs)
+	} else {
+		bin = filepath.Clean(bin)
+	}
 	st, err := os.Stat(bin)
 	if err != nil {
 		return nil, err

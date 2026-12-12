@@ -23,7 +23,7 @@ import (
 func newDoctorCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor",
-		Short: "自检宿主环境与集成",
+		Short: "自检宿主环境（不连目标系统）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -66,7 +66,13 @@ func newDoctorCmd() *cobra.Command {
 						continue
 					}
 					binPath, ferr := registry.Find(kind, driver, env.pluginDir)
-					instanceCheck := map[string]any{"name": "instance:" + inst.ID, "ok": true}
+					instanceCheck := map[string]any{
+						"name": "instance_binary:" + inst.ID,
+						// 这条检查只回答"二进制在不在、能不能执行"，**不代表连得上**。
+						// 名字与 detail 必须把话说全，否则 doctor 全绿会被读成"实例可用"——
+						// PG 没启动、broker 在 192.0.2.99 上也照样绿（09 §8.61 / ADR-104）。
+						"verifies": "binary_present_and_executable",
+					}
 					if ferr != nil {
 						instanceCheck["ok"] = false
 						instanceCheck["detail"] = "plugin binary not found: " + registry.BinaryName(kind, driver)
@@ -75,6 +81,8 @@ func newDoctorCmd() *cobra.Command {
 						// 每次 spawn 都会 permission denied，status 报 error 而 doctor 全绿（09 §8.48）。
 						instanceCheck["ok"] = false
 						instanceCheck["detail"] = "plugin binary not executable (chmod +x): " + binPath
+					} else {
+						instanceCheck["detail"] = "binary present; connectivity NOT verified (run a real capability to prove it)"
 					}
 					checks = append(checks, instanceCheck)
 				}
@@ -116,9 +124,12 @@ func newDoctorCmd() *cobra.Command {
 			checks = append(checks, auditCheck)
 
 			envelope.Emit(envelope.OK("doctor", "", "", map[string]any{
-				"home":         env.home,
-				"config":       env.cfgPath,
-				"plugin_dir":   env.pluginDir,
+				"home":       env.home,
+				"config":     env.cfgPath,
+				"plugin_dir": env.pluginDir,
+				// scope 说清 doctor 的射程：只查宿主侧（配置 / 文件 / 可执行位 / 凭据可解析 / 审计可写）。
+				// 它不连目标系统，因此 `ok:true` 只等于"环境没毛病"，不等于"实例连得上"。
+				"scope":        "host-only",
 				"checks":       checks,
 				"plugin_files": dirEntries,
 			}, time.Since(start).Milliseconds()))

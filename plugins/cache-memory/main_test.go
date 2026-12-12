@@ -2,79 +2,78 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	"github.com/waylondev/loom/sdk/types"
 )
 
 // 纯单测：不拉起 go-plugin，直接测 impl 的 get/set/del 语义（元驱动 Invoke 分派）。
-// 覆盖：set 后 get 命中、get 缺失键 found=false、del 删除、del 二次删 deleted=false、空键报错。
+//
+// ADR-104 之后这一层的契约变了：**写入不再是"看起来成功"**。
+//   - set / del：一律 SERVICE_NOT_AVAILABLE（exit 4），因为进程内 map 不跨调用；
+//   - get：恒 found:false（"这里什么都没有"是事实，不是"存过又丢了"）；
+//   - 空键：仍是 BAD_ARGUMENT，参数错误优先于"后端不可用"。
+// 这组断言就是"不许再回 ok:true"的守门人。
 
 func newTestImpl() *impl {
 	return &impl{store: map[string]any{}}
 }
 
-func invoke(i *impl, capability string, params map[string]any) (map[string]any, error) {
-	res, err := i.Invoke(context.Background(), "mem", capability, params)
-	if err != nil {
-		return nil, err
-	}
-	return res.(map[string]any), nil
-}
-
-func TestCacheSetGet(t *testing.T) {
-	i := newTestImpl()
-	if _, err := invoke(i, "cache.set", map[string]any{"key": "k", "value": "v"}); err != nil {
-		t.Fatalf("set: %v", err)
-	}
-	got, err := invoke(i, "cache.get", map[string]any{"key": "k"})
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	if got["found"] != true || got["value"] != "v" {
-		t.Fatalf("get k: found=%v value=%v, want found=true value=v", got["found"], got["value"])
-	}
+func invoke(i *impl, capability string, params map[string]any) (any, error) {
+	return i.Invoke(context.Background(), "mem", capability, params)
 }
 
 func TestCacheGetMissing(t *testing.T) {
 	i := newTestImpl()
-	got, err := invoke(i, "cache.get", map[string]any{"key": "missing"})
+	res, err := invoke(i, "cache.get", map[string]any{"key": "missing"})
 	if err != nil {
 		t.Fatalf("get missing: %v", err)
 	}
+	got := res.(map[string]any)
 	if got["found"] != false {
 		t.Fatalf("get missing: found=%v, want false", got["found"])
 	}
 }
 
-func TestCacheDel(t *testing.T) {
+func TestCacheSetRefusesInsteadOfLying(t *testing.T) {
 	i := newTestImpl()
-	if _, err := invoke(i, "cache.set", map[string]any{"key": "k", "value": 1}); err != nil {
-		t.Fatalf("set: %v", err)
+	_, err := invoke(i, "cache.set", map[string]any{"key": "k", "value": "v"})
+	if err == nil {
+		t.Fatalf("cache.set must not report success: the in-process store cannot survive the call")
 	}
-	d1, err := invoke(i, "cache.del", map[string]any{"key": "k"})
-	if err != nil {
-		t.Fatalf("del: %v", err)
+	if code := types.FromError(err).Code; code != types.ErrServiceNotAvailable {
+		t.Fatalf("cache.set error code = %s, want %s", code, types.ErrServiceNotAvailable)
 	}
-	if d1["deleted"] != true {
-		t.Fatalf("del existing: deleted=%v, want true", d1["deleted"])
-	}
-	d2, err := invoke(i, "cache.del", map[string]any{"key": "k"})
-	if err != nil {
-		t.Fatalf("del again: %v", err)
-	}
-	if d2["deleted"] != false {
-		t.Fatalf("del again: deleted=%v, want false", d2["deleted"])
+	if msg := err.Error(); !strings.Contains(msg, "one plugin process per call") {
+		t.Fatalf("cache.set message must explain why: %q", msg)
 	}
 }
 
-func TestCacheEmptyKey(t *testing.T) {
+func TestCacheDelRefuses(t *testing.T) {
 	i := newTestImpl()
-	if _, err := invoke(i, "cache.get", map[string]any{"key": ""}); err == nil {
-		t.Fatalf("get empty key: want error")
+	_, err := invoke(i, "cache.del", map[string]any{"key": "k"})
+	if err == nil {
+		t.Fatalf("cache.del must not report success")
 	}
-	if _, err := invoke(i, "cache.set", map[string]any{"key": "", "value": "x"}); err == nil {
-		t.Fatalf("set empty key: want error")
+	if code := types.FromError(err).Code; code != types.ErrServiceNotAvailable {
+		t.Fatalf("cache.del error code = %s, want %s", code, types.ErrServiceNotAvailable)
 	}
-	if _, err := invoke(i, "cache.del", map[string]any{"key": ""}); err == nil {
-		t.Fatalf("del empty key: want error")
+}
+
+func TestCacheEmptyKeyIsBadArgument(t *testing.T) {
+	i := newTestImpl()
+	for _, cap := range []string{"cache.get", "cache.set", "cache.del"} {
+		params := map[string]any{"key": ""}
+		if cap == "cache.set" {
+			params["value"] = "x"
+		}
+		_, err := invoke(i, cap, params)
+		if err == nil {
+			t.Fatalf("%s empty key: want error", cap)
+		}
+		if code := types.FromError(err).Code; code != types.ErrBadArgument {
+			t.Fatalf("%s empty key: code=%s, want BAD_ARGUMENT", cap, code)
+		}
 	}
 }

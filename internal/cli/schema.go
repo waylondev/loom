@@ -15,12 +15,26 @@ import (
 // 无参 → 全部能力 schema；schema <service> → 单个服务；schema plugin <plugin> → 单插件。
 // 输出为纯配置+manifest 视图，不含任何授权字段（ADR-027）。
 func newSchemaCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "schema [capability|plugin <plugin>]",
+	c := &cobra.Command{
+		Use:   "schema [capability]",
 		Short: "输出能力自省 schema（capability 形如 db.query；插件级用 plugin <ref>）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
+
+			// --capability 是位置参数的等价写法（03 §4.1）：agent 常按"flag 才叫参数"的
+			// 直觉写 `schema --capability db.query`，此前会拿到空视图——能查到却查不到，
+			// 是自省面上最贵的一种失败。两种写法同义，同时给则明确报错，不猜。
+			capFlag, _ := cmd.Flags().GetString("capability")
+			if capFlag != "" {
+				if len(args) > 0 {
+					envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+						"--capability 与位置参数只能给一个（两者同义）", envelope.ExitBadArgs,
+						time.Since(start).Milliseconds()))
+					return nil
+				}
+				args = []string{capFlag}
+			}
 
 			// schema plugin <plugin>
 			if len(args) >= 2 && args[0] == "plugin" {
@@ -70,6 +84,8 @@ func newSchemaCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().String("capability", "", "要查询的能力名（如 db.query；等价于位置参数）")
+	return c
 }
 
 // capSchema 是能力的入参+出参 schema 信息（来自插件 manifest，ADR-016/ADR-041），

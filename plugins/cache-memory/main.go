@@ -7,6 +7,12 @@
 // map（免外部服务，全链路可离线验证），换 Redis/Memcached 只改本插件的
 // Connect 与三条命令实现，宿主零改动。
 //
+// ADR-104 修订：**它不假装是一个可用的缓存**。loom 每次调用起一个插件进程
+// （ADR-010），进程内 map 不跨调用存活，所以 `cache.set` / `cache.del` 一律
+// 返回 SERVICE_NOT_AVAILABLE（exit 4），不再回 `ok:true` 让 agent 误以为写成功；
+// `cache.get` 据此恒为 `found:false`（那确实是"这里什么都没有"的事实，
+// 而不是"存过又丢了"）。要跨调用缓存，请换一个真实后端驱动。
+//
 // 权限语义：内存缓存无鉴权（单进程私有）；若换成 Redis 后端，ACL 由目标系统决定。
 //
 // 子命令：
@@ -28,7 +34,7 @@ import (
 const (
 	kind       = "cache"
 	driver     = "memory"
-	version    = "0.1.1"
+	version    = "0.1.2"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -85,27 +91,23 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		if key == "" {
 			return nil, types.E(types.ErrBadArgument, "empty key")
 		}
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		i.store[key] = params["value"]
-		// 本插件是「扩展只改插件」的示例（ADR-013），后端是**进程内 map**：loom
-		// 每次调用起一个插件进程，值随该进程结束一起消失。宿主一次调用一个进程，
-		// 所以 `set` 之后的 `get` 必然 miss——不告诉 agent 就是撒谎（ok:true 却永远读不到）。
-		// 走 result.warnings：宿主提升到信封 warnings（ADR-090），agent 只看信封即可。
-		return map[string]any{"ok": true, "warnings": []string{
-			"cache:memory 后端是进程内 map（ADR-013 示例驱动）：值只活在本次调用，下一次 loom 调用读不到；要真正跨调用缓存请换成 Redis 等外部后端驱动。",
-		}}, nil
+		// ADR-104（修订 ADR-091 决策 3）：**不再假装写入成功**。
+		// 后端是进程内 map（ADR-013 的 kind 扩展实证件），loom 一次调用一个插件进程
+		// （ADR-010），写进去的值随进程消失——`ok:true` 之后必然 miss，这就是一句谎。
+		// 诚实做法只有两条：持久化，或明确说"不支持"。本驱动不回写磁盘（"memory"
+		// 与行为必须一致），所以选后者：SERVICE_NOT_AVAILABLE（exit 4）。
+		return nil, types.E(types.ErrServiceNotAvailable,
+			"cache:memory is an in-process demo driver (ADR-013): loom starts one plugin process per call, "+
+				"so a write cannot survive to the next call. cache.set is therefore unavailable here — "+
+				"configure a real cache backend driver for cross-call caching.")
 	case "cache.del":
 		if key == "" {
 			return nil, types.E(types.ErrBadArgument, "empty key")
 		}
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		_, ok := i.store[key]
-		if ok {
-			delete(i.store, key)
-		}
-		return map[string]any{"deleted": ok}, nil
+		// 同 cache.set：删除同样只在本次进程内有效，跨调用没有可删的东西。
+		return nil, types.E(types.ErrServiceNotAvailable,
+			"cache:memory is an in-process demo driver (ADR-013): cache.del has nothing to delete beyond "+
+				"this call's process. Use a real cache backend driver for cross-call caching.")
 	default:
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
@@ -129,7 +131,9 @@ func main() {
 				"cache.del",
 			},
 			// ADR-043：写路径由插件声明（审计分类），宿主不再猜能力名后缀。
-			WriteCapabilities: []string{"cache.set", "cache.del"},
+			// ADR-104：本驱动不再提供可用的写入路径（cache.set / cache.del 一律
+			// SERVICE_NOT_AVAILABLE），因此这里**不再声明** write_capabilities——
+			// 声明了却永远不写，等于给审计面留一个假分类。
 			ConfigSchemas: map[string]json.RawMessage{
 				"cache.get": json.RawMessage(`{
 					"type": "object",

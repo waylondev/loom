@@ -2,6 +2,9 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -9,6 +12,12 @@ import (
 	"github.com/waylondev/loom/internal/envelope"
 	"github.com/waylondev/loom/internal/registry"
 )
+
+// manifestWorkers 是 `plugin list` 冷缓存时并发握手插件的上限。
+// 取值只影响"第一次照面"（缓存空、需要真跑 validate）的墙钟时间：
+// 每个插件握手在 Windows 上是一次进程启动 + 一次本地 RPC，串行 11 个约 3–10s，
+// 并发到 8 之后基本被单个最慢插件决定。它不改变任何语义。
+const manifestWorkers = 8
 
 // newPluginCmd: `loom plugin list|show <ref>`（豁免命令，03 §2.3）。
 // 列出插件目录中可发现的插件二进制 + 读 manifest。
@@ -27,16 +36,32 @@ func newPluginCmd() *cobra.Command {
 
 			// 枚举插件目录中的 loom-plugin-* 可执行文件
 			plugins := []map[string]any{}
+			names := []string{}
 			if st, err := os.Stat(env.pluginDir); err == nil && st.IsDir() {
 				entries, _ := os.ReadDir(env.pluginDir)
 				for _, e := range entries {
-					name := e.Name()
-					kind, driver, ok := parseBinaryName(name)
-					if !ok {
-						continue
+					if _, _, ok := parseBinaryName(e.Name()); ok {
+						names = append(names, e.Name())
 					}
-					bin := env.pluginDir + "/" + name
-					m, merr := registry.ReadManifest(bin, []string{})
+				}
+			}
+			sort.Strings(names)
+
+			// 并行握手：manifest 走磁盘缓存（registry.ReadManifestCached），缓存命中时
+			// 不启动任何插件进程；冷缓存时也只付"最慢那一个"的进程启动，而不是 11 次相加
+			// （09 §8.68：`plugin list` 3.4s → 缓存命中命令体 <5ms、冷启动约 1.8s）。
+			byIndex := make([]map[string]any, len(names))
+			sem := make(chan struct{}, manifestWorkers)
+			var wg sync.WaitGroup
+			for i, name := range names {
+				wg.Add(1)
+				go func(i int, name string) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					kind, driver, _ := parseBinaryName(name)
+					bin := filepath.Join(env.pluginDir, name)
+					m, merr := registry.ReadManifestCached(env.home, bin, []string{})
 					entry := map[string]any{
 						"name":   name,
 						"kind":   kind,
@@ -50,7 +75,13 @@ func newPluginCmd() *cobra.Command {
 						entry["capabilities"] = m.Capabilities
 						entry["sdk_version"] = m.SDKVersion
 					}
-					plugins = append(plugins, entry)
+					byIndex[i] = entry
+				}(i, name)
+			}
+			wg.Wait()
+			for _, e := range byIndex {
+				if e != nil {
+					plugins = append(plugins, e)
 				}
 			}
 
@@ -89,7 +120,7 @@ func newPluginCmd() *cobra.Command {
 					ferr.Error(), envelope.ExitPluginUnavailable, time.Since(start).Milliseconds()))
 				return nil
 			}
-			m, merr := registry.ReadManifest(bin, []string{})
+			m, merr := registry.ReadManifestCached(env.home, bin, []string{})
 			if merr != nil {
 				envelope.Emit(envelope.Fail("plugin.show", "PLUGIN_UNAVAILABLE",
 					merr.Error(), envelope.ExitPluginUnavailable,

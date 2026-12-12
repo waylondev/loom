@@ -167,7 +167,11 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 前者的"补 `--instance`"能收敛，后者永远收敛不了——把后者说成参数错误，agent 会一直在补参数。
 
-**能力自身的旁路事实必须自述（ADR-090/091）**：插件把"你拿到的不是全量 / 这份数据只在本次调用有效"这类话写进 `result.warnings`（字符串数组），宿主提升到信封 `warnings` 并从 `result` 摘除。已落地的四类：`http` 响应体被 `--max-bytes` 截断、`db.query` 被 `max_rows`（含缺省 1000）或 `max_bytes` 截断、`cache:memory` 的写入只在本次进程内有效（下一次 `get` 必然 miss）。**判断标准**：agent 只看信封就要能知道"值不值得信、下一步怎么取全量"，而不是去读插件源码或 `plugin.yaml`。
+**能力自身的旁路事实必须自述（ADR-090/091）**：插件把"你拿到的不是全量 / 这份数据只在本次调用有效"这类话写进 `result.warnings`（字符串数组），宿主提升到信封 `warnings` 并从 `result` 摘除。已落地的三类：`http` 响应体被 `--max-bytes` 截断、`db.query` 被 `max_rows`（含缺省 1000）或 `max_bytes` 截断、`db.schema` 被 1 MiB 信封上限截断。**判断标准**：agent 只看信封就要能知道"值不值得信、下一步怎么取全量"，而不是去读插件源码或 `plugin.yaml`。
+
+> **自述不是"成功"的许可证（ADR-104）**：一个会误导决策的返回值，只能改成"明确的失败"，不能靠
+> `warnings` 免责。`cache:memory` 的 `cache.set` / `cache.del` 因此不再回 `ok:true`，而是
+> `SERVICE_NOT_AVAILABLE`（exit 4）——先前的"ok + 一句警告"是 agent 无法照做的形态（它已经拿到了"写成功"）。
 
 ## 3. 退出码与错误码
 
@@ -241,9 +245,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 ### 4.1 命令
 
 ```bash
-loom schema                  # 列出全部可用 services 与 instances（command=schema）
-loom schema <service>        # 该 service 的 JSON Schema（draft-07）
-loom schema plugin <plugin>  # 该插件的 manifest（capabilities/configSchema）
+loom schema                       # 列出全部可用 services 与 instances（command=schema）
+loom schema <capability>          # 该能力的 JSON Schema（draft-07）；等价写法 --capability
+loom schema --capability <cap>    # 与位置参数同义（ADR-104）；两者同时给 → BAD_ARGUMENT
+loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configSchema）
 ```
 
 - `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、`output`（对应信封 `result`，插件自述）、`instances` 列表、`audit_class`（`read`/`write`，审计分类）、`boundaries`（声明式边界参数）、`plugin`（能力来源插件）、`plugins`（同名能力被多个插件声明时的逐插件精确声明，见 ADR-060）。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜；`audit_class` 只回答"这次调用会不会进 write 审计"。

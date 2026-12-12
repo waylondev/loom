@@ -4,9 +4,9 @@ apiVersion: loom/v1
 kind: cache
 driver: memory
 binary: loom-plugin-cache-memory
-version: 0.1.1
+version: 0.1.2
 sdkVersion: 0.3.0
-description: 进程内 KV 示例（ADR-013 扩展性实证件；不跨调用，非可用缓存客户端）
+description: 进程内 KV 示例（ADR-013 扩展性实证件；不跨调用，set/del 明确返回 SERVICE_NOT_AVAILABLE）
 capabilities:
   - cache.get
   - cache.set
