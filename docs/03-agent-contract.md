@@ -104,6 +104,10 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >  这条形状写在 `loom schema` 的 redis `db.query.sql` 描述里，agent 读一次即知。
 >
 **体积是第二个维度（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞上一个 500 KB 的 JSONB/日志列时形同无上限（实测信封 500,279 B、`truncated:false`）。所以 db 族（pg/mysql/file/redis/mongo，mongo 含 `db.aggregate`）另有 `max_bytes`：缺省 `0`=不限，>0 时按行/文档累计字节，超预算即停并写 `truncated=true` + `warnings`（写明上限、保留行数、实际字节、下一步）。**单行本身超预算时返回 0 行**——不为"至少给一行"而越界。该值不进 result 字段（避免未声明键噪音），只在 warnings 文本里。
+
+> **`db.schema` 同一条原则（ADR-102）**：schema 没有 `max_rows` 可言，所以给 `tables` 数组一个 1 MiB 的字节上限，
+> 超限按**整表**从头保留、其余省略，并恒给 `truncated`（未截断为 `false`）+ `warnings`（写明保留数/总数/下一步）。
+> 第一张表无论多大都保留，**不自动降级成摘要模式**，也不注入 `LIMIT`——少给多少，说清多少。
 > 文件与消息流的大批量通过 `--offset` / `next_offset` 分块续读（ADR-033/035）。宿主既不截断也不改写结果——
 > "这个结果集完不完整"永远由调用方能判断（`trunc`、游标回显、`truncated` + `row_limit`），而不是靠猜测。
 
