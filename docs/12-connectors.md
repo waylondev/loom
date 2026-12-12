@@ -108,6 +108,31 @@ instances:
       # client_id: "loom-agent-01"          # 省略则每次调用随机生成
 ```
 
+**TLS（ADR-103）**：默认交给 paho 校验（系统根 + 主机名），不静默放宽。内网自签或双向 TLS 时给证书材料：
+
+```yaml
+instances:
+  iot-mtls:
+    plugin: "mq:mqtt"
+    config:
+      broker: "ssl://10.0.0.9:8883"
+      tls_ca: "/etc/loom/certs/company-ca.pem"    # 私有 CA；不给则只认系统信任库
+      tls_cert: "/etc/loom/certs/agent.pem"       # 客户端证书（服务端要求双向 TLS 时）
+      tls_key: "/etc/loom/certs/agent.key"
+```
+
+| 情况 | 行为 |
+|---|---|
+| 没给任何 `tls_*` | 与改前一致（`ssl://` 用 paho 默认 TLS） |
+| 只给 `tls_ca` | 用该 CA 校验服务端证书，仍校验主机名 |
+| 给了 `tls_cert` 没给 `tls_key`（或反之） | `BAD_ARGUMENT`(2)，连接前就判死 |
+| 证书文件读不到 / 不含 PEM | `BAD_ARGUMENT`(2)，message 给原因 |
+| `broker` 是 `tcp://` 却给了证书 | `BAD_ARGUMENT`(2)——不把 TLS 配置静默丢掉 |
+| 证书链校验不过 / 服务端要客户端证书 | `CONNECT_FAILED`(5)，driver 原文透出（`x509: …` / `tls: certificate required`） |
+
+**不提供 skip-verify**：跳过校验等于把加密降级成"看起来加密"，与本项目的 fail-closed 口径冲突；
+自签 broker 请给它自己的 CA 文件。
+
 `mq consume` 每条消息透传 broker **实际投递**的属性，不是订阅时请求的值：
 
 | 字段 | 含义 |

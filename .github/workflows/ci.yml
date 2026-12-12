@@ -840,6 +840,23 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-http.sh
 
+  # ADR-102 的可复现夹具：db.schema 的 1 MiB 上限当初是手工造数验的，验完就 DROP 了，
+  # 下次只能"信我说过"。这条把这套取证钉进 CI（纯 Go、零外部依赖，db:file 即 sqlite）。
+  e2e-schema-cap:
+    name: e2e db.schema cap (file backend, reproducible)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: schema cap acceptance (300 表 × 101 列 → truncated:true / 信封 ≤1.15 MB)
+        shell: bash
+        run: STRICT=1 bash scripts/acceptance-schema-cap.sh
+
   # Windows 之前只跑 build/vet/单测：`.exe` 插件发现、Git-Bash 把 `--path /slow` 改写成
   # `D:/Program Files/Git/slow` 这类问题，只有真跑一遍才会露出来（v0.4.7 就是这么发现的）。
   # 这里只挑两条不依赖服务端的验收：sqlite 文件库 + 本机 python 起的 HTTP 服务端。

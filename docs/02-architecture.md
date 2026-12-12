@@ -1600,6 +1600,46 @@ gob 在编码端才失败；而两次都被当成"某个插件的出参没摊平
 **代价**：信封里不再有 `max_bytes` 字段（未在 result schema 声明的键会被宿主判为越界，反而制造噪音）；
 上限值只出现在 `warnings` 文本里。`row_limit` 仍然是行数这一维的机器可读字段。
 
+### ADR-103 MQTT 的 TLS 证书材料：不提供 skip-verify，给了却没用上必须报错
+
+**背景**：12 个插件里，kafka 有 SASL/SCRAM + mTLS、http 有客户端证书、sftp 有密码/私钥，
+只有 `mq:mqtt` 是"用户名密码 + paho 默认 TLS"——`opts := mqtt.NewClientOptions().AddBroker(c.broker)`
+之后什么都没配。后果很具体：内网 broker 是自签证书时，`ssl://` 连不上，
+报 `x509: certificate signed by unknown authority`；要双向 TLS 的 broker（8883 + 强制客户端证书）
+根本没有路可走。这不是"少个便利开关"，是一整块能力面缺失。
+
+**决定**（MQTT 0.2.6，三个实例配置项，不是能力入参）：
+
+- `tls_ca`：用该 CA 校验服务端；不给则只认系统信任库。
+- `tls_cert` + `tls_key`：客户端证书（双向 TLS），必须成对。
+- 三者都缺省时**保持 paho 原行为**，一字不改。
+- 显式给了材料时，`tls.MinVersion = TLS1.2`，`ServerName` 取自 broker URL 主机名
+  （必须显式设置：`SetTLSConfig` 会覆盖 paho `ParseURL` 填好的 `ServerName`，漏了就是握手期
+  `either ServerName or InsecureSkipVerify must be specified`）。
+
+**边界（fail-closed 的三条）**：
+1. **不给 skip-verify**。跳过校验 = 把加密降级成"看起来加密"，与 ADR-027/028 的口径冲突；
+   自签 broker 请给 `tls_ca`。
+2. **明文 broker + 证书材料 → `BAD_ARGUMENT`(2)**。paho 对 `tcp://` 不会用 TLSConfig，
+   放着不管就是"配置被静默丢掉"，那是最坏的一种"以为加密了"。
+3. **只给一半 / 文件读不到 / 不是 PEM → `BAD_ARGUMENT`(2)，且在连 broker 之前判死**
+   （契约问题不该等一次网络往返才暴露）。
+
+**代价**：`ConnConfig.Params` 多三个可选键（实例配置面，schema 不涉及、能力入参零变化）；
+paho 仍在 v1.5（MQTT5 属性缺口不变）。
+
+**验证**（自建 mochi-mqtt v2.7.9 夹具，明文 `:18830` + 双向 TLS `:18883`，openssl 自签 CA）：
+- 正向：`tls_ca` + `tls_cert` + `tls_key` → `mq.publish` ok、`mq.consume` 收到
+  `qos:1 / retain:true / value:"hello-tls"`（base64）。
+- 缺 CA：`CONNECT_FAILED`(5) `x509: certificate signed by unknown authority`。
+- 缺客户端证书（服务端 `RequireAndVerifyClientCert`）：`CONNECT_FAILED`(5) `tls: certificate required`。
+- 只给 `tls_cert`：`BAD_ARGUMENT`(2)「必须成对」。
+- `tcp://` 给了 `tls_ca`：`BAD_ARGUMENT`(2)「要求加密 scheme」。
+- 明文实例回归：`mq.publish` 仍 ok，行为与改前一致。
+
+**不做**：不引入 `tls_insecure`；不支持 MQTT5 属性（换库属扩依赖）；不在宿主做任何 TLS 判断——
+证书材料是插件的事，宿主连 `Params` 的键名都不解释（ADR-018）。
+
 ### ADR-102 `db.schema` 信封上限：schema 也要自己说"只给了多少张表"
 
 **背景**：ADR-087/097 给 `db.query` 上了行数与字节双上限，`db.schema` 却一直是"全库全表全列"，

@@ -50,12 +50,45 @@ func TestManifestContract(t *testing.T) {
 // TestOptsCredential 凭据与 broker 只进客户端选项，不落到别处。
 func TestOptsCredential(t *testing.T) {
 	c := &conn{broker: "ssl://h:8883", qos: 2, client: "c1", user: "u", pass: "p"}
-	opts := c.opts()
-	if opts == nil {
-		t.Fatal("opts nil")
+	opts, err := c.opts()
+	if err != nil || opts == nil {
+		t.Fatalf("opts err=%v opts=%v", err, opts)
 	}
 	// paho 不直接暴露字段，只验证不 panic、能构造即可（连接在真实 E2E 验证）。
 	if c.broker == "" || c.client == "" {
 		t.Error("broker/client must be set")
+	}
+}
+
+// TestTLSConfigGuards 证书材料的 fail-closed 边界（ADR-103）：
+// 明文 broker 给证书、只给一半、读不到文件，都必须 BAD_ARGUMENT，而不是静默丢掉 TLS 配置。
+func TestTLSConfigGuards(t *testing.T) {
+	cases := []struct {
+		name string
+		c    *conn
+		want string
+	}{
+		{"明文 broker 给了 ca", &conn{broker: "tcp://h:1883", caFile: "/tmp/none.pem"}, "加密 scheme"},
+		{"非法 scheme", &conn{broker: "http://h:8883", caFile: "/tmp/none.pem"}, "加密 scheme"},
+		{"只给 cert 不给 key", &conn{broker: "ssl://h:8883", certFile: "/tmp/none.pem"}, "成对"},
+		{"只给 key 不给 cert", &conn{broker: "ssl://h:8883", keyFile: "/tmp/none.pem"}, "成对"},
+		{"ca 读不到", &conn{broker: "ssl://h:8883", caFile: "/tmp/definitely-not-here.pem"}, "读取失败"},
+	}
+	for _, tc := range cases {
+		_, err := tc.c.opts()
+		if err == nil {
+			t.Fatalf("%s：应当报错却通过了", tc.name)
+		}
+		if types.FromError(err).Code != types.ErrBadArgument {
+			t.Fatalf("%s：错误码应为 BAD_ARGUMENT，实得 %v", tc.name, types.FromError(err).Code)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s：message 应含 %q，实得 %q", tc.name, tc.want, err.Error())
+		}
+	}
+
+	// 没有任何证书材料：交回 paho 默认（nil 配置），不改行为。
+	if cfg, err := (&conn{broker: "ssl://h:8883"}).tlsConfig(); err != nil || cfg != nil {
+		t.Fatalf("无证书材料应返回 (nil,nil)，实得 cfg=%v err=%v", cfg, err)
 	}
 }
