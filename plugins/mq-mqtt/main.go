@@ -10,6 +10,9 @@
 // MQTT 与 Kafka 的本质差异（如实反映，不做虚假的 offset 抽象）：
 //   - MQTT 是 pub/sub 广播模型，**没有 offset / partition / consumer-group 概念**；
 //   - 消息投递保证由 QoS（0/1/2）决定，由 config 透传（qos）；
+//   - 每条消息信封透传 qos/retain/dup（broker 实际投递值，不是订阅请求值）；
+//     MQTT5 的 user properties **无法透传**：paho.mqtt.golang v1.5 只实现 3.1/3.1.1
+//     （SetProtocolVersion 合法值 3、4），拿不到 v5 属性。这是如实缺口，不是静默丢弃。
 //   - 因此 ConsumeResult.NextOffset 退化为"本批收到条数"的观测值——它仍是
 //     不透明游标（宿主不解释），但语义上 MQTT 无持久游标可续读（断线重连后
 //     只会收到新消息，历史消息由 broker 的 retained 决定）。
@@ -23,7 +26,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,7 +44,7 @@ import (
 const (
 	kind       = "mq"
 	driver     = "mqtt"
-	version    = "0.2.4"
+	version    = "0.2.5"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	maxMessages = 1000
@@ -108,7 +113,11 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	clientID := cfg.Params["client_id"]
 	if clientID == "" {
-		clientID = "loom-mqtt"
+		// 默认必须唯一：MQTT 同 client_id 再连会把前一条连接踢下线，而 agent 天然会
+		// 并发调 consume/publish（一次调用一进程）。固定默认值会让两次并行调用互相
+		// 顶掉（实测：真实时消费拿不到消息）。显式配置 client_id 则原样使用，
+		// 便于按 client id 做 broker ACL。
+		clientID = defaultClientID()
 	}
 
 	c := &conn{
@@ -135,6 +144,15 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	defer i.mu.Unlock()
 	i.conns[instanceID] = c
 	return nil
+}
+
+// defaultClientID 生成一次性 client id：前缀保留可读性，后缀随机避免并行调用互踢。
+func defaultClientID() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("loom-mqtt-%d", time.Now().UnixNano())
+	}
+	return "loom-mqtt-" + hex.EncodeToString(b[:])
 }
 
 // opts 构造 paho 客户端选项（安全层与凭据由 broker 形态决定，插件只透传）。
@@ -254,10 +272,16 @@ loop:
 	for len(messages) < max {
 		select {
 		case m := <-ch:
+			// 元数据按 MQTT 原值透传（ADR-037 同源原则）：qos/retain/dup 是 broker
+			// 实际投递的属性，不是订阅时请求的属性——agent 据此才能分辨"上线补位的
+			// retained 消息"与"实时推送"，以及"重复投递（QoS1/2 重发）"。
 			messages = append(messages, map[string]any{
 				"topic":     m.Topic(),
 				"value":     base64.StdEncoding.EncodeToString(m.Payload()),
 				"encoding":  "base64",
+				"qos":       int(m.Qos()),
+				"retain":    m.Retained(),
+				"dup":       m.Duplicate(),
 				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 			})
 		case <-deadline:
@@ -363,8 +387,13 @@ func manifestJSON() manifest {
 						"properties": {
 							"topic":     { "type": "string" },
 							"value":     { "type": "string", "description": "base64 编码的消息载荷" },
+							"encoding":  { "type": "string", "description": "恒为 base64（二进制不猜文本编码）" },
+							"qos":       { "type": "integer", "description": "broker 实际投递的 QoS（0/1/2），不是订阅时请求的值" },
+							"retain":    { "type": "boolean", "description": "true 表示这是 broker 补位的 retained 消息（订阅者上线即收到），不是实时推送" },
+							"dup":       { "type": "boolean", "description": "true 表示 QoS1/2 重发造成的重复投递" },
 							"timestamp": { "type": "string" }
-						}
+						},
+						"required": ["topic", "value", "encoding", "qos", "retain", "dup", "timestamp"]
 					} },
 					"next_offset": { "type": "integer", "description": "本批收到条数（MQTT 无持久游标，仅作观测）" }
 				},

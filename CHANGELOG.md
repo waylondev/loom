@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- **`mq:mqtt` 消息元数据透传（0.2.5）**：`mq.consume` 的每条消息补 `qos` / `retain` / `dup` —— broker **实际投递**的属性，不是订阅时请求的 qos。agent 据此能分辨"retained 补位消息 vs 实时推送"和"QoS1/2 重发造成的重复投递"。`retain` 与 `dup` 在真机（本地 mochi broker）取证：retained 消息 `retain:true`、实时推送 `retain:false`、`qos:1` 为实际值。
+- **`mq:mqtt` 默认 `client_id` 改为每次随机**：MQTT 同 client_id 再连会踢掉前一条连接，而 agent 会并发调 consume/publish，固定默认 `loom-mqtt` 会让两次并行调用互相顶掉（实测：实时消费一条都收不到）。显式配置 client_id 仍原样使用，便于按 client id 配 broker ACL。
+- **缺口如实记录**：MQTT5 user properties 无法透传（`paho.mqtt.golang` v1.5 只支持 3.1/3.1.1），换客户端库属扩依赖，不做。
 - **文档结构整理（README 只留"是什么/怎么跑"）**：README 从 467 行压到 171 行——安装、配置、凭据、常见误用移入 `docs/11-getting-started.md`，各驱动配置（PG/Redis/Kafka/SFTP/HTTP、云免费实例、续读分页、令牌缓存口径）移入 `docs/12-connectors.md`，历史审计报告移到 `docs/audit/`；`index.html` 同步精简（去掉架构图/适用场景/设计取舍正文，只留 hero + 快速开始 + 插件 + 错误码 + 文档索引），版本号对齐 0.5.3。README 仍保留机器门禁需要的三段结构（能力表、插件目录树、审计事件计数），`TestDocs*` 全绿。
 - **错误改为类型化通道：`PluginError` 跨进程编成单行 JSON（协议号 bump 到 0.3.0，ADR-101）**。旧形态是 `<CODE>: <message>` 文本前缀，目标系统报错自带冒号（`dial tcp 127.0.0.1:3310: connect: refused`）时前缀切分会把 `dial tcp 127.0.0.1` 误当 code → 静默退化成 `GENERIC`（真机取证：MySQL 死端口由 `GENERIC/1` 修正为 `CONNECT_FAILED/5`，message 逐字保留）。旧前缀保留为回落，`PluginError.Error()` 不变（日志/信封仍给人读）。
 - **未登记结构体在编码前判死（ADR-100）**：`types.Canonical` 改 `(any, error)`，报错带**路径 + 类型名**（`$.doc 是 myDoc：结构体不能上 wire…`），不再等到 gob 编码端崩成 `reading body unexpected EOF`；可上 wire 的只有 `map/slice/标量/[]byte` + `sdk/types` 登记过的载体（`RegisterWireStruct`，当前仅 `OrderedObject`）。
