@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.6 — 2026-12-12
+
+- **`partial.rolled_back` 按真实事务结局算（ADR-106 D1，db-file 0.1.5 / db-postgres 0.1.9）**：0.5.5 把它写成了常量 `false`——调用方自写 `BEGIN; …; COMMIT;` 中途失败时，数据库其实已回滚，信封却说"没回滚"。现在 `db:file` 在同一条连接上发一次 `ROLLBACK` 让数据库回答（成功=有未提交事务→`true`，报 `no transaction is active`=已提交→`false`），`db:postgres` 用 `PgConn().TxStatus()`（`'I'` → `false`，`'T'/'E'` → `true`）。实测：显式事务 `[[0]]` 对 `rolled_back:true`，隐式多语句 `[[1]]` 对 `rolled_back:false`。
+- **`db.write` 的 `affected` 与 `commands` 分开（db-redis 0.6.5）**：此前 Redis 数"命令条数"，`DEL k1 k2 k3` 真删 3 个键却报 `affected:1`。现在 `affected` = 各命令整数回复之和（`SET` 回 OK → 0，`DEL` → 3），`commands` = 实际执行条数；入参/出参 schema 同步写清（ADR-106 D2）。
+- **`db.query` 跑 `SCAN` 家族时补 warning（db-redis）**：说清 `rows[0][0]` 是游标（`"0"`=本轮扫完）不是键名，续扫用 `db scan`；形状不改（ADR-106 D3）。
+- **`doctor` 每项都有显式 `ok`（ADR-106 D4）**：`instance_binary:*` 成功时不再靠"字段缺席"表达通过，`ok:true` + `verifies:"binary_present_and_executable"` 一起读。
+- **超时信封保留驱动原文（`sdk/client`，ADR-106 D5）**：软取消宽限期内插件返回错误时，message 用插件原文——`Get "https://httpbin.org/delay/10": context deadline exceeded` 不再被改写成 `rpc call Invoke cancelled`；码仍按 ctx 结局定（`TIMEOUT`/6）。
+- **`cache.get` / `cache.del` 也带"进程内、跨调用不存在"的 warning（cache-memory 0.1.3，ADR-106 D6）**：`found:false` 是事实，原因一起给。
+- **db 业务错误码不细分类（口径不变，落成 ADR-106「被否决的方案」）**：`UNIQUE constraint failed` / `WRONGTYPE` / `wrong number of arguments` 一律 `GENERIC`(1) + 驱动原文；分类归目标系统（AGENTS §1.1 / I5 / ADR-064/079）。
+
 ## 0.5.5 — 2026-12-12
 
 - **`${VAR}` 未定义即报错，不再静默造库（ADR-105 D1）**：`config:`（递归）/`credentials:`/`root:` 里的 `${NAME}` 现在展开环境变量；未定义、未闭合、空名 → `CONFIG_INVALID`(2) 并点名变量。此前 `dsn: "${LOOM_PROBE_DSN}"` 在变量没设时被当字面量交给 SQLite，会在工作目录**造出一个名为 `${LOOM_PROBE_DSN}` 的 0 字节库**并让 `SELECT 1` 返回 `ok:true`。只认 `${NAME}`：`$1`、`$$`、裸 `$` 不展开，不做 `${NAME:-默认}`。

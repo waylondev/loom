@@ -1906,3 +1906,63 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 
 **不做**：不开 `--default` / `--allow-missing` 之类绕过 `${VAR}` 展开的开关；不给 `partial` 加"回滚建议"字段；
 不把 `cache` 加进 `builtinFallbacks`（兜底表只服务"无实例也要让宿主边界先于插件定位"的 kind，ADR-020）。
+
+### ADR-106 复测第二轮：partial 按真实事务结局算、affected 与 commands 分开、SCAN 游标自述、doctor 的 ok 不再缺席（0.5.6，2026-12-12）
+
+**背景**：0.5.5 复测（12 项已修、Redis 跨进程写入由用户用本机 127.0.0.1:6379 补齐）后，剩下的是
+**0.5.5 自己引入或没说完的话**，不是老缺陷：
+
+1. `partial.rolled_back` 是按"语句执行到第几条"写的常量 `false`。调用方显式写
+   `BEGIN; INSERT 9400; INSERT 9400; COMMIT;` 时，第二条撞唯一约束，驱动让事务停在未提交状态，
+   连接随进程结束关闭 → 数据库回滚，`SELECT count(*)` 是 0，而信封说 `rolled_back:false`。
+   **这是我方造出来的误导**，必须修。
+2. `db.write` 的 `affected` 在 Redis 上数的是**命令条数**：`DEL k1 k2 k3` 真删了 3 个键，信封报 1；
+   在 SQL 驱动上数的是**行数**。同一个键名两种含义，agent 拿它核对必然算错。
+3. `db.query` 跑 `SCAN` 时，回复 `[游标, 键列表]` 被按结构原样映射成两行，游标 `"0"` 与键名同形，
+   agent 可能把 `0` 当键名去 GET。（`db.scan` 是对的，但 `db.query` 没拦住。）
+4. `doctor` 的 `instance_binary:<id>` 成功时只写了 `detail`、没写 `ok`：机器读 `.ok` 得到 null，
+   会被当成 false 或忽略——"通过"不能靠字段缺席表达。
+5. 超时信封的 message 被宿主改写成 `rpc call Invoke cancelled (soft cancel honoured)`，
+   把驱动原文 `Get "https://…": context deadline exceeded` 里的 **URL** 抹掉了：
+   知道超时，不知道超的是哪个请求。
+6. `cache.get` / `cache.del` 没有"进程内、跨调用不存在"的提示，只有 `cache.set` 有；
+   先 `get` 的 agent 看到的是裸的 `found:false`。
+
+**决定**：
+
+- **D1（`db:file` 0.1.5 / `db:postgres` 0.1.9）`rolled_back` 按真实结局算**：
+  `db:file` 失败后在同一条 `*sql.Conn` 上发一次 `ROLLBACK`，让数据库回答有没有活事务：
+  成功 ⇒ 有未提交事务，已回滚，行没留下 → `true`；报 `cannot rollback - no transaction is active`
+  ⇒ 自动提交模式下每条已完成语句已各自提交 → `false`。这不是"替调用方回滚"：这条连接在本调用
+  结束后就关闭，未提交事务无论如何都会被回滚，探测只是把同一个结局提前读出来。
+  `db:postgres` 用服务端维护的 `PgConn().TxStatus()`：`'I'` = 不在事务里（行已留下）→ `false`；
+  `'T'`/`'E'` = 仍在事务里（关闭即丢弃）→ `true`。**两边都是驱动给的读数，不是猜的。**
+- **D2（`db:redis` 0.6.5）`affected` 与 `commands` 分开**：`affected` = 各命令**整数回复**之和
+  （`DEL k1 k2 k3` → 3）；`commands` = 实际执行的命令条数；出参 schema 与入参描述同步写清。
+  `SET` 回 `OK`，没有计数 → `affected:0, commands:1`——Redis 没有行，能被计数的只有整数回复。
+- **D3（`db:redis`）`SCAN` 家族补一条 warning**：说清 `rows[0][0]` 是游标（`"0"` = 本轮扫完），
+  不是键名，要续扫用 `db scan`。**形状不改**——改形状等于替 agent 解释协议（ADR-029 的同一条口径）。
+- **D4（宿主 `internal/cli/status.go`）doctor 每项都有 `ok`**：成功项显式 `ok:true`，
+  与 `verifies:"binary_present_and_executable"` 一起读：`ok` 只回答"这条检查过没过"，
+  `verifies` 回答"过的是哪件事"。
+- **D5（`sdk/client`）软取消保留插件原文**：插件在宽限期内返回错误时，用它的 message
+  （带 URL / 语句 / 路径），码仍按 ctx 结局定。理由是 I4 的延伸：**"我方时钟到了"是宿主的分类，
+  "超的是哪个请求"只有插件说得清。**
+- **D6（`cache-memory` 0.1.3）`get`/`del` 也带那条 warning**：`found:false` 是事实，
+  但"为什么什么都没有"（进程内 map + 一次调用一个进程）必须一起说。
+
+**被否决的方案**：
+
+- **给 db 业务错误细分类**（报告建议的 `CONSTRAINT_VIOLATION` / `TYPE_MISMATCH` / `QUERY_FAILED` 等）：
+  违反 AGENTS §1.1 零号原则与 I5——目标系统**本来就知道**"这条错是什么"，它把原文给了我们；
+  我们再自造一套分类，只会得到一张永远追不上驱动版本、且拦不住 `SELECT my_writing_func()` 的映射表。
+  agent 需要"该改 SQL 还是该停"的判断，靠的是 `error.message` 的驱动原文（`UNIQUE constraint failed`、
+  `WRONGTYPE`、`wrong number of arguments` 都是可判的），不是靠我方重新命名。**这一条不做，且不改口径。**
+- 用 `RowsAffected()` 给多语句失败"估"已应用行数：`mysql`/`oracle` 的该 API 在失败语句上的含义按驱动而异。
+- 把 SCAN 的游标从 `rows` 里挪走/重排：那是替 agent 解释 Redis 协议，`db.scan` 已给了结构化游标。
+- 把 `cache:memory` 改成落盘驱动：ADR-104 已记录被否决（改动面与收益不成比例）。
+
+**后果**：`partial` 从"数字对、结论错"变成"数字与结论都来自驱动"；同名的 `affected` 在 Redis 上
+与 SQL 上不再指两件事；`doctor` 的机器读法从"字段缺席"变成"显式 true/false"；超时信封重新带上
+"超的是哪个请求"。db 错误码仍是 `GENERIC` + 目标系统原文（ADR-064/079 不动）。
+验收读数见 `docs/09-acceptance.md` §8.70。

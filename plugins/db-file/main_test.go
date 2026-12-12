@@ -413,3 +413,38 @@ func TestWriteMultiPartialReportsApplied(t *testing.T) {
 		t.Fatalf("单语句失败不应带 partial: %v", pe2.Partial)
 	}
 }
+
+// TestPartialRolledBackFollowsRealTransaction（ADR-106）：调用方自己开了事务、
+// 中途失败时，信封不能再说 rolled_back:false——那些行会随连接关闭被回滚，库里是 0。
+func TestPartialRolledBackFollowsRealTransaction(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "tx", types.ConnConfig{DSN: filepath.Join(dir, "tx.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = i.Close(ctx, "tx") }()
+	if _, err := invoke(i, ctx, "tx", "db.write", map[string]any{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY)"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_, err := invoke(i, ctx, "tx", "db.write", map[string]any{
+		"sql": "BEGIN; INSERT INTO t(id) VALUES(9400); INSERT INTO t(id) VALUES(9400); COMMIT;",
+	})
+	if err == nil {
+		t.Fatal("期望唯一约束冲突")
+	}
+	pe := types.FromError(err)
+	if pe.Partial == nil {
+		t.Fatalf("应带 partial: %#v", pe)
+	}
+	if pe.Partial["rolled_back"] != true {
+		t.Fatalf("显式事务已回滚，rolled_back 必须为 true，得到 %v", pe.Partial)
+	}
+	// 库里的真实结局必须与信封一致：0 行。
+	res, qerr := invoke(i, ctx, "tx", "db.query", map[string]any{"sql": "SELECT count(*) FROM t WHERE id = 9400"})
+	if qerr != nil {
+		t.Fatalf("query: %v", qerr)
+	}
+	if n := res["rows"].([]any)[0].([]any)[0]; n != int64(0) {
+		t.Fatalf("库里应剩 0 行（回滚），实际 %v", n)
+	}
+}

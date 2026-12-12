@@ -2850,3 +2850,26 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 按"取不到就不填"处理，不用 `RowsAffected()` 猜测。要原子性仍由调用方显式 `BEGIN … COMMIT`（ADR-029，不代包事务）。
 
 **门禁**：`go test ./...` 全绿、四个改动插件 `go test -C plugins/<name> ./...` 全绿、`gofmt -l` 对改动文件为空、`go vet ./...` 通过。
+
+### 8.70 复测第二轮六处：事务结局、affected/commands、SCAN 游标、doctor 的 ok、超时 URL、cache 警告（ADR-106，0.5.6，2026-12-12）
+
+**被测对象**：`dist2\loom.exe`（0.5.6）+ `dist2\home`（12 个插件全部按本轮源码重建：cache-memory 0.1.3 / db-file 0.1.5 / db-postgres 0.1.9 / db-redis 0.6.5 / http-raw 0.3.3 / file-sftp 0.3.2 / mq-kafka 0.4.6 / mq-mqtt 0.2.6 / db-mysql 0.1.8 / db-oracle 0.1.6 / db-mongo 0.1.5 / echo 0.1.0）。
+夹具 `%TEMP%\loom-056-*`：`biz`(db:file) / `mem`(cache:memory) / `r`(db:redis → 本机 `127.0.0.1:6379/9`) / `h`(http:raw → `https://httpbin.org`)。
+
+| 用例 | 结果 |
+|---|---|
+| `BEGIN; INSERT 9400; INSERT 9400; COMMIT;`（自开事务、第二条撞唯一约束） | `{"code":"GENERIC","message":"constraint failed: UNIQUE constraint failed: t.id (1555)","partial":{"applied":1,"rolled_back":true,"unit":"rows"},"exit_code":1}`；随后 `SELECT count(*) WHERE id=9400` = `[[0]]` —— **信封与库的结局一致**（0.5.5 时这里谎报 `rolled_back:false`） |
+| `INSERT 1; INSERT 1;`（隐式多语句，无 BEGIN） | `partial":{"applied":1,"rolled_back":false,...}`；`count(*) WHERE id=1` = `[[1]]` —— 自动提交下已完成的那条确实留下了 |
+| Redis `SET k1 v1`（单条） | `{"affected":0,"commands":1}`（SET 回 `OK`，没有计数） |
+| Redis 三行 `SET` | `{"affected":0,"commands":3}` |
+| Redis `DEL k1 k2 k3` | `{"affected":3,"commands":1}` —— 删的是 3 个键，不再报 1 条命令；`DBSIZE` 事后 = 0 |
+| `db.query "SCAN 0"` | 信封附 warning：`SCAN 的回复是 [游标, 成员列表]：rows[0][0]=0 是游标（"0" 表示本轮扫完），不是键名；…用 db scan（ADR-106）`；`rows` 形状未改 |
+| `doctor` | 每个检查项都有显式 `ok`：`{"name":"instance_binary:biz","ok":true,"verifies":"binary_present_and_executable","detail":"binary present; connectivity NOT verified …"}`，信封 `scope:"host-only"` |
+| `cache get --key nokey`（cache-memory 0.1.3） | `found:false` + warnings `cache:memory 是进程内演示驱动…本次看不到任何此前写入的值` |
+| `http get --path /delay/10 --timeout 2s`（httpbin） | `{"code":"TIMEOUT","message":"Get \"https://httpbin.org/delay/10\": context deadline exceeded","exit_code":6}`，**URL 回到 message 里**（0.5.5 只说 `rpc call Invoke cancelled`） |
+
+**still 不做（口径不变）**：db 业务错误不细分类。`sqlite UNIQUE constraint failed` / redis `WRONGTYPE` / `wrong number of arguments`
+一律 `GENERIC`(1) + 驱动原文——分类归目标系统（AGENTS §1.1 / I5 / ADR-064/079 / ADR-106「被否决的方案」）。
+传输层（`CONNECT_FAILED`/`5`、`TIMEOUT`/`6`）仍由宿主按 ctx 与 net 错误精确给出。
+
+**门禁**：`go test ./...` 全绿（`internal/cli` 133s）、`go test -C sdk ./...` 全绿、受影响插件（db-file / db-postgres / db-redis / cache-memory）单测全绿、`go vet ./...` 通过。

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.8"
+	version    = "0.1.9"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -421,6 +421,9 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		// ADR-105：simple protocol 下"失败前已完成的语句"就是 results 里已经回来的
 		// CommandComplete 条数——服务端给的读数，不是猜的。没有就不填。
+		// rolled_back 按真实事务状态算（ADR-106）：PgConn().TxStatus() 由服务端维护，
+		// 'I' = 不在事务里（每条语句各自提交过，行留下了）；'T'/'E' = 仍在一个未提交
+		// （或已出错待回滚）事务里，连接随后关闭 → 行不会留下。
 		if len(results) > 0 {
 			var rows int64
 			for _, r := range results {
@@ -431,7 +434,7 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 				"applied":     len(results),
 				"unit":        "statements",
 				"rows":        int(rows),
-				"rolled_back": false,
+				"rolled_back": c.c.PgConn().TxStatus() != 'I',
 			})
 		}
 		return nil, queryErr("write", err)

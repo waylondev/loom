@@ -82,6 +82,10 @@ func newDoctorCmd() *cobra.Command {
 						instanceCheck["ok"] = false
 						instanceCheck["detail"] = "plugin binary not executable (chmod +x): " + binPath
 					} else {
+						// ok 必须显式给出（ADR-106）：机器读 `.ok` 时，字段缺席是 null，
+						// 会被当成 false 或干脆忽略——"这条通过了"不能靠字段缺席表达。
+						// ok:true 只表示 verifies 里那件事成立，不是"实例可用"。
+						instanceCheck["ok"] = true
 						instanceCheck["detail"] = "binary present; connectivity NOT verified (run a real capability to prove it)"
 					}
 					checks = append(checks, instanceCheck)

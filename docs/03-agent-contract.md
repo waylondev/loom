@@ -245,7 +245,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | --- | --- | --- |
 | `error.partial.applied` | number | 失败前已经生效的量（行数或语句数，由 `unit` 决定） |
 | `error.partial.unit` | string | `"rows"`（`db:file` 用 `total_changes()` 差值）或 `"statements"`（`db:postgres` 已完成的 `CommandComplete` 条数） |
-| `error.partial.rolled_back` | boolean | 恒 `false`：loom 不替调用方包事务，因此"已应用"就是"还留在库里" |
+| `error.partial.rolled_back` | boolean | 失败前改掉的那些**是否已不在库里**：`true` = 未提交事务随连接关闭被回滚，库里没变化；`false` = 自动提交模式下已完成语句已各自提交，改动留下了。由驱动状态判定（SQLite `ROLLBACK` 探测 / PG `TxStatus()`），ADR-106 |
 
 约定：
 
@@ -254,6 +254,15 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - 它**不是事务**：loom 不替调用方切分语句、不替调用方包事务（AGENTS §2.4 / ADR-029）。
   要原子性请在同一 `db.write` 里显式写 `BEGIN … COMMIT`。
 - 兼容新增：不递增 `envelope_version`；agent 读到 `partial` 就知道"这次失败已经留下痕迹"，不要盲目重放整批。
+  **`rolled_back: true` 时不要重放"补写"**——那些行已经被数据库回滚掉了，重放要按整批来。
+
+### 3.2.2.1 `db.write` 的 `affected`：单位由驱动语义决定，Redis 另有 `commands`
+
+- SQL 驱动：`affected` = **行数**（多语句用驱动自己的累计计数，不用末条语句的 `RowsAffected()`）。
+- `db:redis`：`affected` = 各命令**整数回复**之和（`DEL k1 k2 k3` → 3；`SET` 回 `OK` → 不计，0），
+  另有 `commands` = 实际执行的命令条数（ADR-106）。核对"删了几个键"看 `affected`，
+  核对"发了几条命令"看 `commands`。
+- 拿 `affected` 做业务核对时，先看 `plugin`（`db-file` / `db-postgres` / `db-redis`…）再决定它是行还是键。
 
 ### 3.2.3 配置里的 `${VAR}`（ADR-105）
 

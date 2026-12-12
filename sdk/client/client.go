@@ -65,8 +65,15 @@ func (c *Client) call(ctx context.Context, method string, args, reply any) error
 		grace := time.NewTimer(cancelGrace)
 		defer grace.Stop()
 		select {
-		case <-ch:
-			// 插件已按软取消返回：仍是"命令未完成"，按信号/超时语义归类
+		case perr := <-ch:
+			// 插件已按软取消返回：仍是"命令未完成"，按信号/超时语义归类。
+			// 但如果插件确实回了错误，**保留它的原文**（ADR-106）：驱动给的那句
+			// `Get "https://…": context deadline exceeded` 里带着"超的是哪个请求"，
+			// 换成宿主的通用措辞就把这条线索抹掉了。码仍按 ctx 结局定——
+			// "我方时钟到了"是宿主的事实，不该被插件自己的分类改写。
+			if pe, ok := perr.(*types.PluginError); ok && pe != nil && pe.Message != "" {
+				return types.E(cancelCode(ctx), pe.Message)
+			}
 			return types.E(cancelCode(ctx), "rpc call "+method+" cancelled (soft cancel honoured)")
 		case <-grace.C:
 			return types.E(cancelCode(ctx), "rpc call "+method+" timed out; plugin did not return in grace window")

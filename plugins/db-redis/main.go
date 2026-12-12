@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.4"
+	version    = "0.6.5"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -537,7 +537,38 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
 			maxBytes, len(rows), used)}
 	}
+	// SCAN 家族（ADR-106）：`SCAN` 的回复是 [游标, 键列表]，这里按结构原样映射成两行
+	// （不解释命令语义），于是游标和键长得一样，agent 可能把 "0" 当成键名。
+	// 不改形状（那会替 agent 解释协议），只把这两行的含义用 warning 说清。
+	for _, ln := range lines {
+		f := strings.Fields(strings.TrimSpace(ln))
+		if len(f) == 0 {
+			continue
+		}
+		switch strings.ToUpper(f[0]) {
+		case "SCAN", "SSCAN", "HSCAN", "ZSCAN":
+			w := fmt.Sprintf(
+				"%s 的回复是 [游标, 成员列表]：rows[0][0]=%v 是游标（\"0\" 表示本轮扫完），不是键名；要按游标续扫或按键前缀取，用 `db scan`（ADR-106）",
+				strings.ToUpper(f[0]), firstCell(rows))
+			if ws, ok := out["warnings"].([]string); ok {
+				out["warnings"] = append(ws, w)
+			} else {
+				out["warnings"] = []string{w}
+			}
+		}
+	}
 	return out, nil
+}
+
+// firstCell 取 rows[0][0]（SCAN 游标就在这个位置），无数据时返回 nil。
+func firstCell(rows []any) any {
+	if len(rows) == 0 {
+		return nil
+	}
+	if r, ok := rows[0].([]any); ok && len(r) > 0 {
+		return r[0]
+	}
+	return nil
 }
 
 // asRow 把信封里的一行还原成 []any（redis 的 rows 元素本身就是 []any）。
@@ -589,18 +620,26 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, err
 	}
-	affected := 0
+	// affected 的语义必须与"命令条数"分开（ADR-106）：Redis 没有行，能被计数的是
+	// 命令的**整数回复**（`DEL k1 k2 k3` → 3，`SET` → `OK` 无计数）。
+	// 旧实现在这里数"命令条数"，于是删掉 3 个键却报 affected:1——用它做核对会算错。
+	// 现在两个量各说各的：affected = 整数回复之和，commands = 实际执行的命令条数。
+	affected, commands := 0, 0
 	for _, ln := range strings.Split(cmdText, "\n") {
 		cmd := strings.TrimSpace(ln)
 		if cmd == "" {
 			continue
 		}
-		if _, derr := e.do(ctx, cmd); derr != nil {
+		reply, derr := e.do(ctx, cmd)
+		if derr != nil {
 			return nil, derr
 		}
-		affected++
+		commands++
+		if n, ok := reply.(int64); ok {
+			affected += int(n)
+		}
 	}
-	return map[string]any{"affected": affected}, nil
+	return map[string]any{"affected": affected, "commands": commands}, nil
 }
 
 // schema 返回键列表（redis：无表，键即命名空间，05 §1.3 db.schema 语义）。
@@ -1006,7 +1045,7 @@ func manifestJSON() manifest {
 				"type": "object",
 				"required": ["sql"],
 				"properties": {
-					"sql": { "type": "string", "description": "Redis 命令（返回 affected = 成功命令条数，如 SET/DEL；权限由 ACL 决定）" }
+					"sql": { "type": "string", "description": "Redis 命令（一行一条，批模式逐行执行）。返回里 affected = 各命令**整数回复**之和（DEL k1 k2 k3 → 3；SET 回 OK，无计数），commands = 实际执行条数；权限由 ACL 决定（ADR-106）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -1050,9 +1089,10 @@ func manifestJSON() manifest {
 			"db.write": json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"affected": { "type": "integer" }
+					"affected": { "type": "integer", "description": "各命令整数回复之和（Redis 无行；DEL 删 3 个键回 3，SET 回 OK 不计）" },
+					"commands": { "type": "integer", "description": "实际执行的命令条数（与 affected 是两件事，ADR-106）" }
 				},
-				"required": ["affected"]
+				"required": ["affected", "commands"]
 			}`),
 			"db.schema": json.RawMessage(`{
 				"type": "object",

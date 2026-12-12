@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.4"
+	version    = "0.1.5"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -496,12 +496,20 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 		// ADR-105：多语句中途失败时，`ok:false` 只说"这次没成"，但 SQLite 自己知道
 		// 失败前已经改了多少行（total_changes 差值）。这个读数必须交给 agent——
 		// 否则它以为"整批没做"，实际写了半批。
+		//
+		// rolled_back 必须按**真实结局**算，不能想当然写 false（ADR-106）：调用方自己
+		// 写了 `BEGIN; …; COMMIT;` 时，失败会让事务停在未提交状态，而这个连接随后随
+		// 进程结束关闭 → 数据库会回滚，行并没有留在库里。判定方式是把即将发生的事
+		// 提前落地并读它的回答：`ROLLBACK` 成功 ⇒ 当时确有一个未提交事务（行会没），
+		// 报 "cannot rollback - no transaction is active" ⇒ 自动提交模式下每条已完成
+		// 语句都各自提交过（行留下了）。探测不改变结局：这条连接在本调用结束后关闭，
+		// 未提交事务本来就会被回滚。
 		if haveBefore {
 			if after, ok := totalChanges(ctx, c); ok && after > before {
 				return nil, types.EPartial(types.ErrGeneric, err.Error(), map[string]any{
 					"applied":     int(after - before),
 					"unit":        "rows",
-					"rolled_back": false,
+					"rolled_back": rollbackPendingChanges(ctx, c),
 				})
 			}
 		}
@@ -527,6 +535,25 @@ func totalChanges(ctx context.Context, c *sql.Conn) (int64, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// rollbackPendingChanges 判断"失败前改掉的那些行"最终是否留在库里（ADR-106）。
+//
+// SQLite 的自动提交语义：没有显式事务时每条语句各自提交。所以只要连接此刻不在
+// 事务里，已完成的语句就是**已提交**的。若连接仍在一个未提交事务里（调用方写了
+// `BEGIN; …` 而没能走到 `COMMIT;`），那些行会随连接关闭被回滚。
+//
+// 探测方式：直接发一条 `ROLLBACK`，让数据库自己回答有没有活事务。
+//   - 成功 ⇒ 有未提交事务，已回滚，行没留下 → true
+//   - 报 "no transaction is active" ⇒ 不在事务里，行已提交 → false
+//
+// 这不是"替调用方回滚"：连接在本调用结束后就关闭，未提交事务无论如何都会被回滚，
+// 提前一次 ROLLBACK 只是把同一个结局读出来。唯一副作用是错误消息里不再有未提交事务残留。
+func rollbackPendingChanges(ctx context.Context, c *sql.Conn) bool {
+	if _, err := c.ExecContext(ctx, "ROLLBACK"); err != nil {
+		return false
+	}
+	return true
 }
 
 // Close 关闭 per-instance 连接。

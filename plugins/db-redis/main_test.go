@@ -99,8 +99,8 @@ func query(t *testing.T, i *impl, instance, cmd string) map[string]any {
 	return m
 }
 
-// write 便捷封装：走 Invoke("db.write")，返回 affected。
-func write(t *testing.T, i *impl, instance, cmd string) int {
+// writeRes 走 Invoke("db.write") 并返回完整出参（affected + commands 是两件事，ADR-106）。
+func writeRes(t *testing.T, i *impl, instance, cmd string) map[string]any {
 	t.Helper()
 	res, err := i.Invoke(context.Background(), instance, "db.write", map[string]any{"sql": cmd})
 	if err != nil {
@@ -110,7 +110,13 @@ func write(t *testing.T, i *impl, instance, cmd string) int {
 	if !ok {
 		t.Fatalf("db.write %q: want map result, got %T", cmd, res)
 	}
-	return m["affected"].(int)
+	return m
+}
+
+// write 便捷封装：返回 affected（整数回复之和）。
+func write(t *testing.T, i *impl, instance, cmd string) int {
+	t.Helper()
+	return writeRes(t, i, instance, cmd)["affected"].(int)
 }
 
 // rowsOf 从 query 结果里取 rows，转成 [][]any 视图供断言书写。
@@ -152,8 +158,8 @@ func TestRoundTrip(t *testing.T) {
 	i := newTestImpl(t)
 	connect(t, i, "demo")
 
-	if got := write(t, i, "demo", "SET foo bar"); got != 1 {
-		t.Fatalf("write SET affected = %d, want 1", got)
+	if m := writeRes(t, i, "demo", "SET foo bar"); m["commands"] != 1 || m["affected"] != 0 {
+		t.Fatalf("SET: commands=%v affected=%v, want 1/0", m["commands"], m["affected"])
 	}
 	res := query(t, i, "demo", "GET foo")
 	if res["row_count"] != 1 || len(rowsOf(res)) != 1 {
@@ -219,17 +225,24 @@ func TestQuotedValues(t *testing.T) {
 	}
 }
 
-// TestWriteMultiLineAffected 多行命令逐行执行（与 redis-cli 批模式一致），affected = 条数。
+// TestWriteMultiLineAffected 多行命令逐行执行（与 redis-cli 批模式一致）：
+// commands = 条数；affected = 整数回复之和（SET 回 OK → 0，DEL 3 个键 → 3，ADR-106）。
 func TestWriteMultiLineAffected(t *testing.T) {
 	ctx := context.Background()
 	i := newTestImpl(t)
 	connect(t, i, "demo")
-	if got := write(t, i, "demo", "SET a 1\nSET b 2\nSET c 3"); got != 3 {
-		t.Fatalf("affected = %d, want 3", got)
+	if m := writeRes(t, i, "demo", "SET a 1\nSET b 2\nSET c 3"); m["commands"] != 3 || m["affected"] != 0 {
+		t.Fatalf("多行 SET: commands=%v affected=%v, want 3/0", m["commands"], m["affected"])
 	}
 	res := query(t, i, "demo", "DBSIZE")
 	if v, _ := rowsOf(res)[0][0].(int64); v != 3 {
 		t.Fatalf("DBSIZE = %v, want 3", rowsOf(res)[0][0])
+	}
+	if got := write(t, i, "demo", "DEL a b c"); got != 3 {
+		t.Fatalf("DEL 三个键 affected = %d, want 3（删掉的是 3 个键，不是 1 条命令）", got)
+	}
+	if v, _ := rowsOf(query(t, i, "demo", "DBSIZE"))[0][0].(int64); v != 0 {
+		t.Fatalf("DEL 后 DBSIZE = %v, want 0", v)
 	}
 	_ = i.Close(ctx, "demo")
 }
@@ -426,8 +439,8 @@ func TestBuildClientMTLS(t *testing.T) {
 func TestResultWireEncodable(t *testing.T) {
 	i := newTestImpl(t)
 	connect(t, i, "demo")
-	if got := write(t, i, "demo", "SET wire v"); got != 1 {
-		t.Fatalf("write SET affected = %d, want 1", got)
+	if got := write(t, i, "demo", "SET wire v"); got != 0 {
+		t.Fatalf("write SET affected = %d, want 0（SET 只有 OK，无计数；ADR-106）", got)
 	}
 	for _, cmd := range []string{"GET wire", "GET wire-no-such-key", "KEYS *"} {
 		res := query(t, i, "demo", cmd)

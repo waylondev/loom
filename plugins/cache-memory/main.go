@@ -34,7 +34,7 @@ import (
 const (
 	kind       = "cache"
 	driver     = "memory"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -82,11 +82,16 @@ func (i *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		}
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		// found:false 是事实（这里确实什么都没有），但**为什么**什么都没有必须一起说
+		// （ADR-106）：这是进程内 map，每次调用都是新的进程，所以"上次存过"永远读不到。
+		// 缺了这条 warning，agent 会以为"这台缓存是空的"，而不是"这个驱动跨调用不存在"。
+		warn := []string{"cache:memory 是进程内演示驱动（ADR-013）：loom 一次调用一个插件进程，" +
+			"本次看不到任何此前写入的值；跨调用缓存请换真实后端驱动"}
 		v, ok := i.store[key]
 		if !ok {
-			return map[string]any{"found": false, "value": nil}, nil
+			return map[string]any{"found": false, "value": nil, "warnings": warn}, nil
 		}
-		return map[string]any{"found": true, "value": v}, nil
+		return map[string]any{"found": true, "value": v, "warnings": warn}, nil
 	case "cache.set":
 		if key == "" {
 			return nil, types.E(types.ErrBadArgument, "empty key")
