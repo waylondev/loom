@@ -1960,7 +1960,7 @@ C8/C8b/C8c）；四个插件 module `go test ./...` 全绿。
 ## Kafka 安全层（TLS + SASL）真实验证（2026-12-04）
 
 
-能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`AUDIT-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
+能力早就实现了（`plugins/mq-kafka` 的 `buildDialer`），但一直没有**真实 broker** 作证——`audit/audit-v0.2.1` 把"SASL/TLS 需目标集群"写成了缺口，那是**验证缺口**，不是实现缺口。本轮在本机起了第二个 KRaft broker，只开 `SASL_SSL` 监听器：
 
 | 项 | 配置 | 结果 |
 |---|---|---|
@@ -2747,7 +2747,7 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 | `db:oracle`（`db.query`/`db.write`/`db.schema`） | **仅 CI 容器实测**（2026-12-04 记录，2026-12-05 更正） | 本机无 Oracle（无免费可分发的桌面二进制、也无公网可写实例），按用户口径不再推进本机实测；用内存替身冒充真实客户端违反 04 §4.4 | CI `e2e-oracle` 用真 `gvenzl/oracle-free:23-slim` 跑通读写闭环（run `46425102003`，见 §8.33）；插件单测 + `loom schema` 自省 |
 | `mq:kafka` `mq.groups` 的 `lag:null` 分支 | **已触发**（2026-12-05，v0.2.8） | 见 §「Kafka 分区语义与消费组可观测（v0.2.8）」：部分提交的组 `loom-g-2` 在 3 分区 topic 上给出 `p1:lag=3`、`p0/p2:lag=null`；从未提交的组给满 3 行 null。原先"不可达"的根因是行集取自 `OffsetFetch`（只含有提交的分区），已由 ADR-070 改为以真实分区为准 | 真实 broker 上的逐行对账（含 `total_lag` 只累加已知部分） |
 
-其余全部驱动均有真实后端实测记录（见 `AUDIT-v0.2.1.md` §2 与 ADR-061 实测段）。
+其余全部驱动均有真实后端实测记录（见 `audit/audit-v0.2.1.md` §2 与 ADR-061 实测段）。
 新增驱动时请在此表补一行，并写清"为什么测不了"，而不是把该驱动悄悄留在"已实现"里。
 
 ### ADR-101 结构体判死 + 错误 JSON 化：真机复跑

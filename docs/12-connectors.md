@@ -1,0 +1,164 @@
+# 12 · 各驱动配置一览
+
+每个驱动是独立插件 module，参数按 `config:` 平铺传给插件；凭据走 `credentials:` 引用
+（`env:` / `file:` / `keyring:` / 内联明文）。安装与通用配置见 [11-getting-started.md](11-getting-started.md)。
+
+## 1 用免费云端实例验证（无需本机装中间件）
+
+本机没有 Docker / 数据库时，可以用各家免费额度把真实链路跑通。下表按**当前插件的实际能力**给出结论，
+不是"厂商有免费版"的清单：
+
+| 目标 | 免费方案（公开可注册） | loom 现在能直连吗 | 说明 |
+|---|---|---|---|
+| SQLite | 无需服务，本地文件 | ✅ 完整验证 | `dsn: "C:/demo/app.db"`；`scripts/acceptance-db.sh sqlite` 全绿 |
+| PostgreSQL | Neon（免账号免卡）、Supabase、Aiven | ✅ 已实测 | 标准 `postgres://…?sslmode=require`；CRUD/DDL/事务/列自省/多语句/错误保真全过 |
+| Redis | Upstash、Redis Cloud Free、Aiven for Valkey | ✅ 可用 | Upstash 给的是 `rediss://`（TLS），插件支持 `rediss://` |
+| Kafka | Aiven Kafka Free、Redpanda | ✅ 已实测（PLAINTEXT + SASL_SSL） | 真 KRaft broker（09 §8.28）；`SASL_SSL` 上跑通 TLS + PLAIN + SCRAM（09 §8.38）；厂商托管实例未接 |
+| MySQL | Aiven MySQL、MySQL HeatWave Always Free、db4free.net | ✅ 已实测（容器） | DSN 需 `multiStatements=true`（插件不再偷偷追加，见 ADR-099） |
+| Oracle | OCI Always Free Autonomous Database | ✅ 已实现 | `oracle://user:pass@host:1521/service`；CI `e2e-oracle` 真容器跑绿 |
+| MQTT | HiveMQ Cloud Free、EMQX Cloud Free、Mosquitto | ✅ 已实测 | `tcp://host:1883` 或 `ssl://host:8883`；无 offset 语义，游标退化为观测值 |
+| SFTP | 任意 Linux 主机 / 容器 | ✅ 可用 | `pkg/sftp`，已在进程内起真实 SSH 服务端验证 |
+
+> **最快领一个真实 PG**：Neon 的 Claimable Neon 可**不开账号、不给信用卡**，一条调用即得真实
+> Postgres 连接串（72 小时有效）。`npm i -g neonctl && neon claim create --env-pull`，或 agent 直接走
+> `POST https://claimable.neon.tech/v1/agent/identity`（详见 Neon 官方 `neon.com/auth.md`）。
+
+## 2 PG / Redis
+
+```yaml
+instances:
+  pg:
+    plugin: "db:postgres"
+    config:
+      dsn: "postgres://user:pass@ep-xxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
+  cache:
+    plugin: "db:redis"
+    config:
+      dsn: "rediss://default:pass@xxx.upstash.io:6379"
+  # 企业自建 CA + 三分片 TLS 集群（ADR-062）：
+  cache-cluster:
+    plugin: "db:redis"
+    config:
+      dsn: "rediss://app:pass@10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000/0"
+      cluster: true
+      tls: true
+      tls_ca: "C:/certs/company-ca.pem"   # 不给就只认系统信任库；联调可用 tls: skip-verify
+```
+
+Redis 连接参数：`tls`（`true`/`false`/`skip-verify`，与 Kafka 同名同义）、`tls_ca`（PEM 路径）、
+`tls_cert` + `tls_key`（客户端证书，服务端 `tls-auth-clients yes` 时成对给，只给一半报 `BAD_ARGUMENT`）、
+`cluster`（多地址 DSN + `cluster: true`）。
+
+集群注意事项：
+
+- 集群账号需要 `+cluster` 权限，否则建拓扑时就报 `NOPERM`；**最小 ACL 是 `+@read +cluster +ping`**
+  （`CLUSTER SHARDS` 与握手 `PING` 都要）。
+- **ACL 是 per-node 配置、不随集群传播**，每个节点都得 `ACL SETUSER`，否则表现为随机的 `WRONGPASS`。
+- `db.scan` 按分片遍历：把上一批的 `next_node` / `next_cursor` 原样回填到 `--node` / `--cursor`，
+  `done` 只在最后一个分片扫完时为真（不需要自己判断"cursor 归零就换分片"）。
+- `db.schema` 逐主节点取键、并集后按名字排序（全库口径，与单机一致）。
+
+## 3 Kafka（含 SASL_SSL）
+
+```yaml
+instances:
+  events:
+    plugin: "mq:kafka"
+    config:
+      brokers: "xxx.aivencloud.com:12345"
+      group: "loom-agent"
+      sasl_mechanism: "scram-sha-512"   # plain / scram-sha-256 / scram-sha-512
+      sasl_user: "avnadmin"
+      tls: "true"                        # true / skip-verify（自签联调）/ false
+      # tls_ca: "C:/certs/ca.pem"        # 私有 CA 时指定
+    credentials:
+      sasl_password: "env:KAFKA_PASSWORD"
+```
+
+```powershell
+$env:KAFKA_PASSWORD='...'
+.\loom.exe mq publish --instance events --topic demo --value '{"hello":"kafka"}'
+.\loom.exe mq consume --instance events --topic demo --max-messages 5
+```
+
+**消息流续读**：单次 `--max-messages`（≤1000）不是能力上界——位置由你入参决定、loom 透传。
+给 `--group g` 走 broker 组位置（消费后提交），给 `--offset n` 走显式绝对起点；信封回 `"next_offset"`，
+把上一批的 `next_offset` 作为下一次的 `--offset` 即可把长流翻页取完。
+
+**组消费的启动延迟**：新组首次分配要等 broker 的 `group.initial.rebalance.delay.ms`（默认 3000），
+实测首次读到消息在 ~4s。`--wait` 小于该窗口会出现"有消息但这次没读到"——把 `--wait` 放到 10s 以上。
+
+**看组、看积压**：`mq groups`（列组）/ `mq groups --group g`（状态、成员分配、逐分区
+`committed`/`last`/`lag`）。`lag` 在"该分区从未提交"时为 `null`（报 0 或报全额都是假数）；
+出参 `offsets` 按 topic 真实分区逐行出，从未提交的分区是 `committed:-1` / `lag:null`；
+`total_lag` 只累加已知的 lag。`mq offsets` 的 `available` = `last - first`。
+
+**大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页读完任意大小文件；
+未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。
+
+## 4 SFTP
+
+按 `host / port / user / password`（或 `private_key`）平铺；`root` 写在实例级，作为 pathroot 边界：
+
+```yaml
+instances:
+  fs:
+    plugin: "file:sftp"
+    root: "/data/inbox"
+    config:
+      host: "10.0.0.9"
+      port: 22
+      user: "agent"
+    credentials:
+      password: "env:SFTP_PASSWORD"
+```
+
+路径越出 `root` 即 `PATH_VIOLATION`（exit 3），不做"猜测改正"。
+
+## 5 HTTP（`http:raw`，ADR-059 / ADR-065）
+
+```yaml
+instances:
+  jira:
+    plugin: "http:raw"
+    config:
+      base_url: "https://your-domain.atlassian.net"
+      auth: "basic"                     # none / basic / bearer / header / query / oauth2
+      username: "bot@example.com"
+      headers: '{"Accept":"application/json"}'   # instance 级默认头（JSON 字符串）
+    credentials:
+      password: "env:JIRA_TOKEN"
+
+  saas:
+    plugin: "http:raw"
+    config:
+      base_url: "https://api.vendor.com"
+      auth: "oauth2"                    # client_credentials
+      token_url: "https://auth.vendor.com/oauth/token"
+      client_id: "svc-account"
+      scope: "read:things write:things"
+      client_auth: "basic"              # basic（client_secret_basic，默认 body）
+      token_params: '{"audience":"https://api.vendor.com"}'  # 附加表单字段
+    credentials:
+      client_secret: "env:VENDOR_SECRET"
+```
+
+| 键 | 作用 |
+|---|---|
+| `auth` | `none` / `basic` / `bearer` / `header`（自定义头，`header_name`，默认 `X-Api-Key`）/ `query`（`query_name`，默认 `api_key`）/ `oauth2` |
+| `oauth2` 族 | `token_url`（必填）、`client_id` + `client_secret`（必填）、`scope`、`audience`、`client_auth`=`body`\|`basic`、`token_params` |
+| `headers` / `query` | instance 级默认请求头与查询参数（JSON 字符串），逐请求入参优先 |
+| `preflight` | `jenkins-crumb`：写请求前先取 CSRF crumb（进程内缓存） |
+| 网络 | `proxy`=`none`\|`off`\|`direct`\|URL（`http`/`https`/`socks5`）、`ca_file`、`client_cert`+`client_key`（mTLS）、`insecure` |
+
+> **令牌缓存在进程内**：loom 一次调用一个进程（无隐藏状态），`oauth2` 的 access_token 不会跨两次
+> CLI 调用复用——每次调用各取一次令牌（实测一次多 ~2.3s）。401 时作废并**只重取+重发各一次**。
+> 需要复用长期凭据时，由调用方自己持有令牌并走 `auth: bearer`（`token: "env:XXX"`），刷新节奏归调用方。
+>
+> **4xx/5xx 是数据**：`status` 照实返回、`ok:true`——Nexus/Confluence 常用 401/404 遮掩未授权，
+> 把状态码当异常会让这类系统永远调不通。
+
+## 6 单例 / 多实例
+
+`instances:` 是命名映射：同一插件可以配任意多个实例（不同库、不同环境、只读副本），
+命令里用 `--instance` 选。插件进程按 instance 启动，互不影响。

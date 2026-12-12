@@ -14,9 +14,11 @@ loom：**Agent-First 插件化 CLI**——极简 Go 宿主 + 子进程插件，�
 8. [07-engineering-baseline.md](07-engineering-baseline.md) —— 技术栈/工具链/CI/工程基线
 9. [08-implementation.md](08-implementation.md) —— 实现细节（模块/接口/里程碑验收）
 10. [09-acceptance.md](09-acceptance.md) —— 验收报告（真实回归，无 mock）
-11. [plugin-guide.md](plugin-guide.md) —— 第三方插件作者动手指南（init → schema 可见）
+11. [11-getting-started.md](11-getting-started.md) —— 安装、配置与常见误用
+12. [12-connectors.md](12-connectors.md) —— 各驱动配置（PG / Redis / Kafka / SFTP / HTTP）
+13. [plugin-guide.md](plugin-guide.md) —— 第三方插件作者动手指南（init → schema 可见）
 
-协作契约见仓库根 [AGENTS.md](../AGENTS.md)；用户入口见 [README.md](../README.md)。
+协作契约见仓库根 [AGENTS.md](../AGENTS.md)；用户入口见 [README.md](../README.md)；历史审计报告在 [audit/](audit/)。
 
 ## 术语表
 
