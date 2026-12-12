@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.9"
+	version    = "0.1.10"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -421,21 +421,24 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		// ADR-105：simple protocol 下"失败前已完成的语句"就是 results 里已经回来的
 		// CommandComplete 条数——服务端给的读数，不是猜的。没有就不填。
-		// rolled_back 按真实事务状态算（ADR-106）：PgConn().TxStatus() 由服务端维护，
-		// 'I' = 不在事务里（每条语句各自提交过，行留下了）；'T'/'E' = 仍在一个未提交
-		// （或已出错待回滚）事务里，连接随后关闭 → 行不会留下。
+		//
+		// rolled_back 按**PG 自己的事务语义**算（ADR-107）：一条 Query 里的多条语句由
+		// 服务端放在**同一个隐式事务**里执行，中途报错则整批回滚——所以 TxStatus='I'
+		// 并不等于"行留下了"（ADR-106 用 TxStatus 判，真 PG 16.4 上会谎报
+		// rolled_back:false 而库里是 0 行）。唯一让已完成语句落库的服务端信号是
+		// 它确实回过 COMMIT（显式事务里 COMMIT 已执行）。事务控制语句本身不计入
+		// applied，也不计入 rows。
 		if len(results) > 0 {
-			var rows int64
-			for _, r := range results {
-				rows += r.CommandTag.RowsAffected()
+			statements, rows, committed := summarizeCompleted(results)
+			if statements > 0 {
+				pe := types.FromError(queryErr("write", err))
+				return nil, types.EPartial(pe.Code, pe.Message, map[string]any{
+					"applied":     statements,
+					"unit":        "statements",
+					"rows":        int(rows),
+					"rolled_back": !committed,
+				})
 			}
-			pe := types.FromError(queryErr("write", err))
-			return nil, types.EPartial(pe.Code, pe.Message, map[string]any{
-				"applied":     len(results),
-				"unit":        "statements",
-				"rows":        int(rows),
-				"rolled_back": c.c.PgConn().TxStatus() != 'I',
-			})
 		}
 		return nil, queryErr("write", err)
 	}
@@ -444,6 +447,27 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 		affected += r.CommandTag.RowsAffected()
 	}
 	return map[string]any{"affected": int(affected)}, nil
+}
+
+// summarizeCompleted 从已回来的 CommandComplete 里读出"写完但可能已回滚"的量
+// （ADR-107）：语句数与影响行数只统计**非事务控制**语句；committed 表示服务端
+// 是否回过 COMMIT——PG 把一条 Query 的多条语句放在同一隐式事务里，出错即整批
+// 回滚，所以只有 COMMIT 能让前面的语句落库。
+func summarizeCompleted(results []*pgconn.Result) (statements int, rows int64, committed bool) {
+	for _, r := range results {
+		tag := strings.ToUpper(strings.TrimSpace(r.CommandTag.String()))
+		switch {
+		case tag == "BEGIN" || tag == "START TRANSACTION" || tag == "COMMIT" ||
+			tag == "ROLLBACK" || strings.HasPrefix(tag, "SAVEPOINT") || strings.HasPrefix(tag, "RELEASE"):
+			if tag == "COMMIT" {
+				committed = true
+			}
+			continue
+		}
+		statements++
+		rows += r.CommandTag.RowsAffected()
+	}
+	return statements, rows, committed
 }
 
 // Close 关闭 per-instance 连接。

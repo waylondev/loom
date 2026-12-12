@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7 — 2026-12-12
+
+- **PG 的 `partial.rolled_back` 改成按服务端事务语义算（ADR-107 D1，db-postgres 0.1.10）**：0.5.6 用 `PgConn().TxStatus()` 判定，但 PG 把一条 Query 里的多条语句放在**同一个隐式事务**里执行，报错后整批回滚、状态又回到 `'I'`——于是真 PG 16.4 上 `INSERT 1; INSERT 1`（无 BEGIN）失败时信封说 `rolled_back:false`，而库里是 0 行。现在只认服务端确实回过 `COMMIT`：`rolled_back = !(results 里出现过 COMMIT)`，`applied`/`rows` 只统计非事务控制语句。真库三种形态实测：显式事务失败 → `true`/`count=0`；隐式多语句失败 → `true`/`count=0`；`INSERT;COMMIT;INSERT` 失败 → `false`/`count=1`。判定抽成纯函数 `summarizeCompleted` 并被 `TestSummarizeCompleted` 锁住。
+- **MySQL 失败批不再被执行两次（ADR-107 D2，db-mysql 0.1.9）**：`write` 先走 `Raw` 取 `AllRowsAffected`，失败时返回 `ok=false`，调用方又会**降级到 `ExecContext` 再跑一遍同一条语句串**——真 MySQL 上 `INSERT 8001; INSERT 8001` 失败后第一行被写了两遍（`count(*)=2`）。现在 `rawAffected` 返回三态，只有"驱动没有 `Execer` 通道"才允许降级；失败即返回错误。失败时还会在同一条连接上发 `ROLLBACK`，不把未结束的事务还回连接池（此前 `BEGIN` 之后失败，池里的下一位使用方会继承那个事务）。
+- **真后端验证面补齐（docs/09 §8.71）**：云主机上拉真 PG 16.4 / MySQL 8.0.40 / Redis 7.2.5 / MongoDB / Kafka 3.7 / mosquitto / sshd(SFTP) / httpbin，把 PG、MySQL、Mongo、Kafka、MQTT、SFTP 的成功路径全部跑通并留读数（含 `audit verify` 8 路并发 `valid:true`）。Oracle 仍无真实实例，继续标注缺口。
+- 宿主只 bump 版本号（承载两个插件 patch）；顺带修一处缺空格的错误文案（`实例 lite声明的驱动` → `实例 lite 声明的驱动`）。
+
 ## 0.5.6 — 2026-12-12
 
 - **`partial.rolled_back` 按真实事务结局算（ADR-106 D1，db-file 0.1.5 / db-postgres 0.1.9）**：0.5.5 把它写成了常量 `false`——调用方自写 `BEGIN; …; COMMIT;` 中途失败时，数据库其实已回滚，信封却说"没回滚"。现在 `db:file` 在同一条连接上发一次 `ROLLBACK` 让数据库回答（成功=有未提交事务→`true`，报 `no transaction is active`=已提交→`false`），`db:postgres` 用 `PgConn().TxStatus()`（`'I'` → `false`，`'T'/'E'` → `true`）。实测：显式事务 `[[0]]` 对 `rolled_back:true`，隐式多语句 `[[1]]` 对 `rolled_back:false`。

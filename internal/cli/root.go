@@ -196,7 +196,7 @@ func pluginMissing(args []string, given string) (msg, hint string, expected map[
 	}
 	// 缺件原因（二进制没有 / manifest 读不出）不进 message 与 drivers（drivers 是
 	// 稳定的驱动标识，混原因会让 agent 无法直接拿去比对手册），单独放 driver_states。
-	return fmt.Sprintf("%s 能力不可用：%s声明的驱动 %s 没有可用插件",
+	return fmt.Sprintf("%s 能力不可用：%s 声明的驱动 %s 没有可用插件",
 			given, instText, strings.Join(broken, ", ")),
 		fmt.Sprintf("%s 不是命令名打错，是插件不可用；修复：loom plugin install / loom doctor 查插件目录 %s",
 			given, e.pluginDir),

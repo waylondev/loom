@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.8"
+	version    = "0.1.9"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -433,7 +433,15 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	// 带 params 时必须跳过 Raw：driver.Execer 这条通道只收语句串，参数无处安放——
 	// 走了它等于把 params 静默丢掉（§2.1）。绑定路径按单条语句的 RowsAffected 报。
 	if len(args) == 0 {
-		if affected, ok := i.rawAffected(ctx, e, sqlText); ok {
+		affected, ok, execErr := i.rawAffected(ctx, e, sqlText)
+		// execErr != nil 表示语句**已经被驱动执行过并失败**（ADR-107）：这里绝不能
+		// 再退化到 ExecContext 重跑一遍——那会把失败批里已生效的前几条语句再执行
+		// 一次（真 MySQL 上会把 1 行写成 2 行）。只有"驱动没有 Raw 通道"
+		// （ok=false, execErr=nil）才降级。
+		if execErr != nil {
+			return nil, queryErr(execErr)
+		}
+		if ok {
 			return map[string]any{"affected": int(affected)}, nil
 		}
 	}
@@ -453,16 +461,20 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 }
 
 // rawAffected 用 sql.Conn.Raw 下探 sqldriver.Execer，取 mysql.Result.AllRowsAffected
-// 之和。驱动或后端不支持时返回 ok=false，调用方退化到 ExecContext 口径。
-func (i *impl) rawAffected(ctx context.Context, e *engine, sqlText string) (int64, bool) {
+// 之和。返回值三态（ADR-107）：
+//   - (sum, true, nil) ：执行成功，sum 是逐条语句的 affected 之和；
+//   - (0, false, nil)  ：驱动没有 sqldriver.Execer 通道，调用方可以退化到 ExecContext；
+//   - (0, false, err)  ：语句**已经被执行过并失败**，调用方不得重跑（否则重复写入）。
+func (i *impl) rawAffected(ctx context.Context, e *engine, sqlText string) (int64, bool, error) {
 	c, err := e.db.Conn(ctx)
 	if err != nil {
-		return 0, false
+		return 0, false, nil
 	}
 	defer func() { _ = c.Close() }()
 
 	var sum int64
 	ok := false
+	var execErr error
 	rawErr := c.Raw(func(dc any) error {
 		ex, isExecer := dc.(sqldriver.Execer)
 		if !isExecer {
@@ -470,6 +482,10 @@ func (i *impl) rawAffected(ctx context.Context, e *engine, sqlText string) (int6
 		}
 		res, err := ex.Exec(sqlText, nil)
 		if err != nil {
+			execErr = err
+			// ADR-107：失败后在同一条连接上回滚，避免把"未结束的事务"留给连接池的
+			// 下一个使用方（MySQL 里 BEGIN 之后失败，会话可能仍停在事务中）。
+			_, _ = ex.Exec("ROLLBACK", nil)
 			return err
 		}
 		// mysql.Result 暴露 AllRowsAffected：逐条语句的真实 affected。
@@ -489,10 +505,13 @@ func (i *impl) rawAffected(ctx context.Context, e *engine, sqlText string) (int6
 		}
 		return nil
 	})
-	if rawErr != nil || !ok {
-		return 0, false
+	if execErr != nil {
+		return 0, false, execErr
 	}
-	return sum, true
+	if rawErr != nil || !ok {
+		return 0, false, nil
+	}
+	return sum, true, nil
 }
 
 // Close 关闭 per-instance 连接。

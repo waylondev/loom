@@ -2873,3 +2873,45 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 传输层（`CONNECT_FAILED`/`5`、`TIMEOUT`/`6`）仍由宿主按 ctx 与 net 错误精确给出。
 
 **门禁**：`go test ./...` 全绿（`internal/cli` 133s）、`go test -C sdk ./...` 全绿、受影响插件（db-file / db-postgres / db-redis / cache-memory）单测全绿、`go vet ./...` 通过。
+
+## 8.71 真后端验证轮（云主机，0.5.7，2026-12-12）
+
+- 平台：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 被测 `dist2/loom` 0.5.7 + 12 个插件同源构建
+- 后端（全部真实进程，非替身）：PostgreSQL 16.4 `:5433`、MySQL 8.0.40 `:3310`、Redis 7.2.5 `:6390`（db9）、
+  MongoDB `:27018`、Kafka 3.7 KRaft `:9092`、mosquitto `:1883`、OpenSSH sshd `:2222`（`internal-sftp`）、httpbin.org
+- 目的：前两轮的成功路径只在 Windows 本机（SQLite / 本机 Redis / httpbin）有证据；这一轮把 PG / MySQL /
+  Mongo / Kafka / MQTT / SFTP 的成功路径补上，**只修真后端暴露的问题**（ADR-107）。
+
+| 用例 | 结果 |
+|---|---|
+| PG `select 1` / `db.schema` | `rows:[[1]]`；`tables:[{name:"t",schema:"public",columns:[{name:"id",type:"integer"}]}]` |
+| PG 显式事务半批 `BEGIN; INSERT 9400; INSERT 9400; COMMIT;` | `partial:{"applied":1,"rolled_back":true,"unit":"statements","rows":1}`，`count(*)=0` ✅ 一致 |
+| PG 隐式多语句 `INSERT 1; INSERT 1;` | `rolled_back:true`，`count(*)=0` —— **修前报 `false`**（ADR-106 用 `TxStatus()`，真 PG 隐式事务回滚后状态回到 `'I'`） |
+| PG `INSERT 2; COMMIT; INSERT 2;`（COMMIT 已执行） | `rolled_back:false`，`count(*)=1` ✅ 与服务端一致 |
+| PG `db.query` 截断 | `SELECT generate_series(1,2000)` + `--max-rows 5` → `row_count:5 truncated:true`，不静默截断 |
+| MySQL 多语句写 | `INSERT 3; INSERT 4` → `affected:2`（`AllRowsAffected` 逐句累加） |
+| MySQL 显式事务失败 `BEGIN; INSERT 2; INSERT 2; COMMIT;` | `GENERIC/1` + `Error 1062 (23000): Duplicate entry '2'`，`count(*)=0`（失败后同连接已 `ROLLBACK`） |
+| MySQL 失败批重复执行 | `INSERT 8001; INSERT 8001` 失败后 `count(*)=1`（**修前是 2**——失败时降级 `ExecContext` 把前一条又写了一遍，ADR-107 D2） |
+| MySQL 错误码 | `ALTER TABLE nope …` → `GENERIC/1` + `Error 1146 (42S02): Table 'loom106.nope' doesn't exist`（原文透传） |
+| Redis 跨进程 `SET k106 v1` → `GET k106` | 两个独立进程，读到 `v1` |
+| Redis `MSET a b c` → `DEL a b c` | `{"affected":3,"commands":1}` |
+| MongoDB `db.write --op insert` / `db.query` / `db.schema` | `affected:1`；`documents:[{"_id":1,"n":"a"}]`；`collections:[{name:"c1",indexes:[_id_]}]` |
+| Kafka `mq publish` → `mq consume --offset 0` | `offset:0/1 partition:1`；消费到两条，`value` 为 base64（`aGVsbG8=` / `d29ybGQ=`），`next_offset:2` |
+| MQTT `mq publish --retain` → `mq consume` | 收到 `qos:1 retain:true value:cmV0YWluZWQtaGVsbG8=` |
+| SFTP `file write/read` | `affected:12`；`{"bytes_total":12,"encoding":"base64","data":"aGVsbG8g5LiW55WM"}` |
+| SFTP `--offset 6 --max-bytes 6` | 只回后 6 字节 `5LiW55WM`（UTF-8 边界按字节，不切字符） |
+| SFTP `list / mkdir / rename / delete / chmod 384 / stat` | 全部成功；`stat` 回 `mode:384`（=0600） |
+| SFTP 边界（`root=/home/sftpuser`） | `/etc/passwd` 与 `../etc/passwd` 均 `PATH_VIOLATION/3`；root 内正常 |
+| HTTP 真对端 | `http get /get` → `body` 为 httpbin 原文（不解析、不改写）；`/delay/3 --timeout 1s` → `TIMEOUT/6`，message 带完整 URL |
+| `doctor` | 每项 `ok:true` + `verifies:"binary_present_and_executable"` + `detail:"connectivity NOT verified"` |
+| `audit verify`（8 路并发后） | `records:163 valid:true bad_line:0` |
+
+**环境前提（写进使用口径，不是缺陷）**
+
+- MySQL 的多语句需要实例 DSN 自带 `multiStatements=true`（插件不替用户追加，ADR-099）；不写就按服务端原文失败。
+- SFTP 实例 `root=/home/<user>` 时，列根目录要写 `--path /home/<user>`：`/` 在 root 之外，按声明式边界回
+  `PATH_VIOLATION`（root 的语义仍是"绝对路径必须落在 root 内"，本轮不改）。
+- Oracle 依然无真实实例（需 license），仍是标注缺口。
+
+**门禁**：`go test ./...`、`go test -C sdk ./...`、`go test -C plugins/db-postgres ./...`（含新增
+`TestSummarizeCompleted`）、`go test -C plugins/db-mysql ./...`、`go vet ./...`、`gofmt -l` 全绿。

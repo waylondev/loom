@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/waylondev/loom/sdk/types"
 )
@@ -194,5 +195,36 @@ func TestSchemaDeclaresTruncated(t *testing.T) {
 	out := string(manifestJSON().OutputSchemas["db.schema"])
 	if !strings.Contains(out, `"truncated"`) || !strings.Contains(out, `["tables", "truncated"]`) {
 		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
+	}
+}
+
+// TestSummarizeCompleted 锁住 ADR-107 的判定：只统计非事务控制语句，
+// 只有服务端回过 COMMIT 才算落库（PG 多语句共享一个隐式事务，出错整批回滚）。
+func TestSummarizeCompleted(t *testing.T) {
+	cases := []struct {
+		name       string
+		tags       []string
+		statements int
+		rows       int64
+		committed  bool
+	}{
+		{"隐式多语句半批（无 COMMIT）", []string{"INSERT 0 1"}, 1, 1, false},
+		{"显式事务半批（BEGIN 后失败）", []string{"BEGIN", "INSERT 0 1"}, 1, 1, false},
+		{"COMMIT 已执行后失败", []string{"BEGIN", "INSERT 0 1", "COMMIT"}, 1, 1, true},
+		{"累计多条", []string{"INSERT 0 2", "UPDATE 3"}, 2, 5, false},
+		{"只有事务控制语句", []string{"BEGIN", "ROLLBACK"}, 0, 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var rs []*pgconn.Result
+			for _, tag := range c.tags {
+				rs = append(rs, &pgconn.Result{CommandTag: pgconn.NewCommandTag(tag)})
+			}
+			st, rows, committed := summarizeCompleted(rs)
+			if st != c.statements || rows != c.rows || committed != c.committed {
+				t.Fatalf("got statements=%d rows=%d committed=%v; want %d %d %v",
+					st, rows, committed, c.statements, c.rows, c.committed)
+			}
+		})
 	}
 }

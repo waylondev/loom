@@ -1966,3 +1966,52 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 与 SQL 上不再指两件事；`doctor` 的机器读法从"字段缺席"变成"显式 true/false"；超时信封重新带上
 "超的是哪个请求"。db 错误码仍是 `GENERIC` + 目标系统原文（ADR-064/079 不动）。
 验收读数见 `docs/09-acceptance.md` §8.70。
+
+### ADR-107 真后端验证轮：PG 的 rolled_back 按服务端事务语义、MySQL 的失败不再重跑（0.5.7，2026-12-12）
+
+**背景**：前两轮的验证面是 Windows 本机（SQLite、Redis、httpbin）；PG/MySQL/Kafka/MQTT/SFTP
+的成功路径一直没有真后端证据。这一轮在云主机上把真后端全部拉起来重跑（PG 16.4@5433、
+MySQL 8.0.40@3310、Redis 7.2.5@6390、MongoDB@27018、Kafka 3.7 KRaft@9092、
+mosquitto@1883、OpenSSH sshd@2222），**两处只有真后端才暴露的缺陷**：
+
+1. **PG 的 `rolled_back` 判反了**（ADR-106 的 D1 用 `TxStatus()`）。真 PG 把一条 Query 里
+   的多条语句放在**同一个隐式事务**里执行，报错后整批回滚、连接回到 `'I'`——于是
+   `INSERT 1; INSERT 1`（无 BEGIN）失败时信封说 `rolled_back:false`，而 `count(*)` 是 0。
+   显式事务 `BEGIN; …; COMMIT` 中途失败同样是"整批不在库里"，`'I'` 也照样骗人。
+2. **MySQL 失败批会被执行两次**。`db:mysql` 的 `write` 先走 `Raw` 取 `AllRowsAffected`，
+   失败时返回 `ok=false`，调用方**降级到 `ExecContext` 再跑一遍同一条语句串**：真 MySQL 上
+   `INSERT 8001; INSERT 8001` 失败后，第一行被写了两遍（`count(*)=2`，应为 1）。
+   同一路径还漏了一件事：`BEGIN` 之后失败，会话可能停在事务里，而连接会被还回连接池——
+   下一个使用方继承一个未结束的事务。
+
+**决定**：
+
+- **D1（`db:postgres` 0.1.10）`rolled_back` 只认服务端的 COMMIT**：一次 `Query` 的多条语句
+  共享隐式事务，唯一让已完成语句落库的服务端信号是它确实回过 `COMMIT`。因此
+  `rolled_back = !(results 里出现过 COMMIT)`；`applied` 与 `rows` 只统计**非事务控制**语句
+  （`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE` 不计），判定集中在纯函数
+  `summarizeCompleted`，单测锁住五种形态。真 PG 三种形态实测：
+  `BEGIN;INSERT;INSERT;COMMIT`（失败）→ `applied:1 rolled_back:true`，`count(*)=0`；
+  `INSERT;INSERT`（失败）→ `true`，`count(*)=0`；`INSERT;COMMIT;INSERT`（失败）→
+  `false`，`count(*)=1`。
+- **D2（`db:mysql` 0.1.9）`rawAffected` 返回三态**：`(sum,true,nil)` 成功；
+  `(0,false,nil)` 驱动没有 `sqldriver.Execer` 通道，**只有这种**才允许降级到 `ExecContext`；
+  `(0,false,err)` 语句已被执行并失败，**直接返回错误、不重跑**。失败时在同一条连接上
+  发一次 `ROLLBACK`，不把未结束的事务还回连接池。真 MySQL 实测：显式事务失败后
+  `count(*)=0`；`INSERT 8001; INSERT 8001` 失败后 `count(*)=1`（修前是 2）。
+
+**被否决的方案**：
+
+- **把 PG 的 `rolled_back` 改成 SQLite 那样的 `ROLLBACK` 探测**：MySQL 的 `ROLLBACK` 在没有事务时
+  也返回成功，探测本身无法区分"有活事务"与"无事务"；PG 上 `'I'` 又恰好把"隐式事务已回滚"和
+  "自动提交已落库"混为一谈。**驱动状态在这里不是可信读数，服务端的 COMMIT 回执才是。**
+- **给 MySQL 也补 `partial`**：`go-sql-driver` 的 `Execer.Exec` 在 multiStatements 中途失败时
+  只回 `(nil, err)`，没有逐条计数；按"可能已写入"编一个数字违反 ADR-105 的"只报读数"。
+  因此 MySQL 不给 `partial`，需要精确读数就拆成独立调用（也算进了 §03 的口径）。
+
+**后果**：`partial` 在真 PG 上三种事务形态都与 `count(*)` 一致；`db:mysql` 的失败批只执行一次、
+会话不再带事务还池。两个新发现的**环境前提**写进了验收文档（MySQL 多语句需 DSN
+`multiStatements=true`；SFTP 实例 `root=/home/<user>` 时列根目录要写绝对路径，`/` 本身在
+root 之外 → `PATH_VIOLATION`）。
+
+验收读数见 `docs/09-acceptance.md` §8.71。

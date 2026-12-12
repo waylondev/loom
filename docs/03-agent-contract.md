@@ -245,7 +245,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | --- | --- | --- |
 | `error.partial.applied` | number | 失败前已经生效的量（行数或语句数，由 `unit` 决定） |
 | `error.partial.unit` | string | `"rows"`（`db:file` 用 `total_changes()` 差值）或 `"statements"`（`db:postgres` 已完成的 `CommandComplete` 条数） |
-| `error.partial.rolled_back` | boolean | 失败前改掉的那些**是否已不在库里**：`true` = 未提交事务随连接关闭被回滚，库里没变化；`false` = 自动提交模式下已完成语句已各自提交，改动留下了。由驱动状态判定（SQLite `ROLLBACK` 探测 / PG `TxStatus()`），ADR-106 |
+| `error.partial.rolled_back` | boolean | 失败前改掉的那些**是否已不在库里**：`true` = 这批改动没留下（未提交事务回滚，或 PG 隐式事务整批回滚）；`false` = 已完成语句已经落库。SQLite 用 `ROLLBACK` 探测，**PG 以服务端是否回过 `COMMIT` 为准**（`TxStatus()` 会把"隐式事务已回滚"误读成"已提交"，ADR-107） |
 
 约定：
 
