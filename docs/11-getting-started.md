@@ -9,7 +9,7 @@
 另有 `SHA256SUMS.txt`。当前版本见 [Releases](https://github.com/waylondev/loom/releases)。
 
 ```bash
-tar -xzf loom-0.5.3-linux-amd64.tar.gz        # Windows 用 tar 亦可（Win10+ 自带 tar）
+tar -xzf loom-0.5.4-linux-amd64.tar.gz        # Windows 用 tar 亦可（Win10+ 自带 tar）
 sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
 mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
 loom init                                      # 生成 $LOOM_HOME/config.yaml 骨架 + plugins/
@@ -18,7 +18,7 @@ loom version && loom status                    # 版本 / 注册状态（JSON �
 
 包内 `INSTALL.txt` 是同一条路径的离线副本。宿主是**纯净版**：不含任何协议实现，能力全部来自 `plugins/`。
 
-从源码构建发布包：`make release`（当前平台）或 `bash scripts/release-package.sh 0.5.3 linux arm64`。
+从源码构建发布包：`make release`（当前平台）或 `bash scripts/release-package.sh 0.5.4 linux arm64`。
 
 ## 2 快速开始（Hello, DB）
 

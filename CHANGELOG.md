@@ -1,7 +1,8 @@
 # Changelog
 
-## 未发布
+## 0.5.4 — 2026-12-12
 
+- **宿主 0.5.4**：只 bump 版本号（本版无宿主行为变化）；承载 `mq:mqtt 0.2.6`（TLS）与五个 db 驱动的 `db.schema` 上限 patch，SDK 同步 `sdk/v0.3.1`。
 - **`mq:mqtt` 支持 TLS 证书材料（0.2.6，ADR-103）**：实例配置新增 `tls_ca` / `tls_cert` / `tls_key`，自签 CA 与双向 TLS 的 broker 现在能连（此前只能走 paho 默认、只认系统根）。三条 fail-closed：明文 `tcp://` 给了证书 → `BAD_ARGUMENT`(2)（不静默丢掉加密配置）；`tls_cert`/`tls_key` 只给一半 → `BAD_ARGUMENT`(2)；文件读不到或不是 PEM → `BAD_ARGUMENT`(2)。**不提供 skip-verify**。真机取证（mochi-mqtt v2.7.9，明文 `:18830` + 双向 TLS `:18883`，openssl 自签）：正向 publish/consume 通（`qos:1`、`retain:true`），缺 CA → `CONNECT_FAILED`(5) `x509` 原文，缺客户端证书 → `CONNECT_FAILED`(5) `tls: certificate required`。
 - **`db.schema` 上限变成可复现夹具**：新增 `scripts/acceptance-schema-cap.sh`（纯 Go、零外部依赖，`db:file` 造 300 表 × 101 列）+ CI job `e2e-schema-cap`（`STRICT=1`，16 项 PASS）。ADR-102 当初是手工造 250 表、验完 DROP，不可复现；现在每次合并都重跑一遍截断点、信封字节、告警文案与对照组的 `truncated:false`。
 - **SDK 打 `sdk/v0.3.1`**：SDK 代码已领先 `sdk/v0.3.0`（错误 JSON 化 + `OrderedObject` 等），骨架 `sdkModuleVersion` 与 `examples/sdk-plugin/go.mod` 同步到 `0.3.1`，外部作者可 `require github.com/waylondev/loom/sdk v0.3.1`。
