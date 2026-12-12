@@ -96,7 +96,35 @@ $env:KAFKA_PASSWORD='...'
 **大文件读取**：`file open` 单块上限 16 MiB，但不是能力上界——用 `--offset` 翻页读完任意大小文件；
 未读完时信封带 `"trunc": true`，以 `offset + len(data)` 作为下一次的 `--offset`。
 
-## 4 SFTP
+## 4 MQTT
+
+```yaml
+instances:
+  iot:
+    plugin: "mq:mqtt"
+    config:
+      broker: "tcp://broker.emqx.io:1883"   # ssl://host:8883 走 TLS
+      qos: "1"                              # 0 / 1 / 2
+      # client_id: "loom-agent-01"          # 省略则每次调用随机生成
+```
+
+`mq consume` 每条消息透传 broker **实际投递**的属性，不是订阅时请求的值：
+
+| 字段 | 含义 |
+|---|---|
+| `qos` | 实际投递的 QoS（0/1/2） |
+| `retain` | `true` = broker 补位的 retained 消息（上线即收到最后一条），不是实时推送 |
+| `dup` | `true` = QoS1/2 重发造成的重复投递，去重由上层决定 |
+| `value` / `encoding` | 载荷按 base64 透传，不猜文本编码 |
+
+**缺口**：MQTT5 的 user properties 拿不到 —— `paho.mqtt.golang` v1.5 只实现 3.1/3.1.1，
+`SetProtocolVersion` 合法值仅 3、4。要 agent 侧用 v5 属性，得换客户端库，属于扩依赖。
+
+**client_id**：省略时自动生成随机后缀。MQTT 同 client_id 再连会踢掉前一条连接，
+而 agent 会并发调 consume/publish，固定默认值会让两次并行调用互相顶掉（实测：实时消费拿不到消息）。
+显式配置则原样使用，便于按 client id 配 broker ACL。
+
+## 5 SFTP
 
 按 `host / port / user / password`（或 `private_key`）平铺；`root` 写在实例级，作为 pathroot 边界：
 
@@ -115,7 +143,7 @@ instances:
 
 路径越出 `root` 即 `PATH_VIOLATION`（exit 3），不做"猜测改正"。
 
-## 5 HTTP（`http:raw`，ADR-059 / ADR-065）
+## 6 HTTP（`http:raw`，ADR-059 / ADR-065）
 
 ```yaml
 instances:
@@ -158,7 +186,7 @@ instances:
 > **4xx/5xx 是数据**：`status` 照实返回、`ok:true`——Nexus/Confluence 常用 401/404 遮掩未授权，
 > 把状态码当异常会让这类系统永远调不通。
 
-## 6 单例 / 多实例
+## 7 单例 / 多实例
 
 `instances:` 是命名映射：同一插件可以配任意多个实例（不同库、不同环境、只读副本），
 命令里用 `--instance` 选。插件进程按 instance 启动，互不影响。
