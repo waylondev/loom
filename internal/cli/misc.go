@@ -12,7 +12,7 @@ import (
 // version 在构建期注入（-ldflags "-X main.version=..." 未必可用，内联默认即可）。
 // 这里必须是**当前发布版本**：release-package.sh 的 auto 模式直接读这一行，
 // 源码里写着旧版本、产物却叫新版本，是本仓库曾经踩过的坑（v0.1.8 的二进制报 0.1.7）。
-var version = "0.5.10"
+var version = "0.5.11"
 
 // newVersionCmd: `loom version`（豁免命令：instance/plugin 空串，03 §2.3）
 func newVersionCmd() *cobra.Command {
@@ -93,7 +93,9 @@ func newConfigCmd() *cobra.Command {
 			env := loadEnv(cmd)
 			cfg, err := loadConfig(env.cfgPath)
 			if err != nil {
-				envelope.Emit(envelope.Fail("config.show", "BAD_ARGUMENT",
+				// 与 status/db 同一口径（ADR-111 R-4）：配置坏掉是 CONFIG_INVALID，
+				// 不是"参数错"；只有"文件不存在"才是 ok + warning（那是首启的正常状态）。
+				envelope.Emit(envelope.Fail("config.show", "CONFIG_INVALID",
 					err.Error(), envelope.ExitBadArgs, time.Since(start).Milliseconds()))
 				return nil
 			}

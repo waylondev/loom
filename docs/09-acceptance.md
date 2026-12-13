@@ -3004,3 +3004,29 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 `TestStaticGroupUnknownSubcommandEmitsEnvelope` / `TestLeafPositionalIsNotVerb` /
 `TestExtraPositionalRejected` / `TestSchemaUnknownCapabilityIsBadArgument` /
 `TestVerbHintWordingUnified` / `TestUnknownKeysRejected` / `TestDriverConfigKeysNotPoliced`。
+
+### 8.75 复测第五轮：TIMEOUT 生效超时、坏配置口径统一、USAGE 码入契约（ADR-111，0.5.11）
+
+- 平台：Windows 本地（amd64）· Go 1.26.12 · 宿主 `dist2\loom.exe` 0.5.11 + `--home .\dist2\home`
+- 目的：收掉剩余 P3 中属宿主层的 R-4 / R-5 与一处文档漂移；R-1 / R-2 / R-3 判定属插件层，本轮不动。
+- 范围：仅宿主信封（错误码、hint、`expected`、`warnings`）。
+
+| 用例 | 0.5.10 | 0.5.11 |
+|---|---|---|
+| `mq publish -i mqtt-dead --topic t --value x --timeout 600ms`（黑洞地址） | `TIMEOUT/6`，`message` 只有 `plugin handshake timed out (ctx deadline)`，`duration_ms:1131`，无窗口长度 | `TIMEOUT/6`，message 原文不变 + `hint:"本次生效超时 600ms（--timeout）；这是宿主窗口到期…"` + `expected.timeout:"600ms"`，`duration_ms:2608` ✅ |
+| `--config broken.yaml config show`（`plugn:` 拼错） | `BAD_ARGUMENT/2`（与 status/db 口径不一） | `CONFIG_INVALID/2`，message 点名 `instance "echo": 未知键 "plugn"` ✅ |
+| `--config broken.yaml plugin list` | `ok:true`，`warnings:[]` | `ok:true`、12 个插件，`warnings:["config not parseable: …未知键 \"plugn\"…"]` ✅ |
+| 配置**文件不存在** 时 `plugin list` | — | 不加 warning（首启正常状态），`warnings:[]` |
+| `docs/03` §3.1 码表 | 缺 `USAGE`（只在 02/05 出现） | 已补：`USAGE`（命令自身声明的必需输入缺失，如 `audit export` 缺 `--out`，exit 2，05 §4.3）✅ |
+
+**判定口径**：`TIMEOUT` 的 message 保持底层原文（I4），窗口长度只从 `expected.timeout` 取，
+不从 `metrics.duration_ms` 反推；同一坏配置 home 上"读配置的命令一律 `CONFIG_INVALID/2`、
+不读配置的命令正常输出但必须带 warning"。
+
+**缺口**：R-1（截断 warning 只有 db-file）、R-2（单行超 `--max-bytes` 的 `row_count:0` 文案）、
+R-3（`config:` 内未知键）属插件层，未在 0.5.11 内改动；Oracle 无实例、长稳压测与 kill 后清理
+仍未覆盖（与 0.5.10 同）。
+
+**门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 148.8s）全绿；新增
+`TestConfigShowParseErrorIsConfigInvalid` / `TestPluginListWarnsOnBrokenConfig` /
+`TestTimeoutCarriesEffectiveTimeout` / `TestTimeoutFactOnlyForTimeout`。

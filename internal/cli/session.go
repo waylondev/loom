@@ -434,7 +434,11 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		if len(pe.Partial) > 0 {
 			env.Error.Partial = pe.Partial
 		}
-		return env
+		// TIMEOUT 的 message 来自底层的 `context canceled`，它只说"没跑完"，
+		// 不说"窗口有多长"——agent 只能去看 metrics.duration_ms 反推（ADR-111 R-5）。
+		// 生效超时值是宿主自己解析的契约参数，属于修正位，不是目标系统原文，
+		// 所以进 expected.timeout + hint，不改 message（I4）。
+		return attachTimeoutFact(env, s.timeout)
 	}
 	connCfg, cerr := s.connConfig()
 	if cerr != nil {
@@ -447,13 +451,13 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		ExtraEnv:   s.extraEnv,
 	})
 	if serr != nil {
-		return failed(typesCode(serr), typesMsg(serr))
+		return attachTimeoutFact(failed(typesCode(serr), typesMsg(serr)), s.timeout)
 	}
 	defer cl.Close()
 
 	if s.needConnect {
 		if err := cl.RPC().Connect(s.ctx, s.instance, connCfg); err != nil {
-			return failed(connectCode(err), typesMsg(err))
+			return attachTimeoutFact(failed(connectCode(err), typesMsg(err)), s.timeout)
 		}
 	}
 	start = time.Now() // 结果事件的耗时只算"这一次调用"，不含拉起与建连
@@ -469,6 +473,19 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	}
 	s.auditOutcome(resultEvent, "ok", time.Since(start).Milliseconds(), envelope.ExitOK)
 	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
+}
+
+// attachTimeoutFact 给 TIMEOUT 信封补"生效超时"这一事实（ADR-111 R-5）。
+//
+// message 不动（I4：底层 `context canceled` 是原文）；只加 hint + expected.timeout，
+// 让 agent 不必从 metrics.duration_ms 反推窗口长度。已有插件级 hint 时不覆盖。
+func attachTimeoutFact(env *envelope.Envelope, timeout time.Duration) *envelope.Envelope {
+	if env == nil || env.Error == nil || env.Error.Code != string(types.ErrTimeout) || env.Error.Hint != "" {
+		return env
+	}
+	return env.WithHint(
+		fmt.Sprintf("本次生效超时 %s（--timeout）；这是宿主窗口到期，不是目标系统报错——先判断窗口太小还是请求本身慢，再决定调大 --timeout 或收窄请求", timeout),
+		map[string]any{"timeout": timeout.String()})
 }
 
 // connectCode 把连接阶段错误规整为 CONNECT_FAILED（插件未给出具体码时）。

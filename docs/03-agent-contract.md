@@ -197,7 +197,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 ### 3.2 error.code 稳定清单（非穷举，语义定死）
 
-`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`AUTHORIZATION_FAILED`（exit 7，ADR-066）、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`CANCELLED`。
+`GENERIC`（含目标系统报错，exit 1）、`BAD_ARGUMENT`、`UNKNOWN_INSTANCE`、`CONFIG_INVALID`（配置文件不可解析/不可用，exit 2；与"命令或参数不存在"分开）、`PATH_VIOLATION`（文件 root 越界，exit 3，05 §2）、`PLUGIN_UNAVAILABLE`、`SDK_VERSION_MISMATCH`、`SERVICE_NOT_AVAILABLE`（能力未声明/未实现，exit 4）、`CONNECT_FAILED`、`TIMEOUT`、`AUTHORIZATION_FAILED`（exit 7，ADR-066）、`CREDENTIAL_NOT_FOUND`、`CREDENTIAL_VERSION_MISMATCH`（exit 4，05 §3）、`PLUGIN_CRASHED`、`MANIFEST_MISMATCH`（`plugin install` 的两份声明对账，exit 4，ADR-048）、`USAGE`（命令自己声明的必需输入缺失，如 `audit export` 缺 `--out`，exit 2，05 §4.3）、`CANCELLED`。
 
 **`AUTHORIZATION_FAILED` 与 `CONNECT_FAILED` 的分界**：两者的处置动作不同，因此不能合并。
 `CONNECT_FAILED` 覆盖"连不上"、"凭据不对"（PG `28P01`、MySQL `1045`、Redis `NOAUTH`/`WRONGPASS`、SFTP 认证失败、TLS/SASL 失败）与"目标系统**暂时没就绪**"（Kafka `[15]`/`[16]`/`[14]`/`[5]`/`[6]`/`[80]`/`[41]`/`[19]`/`[20]`，见 ADR-075）——换凭据、查网络或**稍后重试**有意义；
@@ -257,6 +257,14 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - **配置未知键 fail-closed**（ADR-110）：顶层只认 `version` / `instances`，实例只认
   `id` / `plugin` / `config` / `credentials` / `root`；拼错的键在解析期报 `CONFIG_INVALID/2`
   并点名键与实例。`config` 的内容属于驱动自述，宿主不校验。
+- **`TIMEOUT/6` 带生效超时值**（ADR-111 R-5）：message 保持底层原文（如 `context canceled`），
+  另给 `hint` 与 `expected.timeout`（如 `"30s"`），说明"这是宿主 `--timeout` 窗口到期，
+  不是目标系统报错"。只读 message 的调用方也不会把超时误判成目标系统故障——
+  窗口长度从 `expected.timeout` 取，不从 `metrics.duration_ms` 反推。
+- **配置不可解析的一致性**（ADR-111 R-4）：读配置的命令（能力命令、`status`、`schema`、
+  `config show`）一律 `CONFIG_INVALID/2`；不读配置的 `plugin list` / `version` / `audit` 正常
+  输出，但 `plugin list` 会在 `warnings` 里写明 `config not parseable: …`——同一台 home 上
+  不同命令不得出现"一个有错误、一个说没问题、一个连警告都没有"。
 
 ### 3.2.2 error.partial（失败前已经发生的事实，ADR-105）
 

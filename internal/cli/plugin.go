@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -86,10 +87,20 @@ func newPluginCmd() *cobra.Command {
 				}
 			}
 
-			envelope.Emit(envelope.OK("plugin.list", "", "", map[string]any{
+			// 本命令不读配置也能工作，但"配置文件坏了"不能被静默吞掉（ADR-111 R-4）：
+			// 同一台 home 上 status/db 会报 CONFIG_INVALID，这里如果只说 ok，
+			// agent 会以为环境没问题。配置读不出就带 warning，判据交给调用方。
+			var warnings []string
+			if _, cerr := config.Load(env.cfgPath); cerr != nil && !errors.Is(cerr, os.ErrNotExist) {
+				warnings = append(warnings, "config not parseable: "+cerr.Error())
+			}
+
+			e := envelope.OK("plugin.list", "", "", map[string]any{
 				"plugin_dir": env.pluginDir,
 				"plugins":    plugins,
-			}, time.Since(start).Milliseconds()))
+			}, time.Since(start).Milliseconds())
+			e.Warnings = warnings
+			envelope.Emit(e)
 			return nil
 		},
 	}

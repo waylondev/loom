@@ -1,3 +1,9 @@
+## 0.5.11 — 2026-12-13
+
+- **`TIMEOUT/6` 带生效超时值（ADR-111 R-5，宿主）**：此前 `error.message` 只有底层原文 `context canceled`，窗口长度只能从 `metrics.duration_ms` 反推（`--timeout 30s` 报 `duration_ms:1041`）。现在 `message` 不变（I4），另给 `hint` + `expected.timeout`（如 `"500ms"`），明确"宿主 `--timeout` 窗口到期，不是目标系统报错"。已有插件级 hint 不覆盖。
+- **配置不可解析时口径统一（ADR-111 R-4，宿主）**：同一台 home 上此前 `db query`/`status` → `CONFIG_INVALID/2`，`config show` → `BAD_ARGUMENT/2`，`plugin list` → `ok:true` 且无警告。现在 `config show` 改报 `CONFIG_INVALID/2`；`plugin list` 保持正常输出但在 `warnings` 追加 `config not parseable: …`（"文件不存在"仍属首启正常状态，不进 warning）。
+- **`USAGE` 错误码进入契约枚举（ADR-111，文档）**：`audit export` 缺 `--out` / 导出到自身时用的 `USAGE` 只在 docs/02、docs/05 出现过，docs/03 §3.1 的码表没有它。已补入枚举并写明 exit 2。
+
 ## 0.5.10 — 2026-12-13
 
 - **宿主静态分组不再"静默成功"（ADR-110 D-14，宿主）**：`plugin zzz` / `audit zzz` / `config zzz` 此前 stdout 0 B、stderr 打用法、**exit 0**（cobra 把 `flag.ErrHelp` 吞成 nil）。现在三个分组共用 `attachGroupRunE`：无参数 → 用法（stderr，exit 0）；不认识的子命令 → `BAD_ARGUMENT/2` 信封 + `hint` + `expected.commands`。动态分组也改成复用同一入口。

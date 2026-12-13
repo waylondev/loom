@@ -2158,3 +2158,38 @@ message 与 hint 同源。插件无改动，仅宿主。
 **后果**：静态分组与动态分组的失败语义一致；任何多给的位置参数、任何拼错的子命令都得到
 失败信封 + exit 2 + 可执行修正位；`expected.commands` 不再为 null；配置拼错的键在解析期报出；
 `schema` 的"写错"与"没装"分开。插件侧只有 db-postgres 的 description 文案变化（0.1.12）。
+### ADR-111 复测第五轮：剩余 P3 的"口径统一"（0.5.11，2026-12-13）
+
+**背景**：0.5.10 的八条在真环境逐条通过后，复测给出剩余五条 P3（R-1…R-5）与一处文档漂移。
+层级判定：R-1/R-2 属**插件层**的截断自述，R-3 是 ADR-110 已划定的驱动自述边界，本轮只收
+**宿主层**的三项（R-4、R-5）与文档漂移；R-1/R-2 留待驱动侧对照表出来后再动。
+
+- **R-5** `TIMEOUT/6` 的 `message` 只有底层原文 `context canceled`，`--timeout 30s` 却只看到
+  `duration_ms:1041`，窗口长度只能反推。这是宿主自己的契约参数，属于"修正位"缺失，不是目标系统原文。
+- **R-4** 同一台坏配置的 home 上，`db query`/`status` → `CONFIG_INVALID/2`，`config show` →
+  `BAD_ARGUMENT/2`，`plugin list` → `ok:true` 且无 warning。三种口径让 agent 无法判断环境状态。
+- **文档漂移** `audit export` 用的 `USAGE` 错误码在 docs/03 §3.1 的枚举里没有，只出现在 docs/02/05。
+
+**决定**：
+
+- **R-5：`attachTimeoutFact`**。`message` 保持原文（I4）；仅当 `error.code == TIMEOUT` 且插件未给
+  hint 时，补 `hint`（写明生效 `--timeout` 值 + "这是宿主窗口到期，不是目标系统报错"）与
+  `expected.timeout`（时长字符串，如 `"500ms"`）。判据是 code 恒等，不靠 message 匹配。
+- **R-4：读配置的命令统一 `CONFIG_INVALID/2`**——`config show` 从 `BAD_ARGUMENT` 改为
+  `CONFIG_INVALID`；不读配置的 `plugin list` 保持正常输出，但配置不可解析时在 `warnings` 追加
+  `config not parseable: …`（`os.ErrNotExist` 除外：文件不存在是首启正常状态）。
+- **文档：`USAGE` 进 docs/03 §3.1 枚举**（exit 2，命令自身声明的必需输入缺失），并注明出处 05 §4.3。
+
+**被否决的方案**：
+
+- **把生效超时拼进 message**：违反 I4（message 是目标系统/底层原文）；agent 若按 message 做
+  字符串匹配会与窗口长度耦合。放 `expected.timeout` 才是机器可读位置。
+- **`plugin list` 在坏配置时直接报错**：它不依赖配置也能列出插件，报错等于替调用方决定
+  "必须先把配置修好"；但静默也不行——取"正常输出 + warning"。
+- **在宿主里校验 `config:` 内的键（R-3）**：那属于驱动自述（ADR-110），宿主不持有方言知识；
+  要收只能由插件按 `config_schema` 自检，属插件层改动。
+- **本轮顺手改 R-1/R-2**：六个驱动的截断自述要逐个对真实驱动行为（ADR-097），
+  没有六驱动 warnings 形状对照表就动手会造新口径。
+
+**后果**：超时可从 `expected.timeout` 取窗口长度；同一 home 上不再出现"一个报错、一个说没问题、
+一个连警告都没有"。R-1/R-2/R-3 明确留待插件层。
