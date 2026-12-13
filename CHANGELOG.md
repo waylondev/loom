@@ -1,5 +1,12 @@
-# Changelog
+## 0.5.8 — 2026-12-13
 
+- **`partial` 的单位统一为行（ADR-108 D1，db-postgres 0.1.11）**：上一轮 PG 报 `applied`=语句数、`unit:"statements"`，SQLite 报 `applied`=行数、`unit:"rows"`——同一字段两个单位，agent 拿它核对会算错。现在 PG 的 `applied` 是已完成语句的 `CommandComplete` 行数之和、`unit:"rows"`，另加可选 `statements` 保留"执行到第几条"。真 PG 三形态与库内行数逐条对账一致。
+- **MySQL 仍不给 `partial`，但把原因写进契约（ADR-108「被否决的方案」，docs/03 §3.2.2）**：`go-sql-driver/mysql@v1.9.3` 的 `mysqlConn.Exec`（connection.go:340）失败时 `return nil, markBadConn(err)`，逐条 `affectedRows` 只在未导出的 `mc.result` 里、`*mysqlResult` 仅成功路径返回。重跑一遍去数会二次写入，反射读私有字段依赖上游实现——两条都不做。要精确读数请拆成独立 `db.write`。
+- **动词拼错不再被 unknown flag 盖住（ADR-108 D2，宿主）**：`loom db qery --max-rows 3` 会被 cobra 先报 `unknown flag: --max-rows`，于是"能力名拼错"的修正位根本没机会执行，hint 把 agent 引向换 flag。现在按命令树重走参数（`unknownVerb`：子命令往下走，flag 连同 `--k v` 的值一起跳过），第一个不是子命令的词即拼错的动词，修正位指向能力名 + 该能力的 `expected.commands`。
+- **配置坏掉时不再补"子命令不存在"（ADR-108 D3，宿主）**：config 解析失败 → 命令树为空 → 任何能力名都"不存在"；此时补动词 hint 等于把根因（配置不可用）降级成手误。`CONFIG_INVALID` 信封现在只留配置原文。
+- **`file.chmod --mode 600` 直接可用（ADR-108 D4，file-sftp 0.3.3）**：旧口径只收十进制 0..511，`600` 被当成十进制 600 拒掉、必须写 384。现在按 chmod 惯例读八进制（600→0o600、644→0o644、0755→0o755），含 8/9 的数字（384、493）或 `0o` 前缀按字面进制，统一校验到 0..0777；入参 schema 上限放宽到 7777 并在 description 写明。
+- **MySQL 多语句查询不再自带两条假警告（ADR-108 D5，db-mysql 0.1.10）**：ADR-095 实现的 `result_set_count` / `result_sets` 一直没进 manifest 的 `output_schemas`，宿主把**已声明的成功字段**判成未声明键。补进 schema 后成功路径 warnings 归零。
+- 真后端读数见 `docs/09-acceptance.md` §8.72。
 ## 0.5.7 — 2026-12-12
 
 - **PG 的 `partial.rolled_back` 改成按服务端事务语义算（ADR-107 D1，db-postgres 0.1.10）**：0.5.6 用 `PgConn().TxStatus()` 判定，但 PG 把一条 Query 里的多条语句放在**同一个隐式事务**里执行，报错后整批回滚、状态又回到 `'I'`——于是真 PG 16.4 上 `INSERT 1; INSERT 1`（无 BEGIN）失败时信封说 `rolled_back:false`，而库里是 0 行。现在只认服务端确实回过 `COMMIT`：`rolled_back = !(results 里出现过 COMMIT)`，`applied`/`rows` 只统计非事务控制语句。真库三种形态实测：显式事务失败 → `true`/`count=0`；隐式多语句失败 → `true`/`count=0`；`INSERT;COMMIT;INSERT` 失败 → `false`/`count=1`。判定抽成纯函数 `summarizeCompleted` 并被 `TestSummarizeCompleted` 锁住。
@@ -903,3 +910,4 @@
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
+

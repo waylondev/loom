@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.9"
+	version    = "0.1.10"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -617,7 +617,9 @@ func manifestJSON() manifest {
 					"row_count": { "type": "integer" },
 						"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 						"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
-						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" }
+						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" },
+						"result_set_count": { "type": "integer", "description": "多语句时结果集总数（≥2 才出现；首组在顶层 columns/rows）（ADR-095）" },
+						"result_sets": { "type": "array", "items": { "type": "object" }, "description": "第 2..n 组结果集（结构同顶层：columns/column_types/rows/row_count/truncated）；单语句时不出现（ADR-095）" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),

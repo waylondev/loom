@@ -132,6 +132,46 @@ func TestNoHintWhenNoActionableFix(t *testing.T) {
 	}
 }
 
+// 动词拼错 + 子命令的 flag：cobra 先炸 unknown flag，但根因是能力名不存在。
+// 修正位必须指向能力名（否则 agent 会去换 flag，越改越远，ADR-108）。
+func TestHintUnknownVerbWinsOverUnknownFlag(t *testing.T) {
+	home := hintHome(t)
+	out, code := runCLI("--home", home, "db", "qery", "--max-rows", "3", "--instance", "app")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	hint, _ := e["hint"].(string)
+	if !strings.Contains(hint, "qery") || !strings.Contains(hint, "query") {
+		t.Fatalf("hint 应指向能力名 query: %q", hint)
+	}
+	exp, _ := e["expected"].(map[string]any)
+	if exp["command"] != "query" || exp["given"] != "qery" {
+		t.Fatalf("expected 应带能力名修正位: %#v", e["expected"])
+	}
+}
+
+// 配置解析失败时命令树为空，任何能力名都"不存在"：此时补"子命令拼错"
+// 等于把根因降级成手误，必须保持无 hint（ADR-108）。
+func TestNoVerbHintWhenConfigBroken(t *testing.T) {
+	home := hintHome(t)
+	bad := filepath.Join(home, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("version: 1\ninstances: {\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runCLI("--home", home, "--config", bad, "db", "qery")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	if e["code"] != "CONFIG_INVALID" {
+		t.Fatalf("code=%v want CONFIG_INVALID: %s", e["code"], out)
+	}
+	if _, ok := e["hint"]; ok {
+		t.Fatalf("配置坏掉时不该补子命令 hint: %s", out)
+	}
+}
+
 // stderr 不得复述错误：成功与失败路径都只留信封（配合 §3 的"脏 stderr"口径）。
 func TestFailureKeepsStderrClean(t *testing.T) {
 	home := hintHome(t)

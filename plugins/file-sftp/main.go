@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ import (
 const (
 	kind       = "file"
 	driver     = "sftp"
-	version    = "0.3.2"
+	version    = "0.3.3"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -321,6 +322,69 @@ func int64Param(params map[string]any, key string) int64 {
 	}
 }
 
+// fileModeParam 解析权限位（ADR-108）。
+//
+// 老口径只收十进制 0..511，于是 `--mode 600`（人写八进制的自然写法）被当成
+// 十进制 600 拒掉，必须写 384 才过——把"权限位是八进制"这件行业常识丢给了调用方。
+// 现在的读法按 chmod 的通行惯例：**数字默认按八进制读**（600→0o600、644→0o644、
+// 0755→0o755）；数字里出现 8/9（384、493）或显式 `0o` 前缀时按字面进制，
+// 这样十进制写法仍可用。两种写法最终都必须在 0..0777 之内。
+func fileModeParam(params map[string]any, key string) (int64, bool) {
+	var s string
+	switch t := params[key].(type) {
+	case string:
+		s = strings.TrimSpace(t)
+	case int64:
+		s = strconv.FormatInt(t, 10)
+	case int:
+		s = strconv.Itoa(t)
+	case float64:
+		s = strconv.FormatInt(int64(t), 10)
+	default:
+		return 0, false
+	}
+	if s == "" {
+		return 0, false
+	}
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	base := 8
+	switch {
+	case strings.HasPrefix(s, "0o"), strings.HasPrefix(s, "0O"):
+		base, s = 8, s[2:]
+	case strings.HasPrefix(s, "0d"), strings.HasPrefix(s, "0D"):
+		base, s = 10, s[2:]
+	case !octalDigits(s):
+		base = 10
+	}
+	v, err := strconv.ParseInt(s, base, 64)
+	if err != nil {
+		return 0, false
+	}
+	if neg {
+		v = -v
+	}
+	if v < 0 || v > 0o777 {
+		return 0, false
+	}
+	return v, true
+}
+
+// octalDigits 判断"整串都是八进制数字"（权限位最多 4 位：0777）。
+func octalDigits(s string) bool {
+	if s == "" || len(s) > 4 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '7' {
+			return false
+		}
+	}
+	return true
+}
+
 // list 列目录。
 func (i *impl) list(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	p := strParam(params, "path")
@@ -535,15 +599,16 @@ func (i *impl) mkdir(ctx context.Context, instanceID string, params map[string]a
 	return map[string]any{}, nil
 }
 
-// chmod 改权限位（只接受 0..0777）。
+// chmod 改权限位。
 func (i *impl) chmod(ctx context.Context, instanceID string, params map[string]any) (any, error) {
 	p := strParam(params, "path")
 	if p == "" {
 		return nil, types.E(types.ErrBadArgument, "path 必须提供")
 	}
-	mode := int64Param(params, "mode")
-	if mode < 0 || mode > 0o777 {
-		return nil, types.E(types.ErrBadArgument, "mode 必须是 0..0777 的八进制整数")
+	mode, ok := fileModeParam(params, "mode")
+	if !ok || mode < 0 || mode > 0o777 {
+		return nil, types.E(types.ErrBadArgument,
+			"mode 必须是权限位：八进制直接写 600 / 644 / 0755（600 等于十进制 384），或写十进制 0..511")
 	}
 	c, err := i.get(instanceID)
 	if err != nil {
@@ -690,7 +755,7 @@ func manifestJSON() manifest {
 				"required": ["path", "mode"],
 				"properties": {
 					"path": { "type": "string" },
-					"mode": { "type": "integer", "minimum": 0, "maximum": 511, "description": "权限位（八进制，如 644 写作十进制 420）" }
+					"mode": { "type": "integer", "minimum": 0, "maximum": 7777, "description": "权限位：按八进制自然写法直接给 600 / 644 / 0755（600 即十进制的 384）；含 8/9 的数字按十进制读" }
 				},
 				"additionalProperties": false
 			}`),

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.10"
+	version    = "0.1.11"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -433,9 +433,9 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 			if statements > 0 {
 				pe := types.FromError(queryErr("write", err))
 				return nil, types.EPartial(pe.Code, pe.Message, map[string]any{
-					"applied":     statements,
-					"unit":        "statements",
-					"rows":        int(rows),
+					"applied":     int(rows),
+					"unit":        "rows",
+					"statements":  statements,
 					"rolled_back": !committed,
 				})
 			}

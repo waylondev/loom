@@ -2915,3 +2915,42 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 
 **门禁**：`go test ./...`、`go test -C sdk ./...`、`go test -C plugins/db-postgres ./...`（含新增
 `TestSummarizeCompleted`）、`go test -C plugins/db-mysql ./...`、`go vet ./...`、`gofmt -l` 全绿。
+
+### 8.72 复测第三轮：partial 单位、MySQL 多语句假警告、两类 hint、chmod 八进制（ADR-108，0.5.8）
+
+- 平台：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 被测 `dist2/loom` 0.5.8 + 插件同源构建
+  （db-postgres 0.1.11 / db-mysql 0.1.10 / file-sftp 0.3.3）
+- 后端：PostgreSQL 16.4 `:5433`、MySQL 8.0.40 `:3310`、Redis 7.2.5 `:6390`、MongoDB `:27018`、
+  Kafka 3.7 KRaft `:9092`（本轮全部重新起；MySQL/Mongo/Kafka 换了新数据目录，见"环境前提"）
+- 目的：0.5.7 复测报出的六条里，五条在本轮修掉并逐条验，第六条（MySQL `partial`）是驱动边界，
+  按"取不到就不填"留在契约里（ADR-108「被否决的方案」）。
+
+| 用例 | 结果 |
+|---|---|
+| PG 显式事务半批 `BEGIN; INSERT 9400; INSERT 9400; COMMIT;` | `partial:{"applied":1,"unit":"rows","statements":1,"rolled_back":true}`；`count(*)=0` ✅ |
+| PG 隐式多语句 `INSERT 9500; INSERT 9500` | 同上 `applied:1 / rolled_back:true`；`count(*)=0` ✅ |
+| PG 4 语句批（第 3 条撞主键） | `applied:2 / statements:2 / rolled_back:true`；库里一行没剩 ✅ |
+| SQLite 显式事务失败 | `partial:{"applied":1,"unit":"rows","rolled_back":true}`；`count(*)=0` ✅ |
+| SQLite 隐式批失败 | `applied:1 / rolled_back:false`；`count(*)=1` ✅（单位与 PG 一致，改成 rows 后无回归） |
+| MySQL 多语句查询 `select 1 a; select 2 b` | `warnings:[]`、`result_set_count:2`、`result_sets:[{columns:["b"],rows:[[2]]}]`——**修前每次成功都自带两条"未声明键"假警告** |
+| MySQL 失败批 `INSERT 8001; INSERT 8001` | `GENERIC/1` + `Error 1062 (23000)`，**无 `partial`**（驱动不回中途计数，ADR-108 已写进契约）；`count(*)=1`（未二次写入） |
+| `loom db qery --max-rows 3` | `BAD_ARGUMENT/2`，hint `qery 不是 db 下的子命令；最接近的是 query`，`expected.command:"query"`——**修前 hint 指向 `--max-rows`** |
+| 配置坏掉 `--config bad.yaml db query` | `CONFIG_INVALID/2`，无 `hint`（不再把根因降级成"子命令不存在"） |
+| `file chmod --mode 600` | 入参校验通过（直接进连接层；本轮无 sshd，见缺口）|
+| `chmod` 真协议（进程内 SFTP 服务器） | `mode=600` 与 `mode=384` 两种入参都把权限位改成 `0o600`，`stat` 回 `mode:384` ✅ |
+
+**缺口（如实标注，不伪造）**
+
+- Oracle 仍无真实实例。
+- 本轮云主机的 sshd（`:2222`）与 `/tmp` 夹具在环境重置后不在了，`file.chmod` 的真线协议证据来自
+  插件单测里的进程内 SFTP 服务器（`TestStructureOpsOnRealServer`，两种入参各跑一遍）；
+  宿主二进制层面的 `--mode 600` 只验到"通过入参校验"，未跑真 sshd。
+
+**环境前提（不是缺陷）**
+
+- 本轮 MySQL / MongoDB / Kafka 的旧数据目录被残留锁占用（`ibdata1` error 11 / `mongod.lock` /
+  KRaft 未格式化），改用新数据目录 + 重新 `kafka-storage format` 后正常；这是测试环境状态，不是 loom 行为。
+
+**门禁**：`go test ./...`（`internal/cli` 135.9s，含新增 `TestHintUnknownVerbWinsOverUnknownFlag` /
+`TestNoVerbHintWhenConfigBroken` / `TestFileModeParam`）、`go test -C sdk ./...`、三个插件各自
+`go test ./...`、`go vet ./...` 全绿。

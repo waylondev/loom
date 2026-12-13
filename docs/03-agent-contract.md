@@ -243,14 +243,18 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 
 | 字段 | 类型 | 语义 |
 | --- | --- | --- |
-| `error.partial.applied` | number | 失败前已经生效的量（行数或语句数，由 `unit` 决定） |
-| `error.partial.unit` | string | `"rows"`（`db:file` 用 `total_changes()` 差值）或 `"statements"`（`db:postgres` 已完成的 `CommandComplete` 条数） |
+| `error.partial.applied` | number | 失败前已经生效的量，**单位统一为行**（`unit:"rows"`，ADR-108） |
+| `error.partial.unit` | string | 恒为 `"rows"`：`db:file` 用 `total_changes()` 差值，`db:postgres` 用已完成语句的 `CommandComplete` 行数之和 |
+| `error.partial.statements` | number | 可选：已完成（非事务控制）语句条数，辅助判断"执行到第几条"（仅 `db:postgres` 给） |
 | `error.partial.rolled_back` | boolean | 失败前改掉的那些**是否已不在库里**：`true` = 这批改动没留下（未提交事务回滚，或 PG 隐式事务整批回滚）；`false` = 已完成语句已经落库。SQLite 用 `ROLLBACK` 探测，**PG 以服务端是否回过 `COMMIT` 为准**（`TxStatus()` 会把"隐式事务已回滚"误读成"已提交"，ADR-107） |
 
 约定：
 
 - **只在确实产生副作用时出现**；单语句失败、或驱动拿不到已应用计数（mysql / oracle）时**整体省略**——
-  "取不到"不等于"0 条"，不造数。
+  "取不到"不等于"0 条"，不造数。MySQL 侧的原因是驱动本身：`go-sql-driver/mysql` 的
+  `Conn.Exec` 在 multiStatements 中途失败时 `return nil, err`，逐条 `affectedRows` 只
+  留在未导出的 `mc.result` 里（重跑一遍去数会二次写入，反射读私有字段则依赖实现细节）。
+  要精确读数请**拆成独立 `db.write` 调用**，每条自己给自己报 `ok`/`affected`。
 - 它**不是事务**：loom 不替调用方切分语句、不替调用方包事务（AGENTS §2.4 / ADR-029）。
   要原子性请在同一 `db.write` 里显式写 `BEGIN … COMMIT`。
 - 兼容新增：不递增 `envelope_version`；agent 读到 `partial` 就知道"这次失败已经留下痕迹"，不要盲目重放整批。

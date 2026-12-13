@@ -75,7 +75,9 @@ func RunWith(ctx context.Context, args []string, out, errOut io.Writer) int {
 			env := execFailure(root, args, treeErr, err)
 			// 已给出根因级修正位（如插件缺失的 expected.drivers）时不再被
 			// "子命令不存在"的通用提示覆盖：通用提示会把根因降级成手误。
-			if env != nil && env.Error != nil && env.Error.Hint == "" {
+			// 配置解析失败（命令树为空）时同理：此时任何能力名都会"不存在"，
+			// 补"子命令拼错"会让 agent 去改调用名，而根因是配置（ADR-108）。
+			if env != nil && env.Error != nil && env.Error.Hint == "" && treeErr == nil {
 				applyArgHint(root, args, err, env)
 			}
 			envelope.Emit(env)
@@ -248,6 +250,14 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 	}
 	msg := err.Error()
 
+	// 先判"动词拼错"：`loom db qery --max-rows 3` 在 cobra 里会先炸成
+	// `unknown flag: --max-rows`（群组命令不认识子命令的 flag），真实错误却是
+	// 子命令名不存在。只给 flag 提示会把 agent 引向"换个 flag"，越改越远（ADR-108）。
+	if given, parent, ok := unknownVerb(root, args); ok {
+		applyVerbHint(parent, given, env)
+		return
+	}
+
 	if given, ok := strings.CutPrefix(msg, "unknown flag: "); ok {
 		given = strings.TrimSpace(given)
 		flags := knownFlags(root, args)
@@ -269,29 +279,84 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 		if ferr != nil || c == nil {
 			c = root
 		}
-		var names []string
-		for _, sub := range c.Commands() {
-			if sub.Hidden || sub.Name() == "help" {
-				continue
-			}
-			names = append(names, sub.Name())
-		}
-		sort.Strings(names)
-		if best, ok := nearestMatch(given, names); ok {
-			env.WithHint(fmt.Sprintf("子命令 %s 不存在；最接近的是 %s", given, best),
-				map[string]any{"given": given, "command": best, "commands": names})
-			return
-		}
-		// 唯一前缀：`loom db q` → `query`。这是**纯结构规则**，不维护任何别名表——
-		// 命令树就是能力名（db.query → `loom db query`），别名会让宿主变胖且要长期维护。
-		if uniq := uniquePrefix(given, names); uniq != "" {
-			env.WithHint(fmt.Sprintf("子命令 %s 不存在；你是不是指 %s（唯一前缀匹配）", given, uniq),
-				map[string]any{"given": given, "command": uniq, "commands": names})
-			return
-		}
-		env.WithHint(fmt.Sprintf("子命令 %s 不存在；本层可用子命令见 expected.commands", given),
-			map[string]any{"given": given, "commands": names})
+		applyVerbHint(c, given, env)
 	}
+}
+
+// applyVerbHint 为"子命令/能力名不存在"补机器可读修正位：候选清单 + 最近匹配。
+//
+// 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
+// 编辑距离最近（`qery` → `query`）；唯一前缀（`q` → `query`）。
+func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
+	var names []string
+	for _, sub := range c.Commands() {
+		if sub.Hidden || sub.Name() == "help" {
+			continue
+		}
+		names = append(names, sub.Name())
+	}
+	sort.Strings(names)
+	kind := ""
+	if f := strings.Fields(strings.TrimPrefix(c.CommandPath(), c.Root().Name())); len(f) > 0 {
+		kind = strings.Join(f, ".")
+	}
+	where := "本层"
+	if kind != "" {
+		where = kind
+	}
+
+	if best, ok := nearestMatch(given, names); ok {
+		env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；最接近的是 %s", given, where, best),
+			map[string]any{"given": given, "command": best, "commands": names})
+		return
+	}
+	if uniq := uniquePrefix(given, names); uniq != "" {
+		env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；你是不是指 %s（唯一前缀匹配）", given, where, uniq),
+			map[string]any{"given": given, "command": uniq, "commands": names})
+		return
+	}
+	env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；可用子命令见 expected.commands", given, where),
+		map[string]any{"given": given, "commands": names})
+}
+
+// unknownVerb 在参数序列里找出"第一个无法匹配命令树的词"。
+//
+// 为什么需要它：cobra 只认当前命令自己的 flag 集，`loom db qery --max-rows 3`
+// 会在解析 flag 时先失败（--max-rows 属于 db query，不属于群组 db），于是
+// RunE 里那段"能力名拼错"的修正位根本没机会跑起来。这里用命令树本身重走一遍
+// 参数：认识的子命令往下走，flag 连同它的值（`--flag value` 形态）一起跳过，
+// 第一个既不是子命令、也不像 flag 值的词就是拼错的动词。
+func unknownVerb(root *cobra.Command, args []string) (string, *cobra.Command, bool) {
+	cur := root
+	eatValue := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if eatValue {
+			eatValue = false
+			continue
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			// `--name=value` 自带值；`--name value` 把下一个非 flag 词当值吃掉。
+			// 布尔 flag（`--help`、`--truncated`）同样被这条规则吞掉下一个词的风险很小：
+			// 命令树的入参全是值型 flag，布尔只出现在契约 flag（--truthy 一类）上。
+			if strings.HasPrefix(a, "--") && !strings.Contains(a, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				eatValue = true
+			}
+			continue
+		}
+		matched := false
+		for _, sub := range cur.Commands() {
+			if sub.Name() == a {
+				cur = sub
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return a, cur, true
+		}
+	}
+	return "", cur, false
 }
 
 // knownFlags 收集目标命令可用的一级 flag（本地 + 继承），形如 `--max-rows`。

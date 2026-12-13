@@ -2015,3 +2015,51 @@ mosquitto@1883、OpenSSH sshd@2222），**两处只有真后端才暴露的缺�
 root 之外 → `PATH_VIOLATION`）。
 
 验收读数见 `docs/09-acceptance.md` §8.71。
+
+### ADR-108 复测第三轮：partial 单位统一、误导性 hint 两处、权限位按八进制惯例（0.5.8，2026-12-13）
+
+**背景**：0.5.7 的复测报告在本机真后端上逐条重跑后，报出六处问题。其中一处（MySQL 失败批
+没有 `partial`）经查是**驱动边界**而不是本项目的取舍，其余五处都是"承诺与兑现之间的缝"。
+
+**决定**：
+
+- **D1（`db:postgres` 0.1.11 + `docs/03`）`partial` 的单位统一为行。**
+  上一轮 PG 报 `applied`=语句数、`unit:"statements"`，SQLite 报 `applied`=行数、`unit:"rows"`——
+  同一个字段在两个驱动里单位不同，agent 拿它做核对会算错。现在 PG 的 `applied` 改成
+  `summarizeCompleted` 里的**行数之和**、`unit:"rows"`，另加可选的 `statements` 条数
+  保留"执行到第几条"这一信息；SQLite 不变。
+- **D2（宿主 `internal/cli`）动词拼错优先于 unknown flag。**
+  `loom db qery --max-rows 3` 会被 cobra 先报成 `unknown flag: --max-rows`（`--max-rows`
+  属于 `db query`，不属于群组 `db`），于是原本在 `group.RunE` 里那段"能力名拼错"的修正位
+  根本没机会执行，hint 把 agent 引向"换个 flag"。现在在 `applyArgHint` 里先按命令树
+  **重走一遍参数**（`unknownVerb`：认识的名字往下走，flag 连同 `--k v` 的值一起跳过），
+  第一个既不是子命令、也不像 flag 值的词就是拼错的动词，修正位指向能力名 + 该能力的
+  `expected.commands`。
+- **D3（宿主 `internal/cli`）配置坏掉时不再补"子命令不存在"。**
+  config 解析失败 → 命令树为空 → 任何能力名都会"不存在"，此时补动词 hint 等于把根因
+  （配置不可用）降级成手误。`applyArgHint` 现在只在 `treeErr == nil` 时执行。
+- **D4（`file:sftp` 0.3.3）`--mode` 按 chmod 惯例读八进制。**
+  旧口径只收十进制 0..511，`--mode 600` 被当成十进制 600 拒掉，必须写 384——把"权限位是
+  八进制"这件行业常识丢给调用方。现在 `fileModeParam` 默认按八进制解析（600→0o600、
+  644→0o644、0755→0o755），数字里含 8/9（384、493）或写 `0o` 前缀时按字面进制，
+  再统一校验到 0..0777；入参 schema 上限相应放宽到 7777，用法在 description 里写明。
+- **D5（`db:mysql` 0.1.10）`db.query` 的 `result_set_count` / `result_sets` 进 manifest 出参 schema。**
+  ADR-095 实现了多结果集，`docs/03` 也写了，但 manifest 的 `output_schemas` 没跟着加，
+  宿主于是把**已声明的成功字段**判成"未声明键"，每次多语句查询都自带两条假警告——
+  等于工具自己制造"信封不可信"。补进 schema 后成功路径 warnings 归零。
+
+**被否决的方案**：
+
+- **给 MySQL 编一个 `partial`**：`go-sql-driver/mysql@v1.9.3` 的
+  `mysqlConn.Exec`（connection.go:340）在失败时是 `return nil, mc.markBadConn(err)`，
+  逐条 `affectedRows` 只累积在**未导出**的 `mc.result`；`*mysqlResult` 仅在成功路径返回。
+  可靠拿到"执行到第几条"只有两条路：把语句串重跑一遍去数（二次写入，ADR-107 已否决），
+  或用反射/unsafe 读私有字段（依赖上游实现细节）。两条都违反"只报读数"。
+  因此 MySQL **继续省略 `partial`**，`docs/03` 里把驱动源码位置写清楚，并给出正确用法：
+  要精确读数就拆成独立 `db.write`。
+- **把 `partial.unit` 统一成 `statements`**：SQLite 的 `total_changes()` 只有行数，
+  统一到语句数就得在 SQLite 上编数字；统一到行数则三个 SQL 驱动都能如实报（MySQL 除外，
+  按上一条省略）。选 `rows`。
+
+**后果**：`partial` 在两个真后端（SQLite / PG）上单位一致、可与库内行数逐条对账；
+两类误导性 hint 消失；`file.chmod --mode 600` 直接可用；MySQL 多语句查询不再自带假警告。

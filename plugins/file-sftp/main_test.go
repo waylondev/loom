@@ -455,18 +455,21 @@ func TestStructureOpsOnRealServer(t *testing.T) {
 	}
 
 	// chmod 的语义依赖宿主 OS：Windows 上 POSIX 权限位不可用，只在类 Unix 上断言。
+	// 两种入参形态都要落到同一个权限位（ADR-108）：八进制 600 与十进制 384。
 	if runtime.GOOS != "windows" {
-		if _, err := i.Invoke(context.Background(), "demo", "file.chmod", map[string]any{
-			"path": ts.root + "/deep/b.txt", "mode": int64(0o600),
-		}); err != nil {
-			t.Fatalf("chmod: %v", err)
-		}
-		st, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": ts.root + "/deep/b.txt"})
-		if err != nil {
-			t.Fatalf("stat after chmod: %v", err)
-		}
-		if got := st.(map[string]any)["mode"].(int64); got != 0o600 {
-			t.Errorf("mode=%o (want 600)", got)
+		for _, in := range []int64{0o600, 600} {
+			if _, err := i.Invoke(context.Background(), "demo", "file.chmod", map[string]any{
+				"path": ts.root + "/deep/b.txt", "mode": in,
+			}); err != nil {
+				t.Fatalf("chmod(mode=%d): %v", in, err)
+			}
+			st, err := i.Invoke(context.Background(), "demo", "file.stat", map[string]any{"path": ts.root + "/deep/b.txt"})
+			if err != nil {
+				t.Fatalf("stat after chmod: %v", err)
+			}
+			if got := st.(map[string]any)["mode"].(int64); got != 0o600 {
+				t.Errorf("chmod(mode=%d) 后 mode=%o (want 600)", in, got)
+			}
 		}
 	}
 }
@@ -474,6 +477,36 @@ func TestStructureOpsOnRealServer(t *testing.T) {
 // TestRemotePrefix 纯函数：cwd → root 的三种关系各回到该有的前缀。
 // 这条逻辑是 v0.1.2 之后的真实修复点：SFTP 请求路径由服务端按**会话 cwd** 解释，
 // 而 root 是我们声明的边界——两者不必然相同（home 下的子目录 / chroot）。
+// TestFileModeParam 权限位的两种写法都要落到同一个值（ADR-108）：
+// 人写八进制的 600/644/0755，机器写十进制的 384/420/493。
+func TestFileModeParam(t *testing.T) {
+	cases := []struct {
+		in   any
+		want int64
+		ok   bool
+	}{
+		{int64(600), 0o600, true}, // 八进制自然写法（曾经被当成十进制 600 拒掉）
+		{int64(644), 0o644, true},
+		{int64(755), 0o755, true},
+		{int64(384), 0o600, true}, // 含 8 → 十进制
+		{int64(493), 0o755, true}, // 含 9 → 十进制
+		{"600", 0o600, true},      // JSON 字符串同义
+		{"0755", 0o755, true},
+		{"0o644", 0o644, true},
+		{float64(600), 0o600, true}, // JSON 数字统一是 float64
+		{int64(1000), 0, false},     // 越界
+		{"hello", 0, false},
+		{nil, 0, false},
+	}
+	for _, c := range cases {
+		got, ok := fileModeParam(map[string]any{"mode": c.in}, "mode")
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("fileModeParam(%#v)=(%o,%v) want (%o,%v)", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestRemotePrefix 覆盖 root 与会话 cwd 的四种关系。
 func TestRemotePrefix(t *testing.T) {
 	cases := []struct{ cwd, root, want string }{
 		{"/home/loom", "/home/loom/upload", "upload"}, // 真实服务端：home 下的子目录
