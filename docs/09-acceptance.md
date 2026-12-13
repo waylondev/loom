@@ -2954,3 +2954,23 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 **门禁**：`go test ./...`（`internal/cli` 135.9s，含新增 `TestHintUnknownVerbWinsOverUnknownFlag` /
 `TestNoVerbHintWhenConfigBroken` / `TestFileModeParam`）、`go test -C sdk ./...`、三个插件各自
 `go test ./...`、`go vet ./...` 全绿。
+
+### 8.73 复测第四轮：`-i` 的值不再被当成动词、message 与 hint 同源（ADR-109，0.5.9）
+
+- 平台：Windows 本地（amd64）· Go 1.26.12 · 被测 `dist2\loom.exe` 0.5.9 + `--home .\dist2\home`
+- 目的：0.5.8 的 D2 修出两处新问题（D-09 假 hint、D-10 message 与 hint 打架），本轮只动宿主。
+
+| 命令 | 0.5.8 | 0.5.9 |
+|---|---|---|
+| `db query -i pg --sql "select 1" --output yaml` | 附带 `hint:"pg 不是 db.query 下的子命令"`、`expected.commands:null` | 仅 `BAD_ARGUMENT/2` + `--output 本版本仅支持 json，收到 "yaml"`，无 hint/expected ✅ |
+| `db query -i pg --nope 1` | 同上假 hint | `unknown flag: --nope` + 指向 flag 的 hint（`expected.flags` 21 项）✅ |
+| `db query -i pg --sql "select 1" --max-rows abc` | 同上假 hint | 仅 `invalid argument "abc" for "--max-rows"`，无 hint/expected ✅ |
+| `db query --sql "select 1" --output yaml -i pg`（`-i` 换位） | 同上假 hint | 同第一条，无 hint/expected ✅ |
+| `db qery --max-rows 3` | `message:"unknown flag: --max-rows"` + hint 指向 query | `message:"unknown command \"qery\" for \"loom db\"（可用: aggregate pipeline query scan schema write）"` + 同向 hint/`expected.command:"query"` ✅ |
+
+**判定口径**：根因是动词时 message 与 hint 同源；根因不是动词时 message 保持原文（I4）。
+已识别的 flag 值（含 `-i pg` 短 flag 形态）不进动词判定，`--name=value` / `-i=pg` 自带值。
+
+**缺口**：本轮未在云主机真后端重跑；改动限于宿主参数解析，四类错误信封与后端无关。
+**门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 128.8s，含新增
+`TestInstanceValueNotTreatedAsVerb` / `TestVerbMessageMatchesHint`）全绿；`gofmt` 无新增。

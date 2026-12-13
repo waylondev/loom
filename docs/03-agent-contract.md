@@ -235,6 +235,13 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 - **命名建议只走两条纯结构规则**（ADR-096）：编辑距离最近、唯一前缀。宿主**不维护同义词/别名表**——
   命令树就是能力名（`db.query` → `loom db query`、`http.get` → `loom http get`）；
   因此 `db exec`、`http request --method` 这类"同义词幻觉"只会得到 `expected.commands` 全清单，不会被猜成某个具体命令。
+- **hint 只在根因可定位时出现**（ADR-109）：判定动作为"按命令树重走参数"，
+  flag 与它的值（含 `-i pg` 这类短 flag 形态）成对跳过，**已识别的 flag 值不参与动词判定**。
+  配置解析失败、或给不出可执行修正时，`hint` / `expected` 整体省略——不拿空心列表充数。
+- **message 与 hint 同源**（ADR-109）：根因是"动词名不存在"时，`error.message` 也写成
+  `unknown command "qery" for "loom db"（可用: …）`，不再保留 cobra 先撞上的
+  `unknown flag: --max-rows`。只读 `message` 的调用方拿到的因果必须与 `hint` 一致；
+  根因不是动词时 message 保持原文（I4）。
 
 ### 3.2.2 error.partial（失败前已经发生的事实，ADR-105）
 

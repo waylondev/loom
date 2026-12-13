@@ -119,6 +119,47 @@ func TestHintUnknownCapabilityListsCommands(t *testing.T) {
 	}
 }
 
+// 回归 D-09：带 -i <实例> 的解析期报错，不能把实例名当成"多余的子命令"。
+// 早些时候未知 flag 的识别只跳 `--flag value`，`-i app` 的 app 会被当成动词。
+func TestInstanceValueNotTreatedAsVerb(t *testing.T) {
+	home := hintHome(t)
+	cases := [][]string{
+		{"db", "query", "-i", "app", "--sql", "select 1", "--output", "yaml"},
+		{"db", "query", "-i", "app", "--nope", "1"},
+		{"db", "query", "--sql", "select 1", "--output", "yaml", "-i", "app"},
+		{"db", "query", "-i", "app", "--sql", "select 1", "--max-rows", "abc"},
+	}
+	for _, c := range cases {
+		out, code := runCLI(append([]string{"--home", home}, c...)...)
+		if code != 2 {
+			t.Fatalf("%v: want exit 2, got %d: %s", c, code, out)
+		}
+		e := errObj(t, out)
+		exp, hasExp := e["expected"].(map[string]any)
+		if hasExp && exp["given"] == "app" {
+			t.Fatalf("%v: 实例名 app 被当成动词: %s", c, out)
+		}
+		hint, _ := e["hint"].(string)
+		if strings.Contains(hint, "app 不是") || strings.Contains(hint, "不是 db.query 下的子命令") {
+			t.Fatalf("%v: 附带了针对实例名的假 hint: %s", c, out)
+		}
+	}
+}
+
+// D-10：动词拼错时 message 必须与 hint 同源（只读 message 的调用方也拿到根因）。
+func TestVerbMessageMatchesHint(t *testing.T) {
+	home := hintHome(t)
+	out, code := runCLI("--home", home, "db", "qery", "--max-rows", "3")
+	if code != 2 {
+		t.Fatalf("want exit 2, got %d: %s", code, out)
+	}
+	e := errObj(t, out)
+	msg, _ := e["message"].(string)
+	if !strings.Contains(msg, "qery") || strings.Contains(msg, "unknown flag") {
+		t.Fatalf("message 应与 hint 同源（动词根因）: %q", msg)
+	}
+}
+
 // 反向口径：给不出可执行修正时不得有 hint 键（保持"按需出现"的语义）。
 func TestNoHintWhenNoActionableFix(t *testing.T) {
 	home := hintHome(t)

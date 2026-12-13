@@ -253,7 +253,14 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 	// 先判"动词拼错"：`loom db qery --max-rows 3` 在 cobra 里会先炸成
 	// `unknown flag: --max-rows`（群组命令不认识子命令的 flag），真实错误却是
 	// 子命令名不存在。只给 flag 提示会把 agent 引向"换个 flag"，越改越远（ADR-108）。
+	//
+	// message 也要同源（ADR-109）：只读 message 的调用方同样在错误因果上——cobra 的
+	// `unknown flag` 是**后果**，根因是动词名。已经报 unknown command 的路径不动
+	// （cobra 那句话本身就是根因）。
 	if given, parent, ok := unknownVerb(root, args); ok {
+		if _, isUnknownCmd := strings.CutPrefix(msg, "unknown command "); !isUnknownCmd {
+			env.Error.Message = verbMessage(parent, given)
+		}
 		applyVerbHint(parent, given, env)
 		return
 	}
@@ -283,11 +290,18 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 	}
 }
 
-// applyVerbHint 为"子命令/能力名不存在"补机器可读修正位：候选清单 + 最近匹配。
-//
-// 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
-// 编辑距离最近（`qery` → `query`）；唯一前缀（`q` → `query`）。
-func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
+// verbMessage 是"子命令/能力名不存在"的根因文案（message 与 hint 同源，ADR-109）。
+func verbMessage(c *cobra.Command, given string) string {
+	names := childNames(c)
+	avail := "（本层没有可用子命令）"
+	if len(names) > 0 {
+		avail = fmt.Sprintf("（可用: %s）", strings.Join(names, " "))
+	}
+	return fmt.Sprintf("unknown command %q for %q%s", given, c.CommandPath(), avail)
+}
+
+// childNames 列出本层可见子命令（按名字排序，供 hint/msg 共用）。
+func childNames(c *cobra.Command) []string {
 	var names []string
 	for _, sub := range c.Commands() {
 		if sub.Hidden || sub.Name() == "help" {
@@ -296,6 +310,15 @@ func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
 		names = append(names, sub.Name())
 	}
 	sort.Strings(names)
+	return names
+}
+
+// applyVerbHint 为"子命令/能力名不存在"补机器可读修正位：候选清单 + 最近匹配。
+//
+// 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
+// 编辑距离最近（`qery` → `query`）；唯一前缀（`q` → `query`）。
+func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
+	names := childNames(c)
 	kind := ""
 	if f := strings.Fields(strings.TrimPrefix(c.CommandPath(), c.Root().Name())); len(f) > 0 {
 		kind = strings.Join(f, ".")
@@ -324,8 +347,14 @@ func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
 // 为什么需要它：cobra 只认当前命令自己的 flag 集，`loom db qery --max-rows 3`
 // 会在解析 flag 时先失败（--max-rows 属于 db query，不属于群组 db），于是
 // RunE 里那段"能力名拼错"的修正位根本没机会跑起来。这里用命令树本身重走一遍
-// 参数：认识的子命令往下走，flag 连同它的值（`--flag value` 形态）一起跳过，
-// 第一个既不是子命令、也不像 flag 值的词就是拼错的动词。
+// 参数：认识的子命令往下走，flag 连同它的值一起跳过，第一个既不是子命令、
+// 也不是 flag 值的词才是拼错的动词。
+//
+// 值要按"这个 flag 到底吃不吃值"来判断，不能只看有没有 `--` 前缀：
+// `-i pg` 里的 pg 是 --instance 的值，早先只跳 `--flag value` 的版本会把 pg
+// 当成"多余的子命令"，于是任何解析期报错（`--output yaml`、未知 flag、
+// 类型转换失败）都附带一句"pg 不是 db.query 下的子命令"，还指向 commands:null
+// （ADR-109 的 D-09 回归）。布尔 flag 不吃值；查不到的未知 flag 按值型处理。
 func unknownVerb(root *cobra.Command, args []string) (string, *cobra.Command, bool) {
 	cur := root
 	eatValue := false
@@ -336,10 +365,11 @@ func unknownVerb(root *cobra.Command, args []string) (string, *cobra.Command, bo
 			continue
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
-			// `--name=value` 自带值；`--name value` 把下一个非 flag 词当值吃掉。
-			// 布尔 flag（`--help`、`--truncated`）同样被这条规则吞掉下一个词的风险很小：
-			// 命令树的入参全是值型 flag，布尔只出现在契约 flag（--truthy 一类）上。
-			if strings.HasPrefix(a, "--") && !strings.Contains(a, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			// `--name=value` / `-i=pg` 自带值，不占下一个词。
+			if strings.Contains(a, "=") {
+				continue
+			}
+			if takesValue(cur, a) && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				eatValue = true
 			}
 			continue
@@ -357,6 +387,34 @@ func unknownVerb(root *cobra.Command, args []string) (string, *cobra.Command, bo
 		}
 	}
 	return "", cur, false
+}
+
+// takesValue 判断一个 flag 词是否需要一个独立的值。
+//
+// 认识的 flag 看 pflag 的类型与 `NoOptDefVal`（布尔/带默认值的不吃值）；
+// 不认识的 flag 不能假定它是布尔——`--max-rows 3` 这种形态里 3 就是它的值。
+func takesValue(c *cobra.Command, token string) bool {
+	name := strings.TrimLeft(token, "-")
+	var f *pflag.Flag
+	for _, fs := range []*pflag.FlagSet{c.Flags(), c.InheritedFlags(), c.Root().PersistentFlags()} {
+		if fs == nil {
+			continue
+		}
+		if f = fs.Lookup(name); f == nil && len(name) == 1 {
+			// pflag 的 ShorthandLookup 对多字符名直接 panic，只在一字符时用。
+			f = fs.ShorthandLookup(name)
+		}
+		if f != nil {
+			break
+		}
+	}
+	if f == nil {
+		return true
+	}
+	if f.NoOptDefVal != "" {
+		return false
+	}
+	return f.Value.Type() != "bool"
 }
 
 // knownFlags 收集目标命令可用的一级 flag（本地 + 继承），形如 `--max-rows`。

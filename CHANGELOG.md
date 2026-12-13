@@ -1,3 +1,9 @@
+## 0.5.9 — 2026-12-13
+
+- **带 `-i <实例>` 的解析期报错不再冒出假 hint（ADR-109 D6，宿主）**：0.5.8 为"按命令树重走参数"只跳了 `--flag value`，`-i` 的短 flag 值没被吃掉，实例名 `pg` 被当成"多余的子命令"，于是 `--output yaml`、未知 flag、`--max-rows abc`、`-i` 换位置这四类日常错误都附带 `hint:"pg 不是 db.query 下的子命令"` 且 `expected.commands:null`。现在 `unknownVerb` 按"这个 flag 吃不吃值"成对跳过（`takesValue` 查 Flags/InheritedFlags/根 PersistentFlags，布尔与 `NoOptDefVal` 不吃值，未知 flag 按值型处理），已识别的 flag 值不参与动词判定。
+- **动词拼错时 `error.message` 与 `hint` 同源（ADR-109 D7，宿主）**：`db qery --max-rows 3` 的 message 长期是 cobra 的 `unknown flag: --max-rows`，而 hint 已指向 `qery → query`。现在根因是动词时 message 改写为 `unknown command "qery" for "loom db"（可用: …）`；根因不是动词时保持原文（I4）。
+- 仅宿主改动，插件不变。读数见 `docs/09-acceptance.md` §8.73。
+
 ## 0.5.8 — 2026-12-13
 
 - **`partial` 的单位统一为行（ADR-108 D1，db-postgres 0.1.11）**：上一轮 PG 报 `applied`=语句数、`unit:"statements"`，SQLite 报 `applied`=行数、`unit:"rows"`——同一字段两个单位，agent 拿它核对会算错。现在 PG 的 `applied` 是已完成语句的 `CommandComplete` 行数之和、`unit:"rows"`，另加可选 `statements` 保留"执行到第几条"。真 PG 三形态与库内行数逐条对账一致。

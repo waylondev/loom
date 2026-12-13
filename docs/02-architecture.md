@@ -2063,3 +2063,43 @@ root 之外 → `PATH_VIOLATION`）。
 
 **后果**：`partial` 在两个真后端（SQLite / PG）上单位一致、可与库内行数逐条对账；
 两类误导性 hint 消失；`file.chmod --mode 600` 直接可用；MySQL 多语句查询不再自带假警告。
+
+### ADR-109 复测第四轮：`-i` 的值不再被当成动词、message 与 hint 同源（0.5.9，2026-12-13）
+
+**背景**：0.5.8 的 D2 修好了"拼错动词丢建议"，但顺手引入两处新问题（复测报告 D-09 / D-10）：
+
+- 只要命令带 `-i <实例>` 且在解析期报错，信封会多出
+  `hint: "pg 不是 db.query 下的子命令"` + `expected.commands: null`。
+  根因是 `unknownVerb` 重走参数时只跳 `--flag value`：`-i` 是短 flag，它的值 `pg`
+  没被吃掉，成了"第一个不像 flag 值的词"，于是实例名被当成多余的位置参数。
+  触发面覆盖 `--output yaml`、未知 flag、`--max-rows abc` 等**所有解析期错误**，
+  频次远高于它要修的"动词拼错"。
+- 动词拼错时 `hint` 已指向 `qery → query`，`error.message` 却还是 cobra 的
+  `unknown flag: --max-rows`——只读 message 的调用方拿到的是后果，不是根因。
+
+**决定**：
+
+- **D6（宿主 `internal/cli`）`unknownVerb` 按"这个 flag 吃不吃值"成对跳过。**
+  新增 `takesValue`：认识的 flag 查 `Flags`/`InheritedFlags`/根 `PersistentFlags`，
+  短名只在长度为 1 时用 `ShorthandLookup`（pflag 对多字符短名直接 panic）；
+  布尔或带 `NoOptDefVal` 的不吃值，查不到的未知 flag 按值型处理（`--max-rows 3` 里的 3
+  是它的值）。`--name=value` / `-i=pg` 自带值。已识别的 flag 值从此不参与动词判定。
+- **D7（宿主 `internal/cli`）动词根因时 message 与 hint 同源。**
+  `applyArgHint` 在"未知动词优先"分支里，若原 message 不是 cobra 的 `unknown command`
+  （即先撞上了 flag/取值错误），把 `error.message` 改写为本命令树的根因文案
+  `unknown command "qery" for "loom db"（可用: …）`，与 `hint`/`expected` 指同一件事。
+  根因不是动词时 message 保持原文（I4 不变）。
+
+**被否决的方案**：
+
+- **只在 `expected.commands` 非空时才发 hint**：能消掉 `commands:null` 的悬空指针，
+  但 `pg 不是 db.query 下的子命令` 这句错误诊断仍在，agent 还是会去改命令名。
+  治标不治本——判定本身错在把 flag 值当位置参数，必须修判定。
+- **解析期错误一律不改写 message**：与 I4 的"错误文本零加工"看似一致，但 I4 保护的是
+  **目标系统/驱动原文**；这里是宿主自己的参数解析，cobra 的 `unknown flag` 在"动词拼错"
+  场景下描述的是后果而非根因，保留它等于让 message 与 hint 互相打架。
+
+**后果**：带 `-i` 的四类解析期错误（`--output` 非法、未知 flag、类型转换失败、`-i` 换位置）
+信封里只剩真实原因，没有假 hint、没有悬空 `commands`；`db qery --max-rows 3` 的
+message 与 hint 同源。插件无改动，仅宿主。
+
