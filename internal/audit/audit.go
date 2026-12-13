@@ -231,6 +231,47 @@ func (s *Store) Healthy() bool {
 	return s.ok && !s.lockMiss
 }
 
+// Pairing 统计"尝试事件 ↔ 结果事件"的配对（ADR-113）。
+//
+// 链校验只证明"没被改过"，不证明"一次调用有 invoke 就有 invoke_result"。
+// 并发下锁等待超限会让某条 invoke 被跳过（ADR-112），若结果仍写入，就留下孤儿
+// result：链仍 valid，但"一次调用一对记录"的不变式已破，按配对做统计的下游会静默算错。
+//
+// 返回 (attempt, result, unpaired)。attempt = invoke + write_invoke，
+// result = invoke_result + write_result。
+func (s *Store) Pairing() (int, int, int, error) {
+	f, err := os.Open(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, err
+	}
+	defer f.Close()
+	var attempt, result int
+	dec := json.NewDecoder(f)
+	for {
+		var r Record
+		if err := dec.Decode(&r); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return attempt, result, 0, fmt.Errorf("decode: %w", err)
+		}
+		switch r.Event {
+		case EventInvoke, EventWriteInvoke:
+			attempt++
+		case EventInvokeResult, EventWriteResult:
+			result++
+		}
+	}
+	unpaired := attempt - result
+	if unpaired < 0 {
+		unpaired = -unpaired
+	}
+	return attempt, result, unpaired, nil
+}
+
 // Verify 校验整条哈希链；返回 (记录数, 坏记录行号, 错误)。
 func (s *Store) Verify() (int, int, error) {
 	s.mu.Lock()

@@ -2240,3 +2240,50 @@ message 与 hint 同源。插件无改动，仅宿主。
 **后果**：并发不再按 1/3/7/15s 台阶串行；审计锁的代价被钉死在 ≤3s/条且可见；
 `--timeout` 真正只覆盖目标系统调用窗口；TIMEOUT 的 hint 不再把审计/回收误报成
 插件问题。R-1/R-2/R-3（截断自述、`config:` 自检）仍在插件层，本轮未动。
+
+### ADR-113 复测第七轮：超时不许穿"版本不匹配"的外衣（0.5.13，2026-12-13）
+
+**背景**：0.5.12 的并发修复在 hpvs_fs 上被确认生效，但 100 并发 / 极小窗口暴露出两类
+信封不诚实：
+
+1. `echo -i ec hi --timeout 20ms` 偶发（15 次 1 次）返回
+   `code=SDK_VERSION_MISMATCH, exit=4, message="...handshake failed: TIMEOUT: rpc call SdkVersion cancelled"`。
+   根因在 `internal/runtime/runtime.go` 的握手：`SdkVersion` 返回**任何**错误都直接映射
+   `ErrSdkVersionMismatch`，没先看底层是不是 ctx 结局。envelope 自相矛盾（message 写 TIMEOUT、
+   code 说版本不匹配），并给出"重装插件"的错误指引——与 D-09/D-10 同一类。
+2. 审计锁跳过一条 invoke 后，result 仍会写：链 valid，但"一次调用 = invoke + result 一对"
+   的不变式被打破（100 并发轮 15 条孤儿 result）。`audit verify` 只校验链，`doctor` 的
+   audit 检查只读进程内 `Healthy()`，事后都看不见。
+
+**决定**：
+
+- **握手错误先认账再归类**：新增 `sdkVersionErr(plugin, err)`——先看 `types.FromError(err)`
+  是否已带 `TIMEOUT`/`CANCELLED`，再看 `types.CtxCodeOf(err)` 是否裹着 ctx 结局；两者任一都
+  **原样透传**（message 保留 `rpc call SdkVersion cancelled…`，不前缀 `sdk version handshake failed`），
+  其余才落 `SDK_VERSION_MISMATCH`。信封侧因此自动拿到 `TIMEOUT/6` + `hint` + `expected.timeout`
+  （0.5.11 的 `attachTimeoutFact` 已覆盖）。
+- **跳过 attempt 就跳过 result**（`runInvoke`）：审计写 invoke 失败时不再写结果记录。
+  取舍是"整对消失"而不是"半对留着"——配对不变式比"尝试痕迹"更重要：孤儿 result 会让
+  按配对统计/回放的下游静默算错，而丢了一对记录至少计数自洽。
+- **配对成为可观测的第二条不变式**：`audit.Store.Pairing()` 数 `invoke|write_invoke` 与
+  `invoke_result|write_result`；`audit verify` 增加 `pairing{attempt,result,unpaired,balanced}`
+  并在不配对时给 warning（`valid` 仍只表示哈希链）；`doctor` 的 audit 检查改为读文件算配对，
+  `unpaired>0` 时 `ok:false` + 说明——这样"别的进程跳过过"在事后也看得见。
+- **`--timeout` 语义写明**：`--timeout` 只约束目标系统调用窗口；审计落盘不占窗口，墙钟最多
+  可多超约 6s（2×3s 锁等待）+ ≤2s 进程回收。帮助文案与 docs/03 都写明，避免 Agent 侧按 2s
+  设看门狗误杀。
+
+**被否决的方案**：
+
+- **"握手错误一律保留原码"**：`SDK_VERSION_MISMATCH` 对真正的版本不一致仍是正确分类；
+  全放开等于删掉这个码。
+- **补一条显式 `invoke_skipped` 记录**：跳过本来就发生在"拿不到锁"的时刻，写这条同样要锁，
+  等于把降级路径再押一次 3s；且链上多一种事件类型，收益只是"痕迹"，不如配对自洽。
+- **持久化"跳过计数"文件**：多一份需要加锁的状态去记录"没拿到锁"，自相矛盾；从审计文件
+  直接算配对是同一事实的唯一来源。
+- **压制 go-plugin/yamux 的 stderr 噪声**：stdout 才是契约（I1）；stderr 归库所有，
+  去改第三方日志等于给宿主加"日志过滤器"职责。改为在文档里说明 `2>&1` 可能看到库噪声。
+
+**后果**：极小窗口不再产出自相矛盾的信封码；审计"链 valid"与"配对完整"分开报告、都可事后
+核对；`--timeout` 的真实含义在帮助与契约里都有字。R-1/R-2/R-3、`--max-bytes` 默认不限仍在
+插件层/待拍板，本轮未动。

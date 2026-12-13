@@ -478,3 +478,17 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 | **Anthropic · Writing effective tools for agents** | [anthropic.com/engineering/writing-tools-for-agents](https://www.anthropic.com/engineering/writing-tools-for-agents) | 命名空间化（`kind.capability`）、返回有意义的上下文、`token` 效率（信封紧凑，`loom version` 实测 193 B）、用 eval 而非拍脑袋定工具边界 | "为 LLM 写工具描述/提示词"的部分——loom 的自省走 `schema` 机读，不靠自然语言劝说 |
 
 使用这张表的纪律与 AGENTS §2.4 相同：新增一条对外行为前，先指出它落在哪个标准、为什么那一行在这里成立，再动代码。**外部链接只作为"我们抄的是哪个决策"的溯源，不构成对 loom 的规范约束**；约束只有本文件与 AGENTS。
+- **握手超时不许穿"版本不匹配"的外衣**（ADR-113）：`SDK_VERSION_MISMATCH/4` 只用于"插件声明的
+  SDK 版本与宿主常量真的不一致"。握手 RPC 因 ctx 到期/取消而失败时，错误原样透传为
+  `TIMEOUT/6` / `CANCELLED`，信封带 hint 与 `expected.timeout`；message 仍是
+  `rpc call SdkVersion cancelled…`，不加 `sdk version handshake failed` 前缀。
+- **审计配对是第二条不变式**（ADR-113）：链 `valid:true` 只表示"记录没被改过"。一次调用应产生
+  `invoke` + `invoke_result` 一对；当某次 invoke 因锁等待被跳过（ADR-112），**结果记录一并跳过**，
+  因此新记录不会产生孤儿。历史孤儿靠 `audit verify` 的 `pairing{attempt,result,unpaired,balanced}`
+  与 `doctor` 的 `audit.unpaired` 事后发现：不配对时 `valid` 仍为 true，但会给 warning / `ok:false`。
+- **`--timeout` 是操作时限，不是进程时限**（ADR-113）：审计落盘不占窗口，且单条最多等 3s、
+  两条最多 6s，加上 ≤2s 进程回收，**墙钟最多可超 `--timeout` 约 8s**。Agent 侧看门狗的余量要按
+  这个上限留；`duration_ms` 如实包含审计等待与回收，不截断。
+- **stderr 不属于信封契约**（ADR-113）：stdout 只允许一行信封（I1）；stderr 可能含 go-plugin /
+  yamux 的内部噪声（高并发下偶发 `broken pipe`、`stream closed`）。消费方**不要**用 `2>&1`
+  合并流判断信封合法性，只看 stdout。

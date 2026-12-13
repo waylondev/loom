@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,12 +46,28 @@ func newAuditCmd() *cobra.Command {
 					"audit chain broken: "+verr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
-			envelope.Emit(envelope.OK("audit.verify", "", "", map[string]any{
+			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-113）：
+			// 锁等待超限跳过 attempt 记录后，审计里可能留下孤儿 result。
+			attempt, resultN, unpaired, perr := st.Pairing()
+			e := envelope.OK("audit.verify", "", "", map[string]any{
 				"path":     auditPath,
 				"records":  count,
 				"valid":    true,
 				"bad_line": badLine,
-			}, time.Since(start).Milliseconds()))
+				"pairing": map[string]any{
+					"attempt":  attempt,
+					"result":   resultN,
+					"unpaired": unpaired,
+					"balanced": unpaired == 0,
+				},
+			}, time.Since(start).Milliseconds())
+			if perr != nil {
+				e.Warnings = append(e.Warnings, "audit: pairing scan failed: "+perr.Error())
+			} else if unpaired != 0 {
+				e.Warnings = append(e.Warnings, fmt.Sprintf(
+					"audit: %d 条 attempt 记录没有配对结果（链本身 valid；按配对统计的调用方应排除这些）", unpaired))
+			}
+			envelope.Emit(e)
 			return nil
 		},
 	}

@@ -298,8 +298,7 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 	var ver string
 	if err := cl.rpc.SdkVersion(ctx, &ver); err != nil {
 		cl.Close()
-		return nil, types.E(types.ErrSdkVersionMismatch,
-			fmt.Sprintf("plugin %s: sdk version handshake failed: %v", opt.PluginName, err))
+		return nil, sdkVersionErr(opt.PluginName, err)
 	}
 	if ver != types.SDKVersion {
 		cl.Close()
@@ -309,6 +308,23 @@ func Spawn(ctx context.Context, opt Options) (*Client, error) {
 	}
 
 	return cl, nil
+}
+
+// sdkVersionErr 把握手 RPC 的错误翻成信封错误码（ADR-113）。
+// ctx 到期时 SdkVersion 只会返回 `TIMEOUT: rpc call SdkVersion cancelled`——
+// 把它说成"版本不匹配"会让 agent 去重装插件（同 D-09/D-10）。所以先认底层
+// 的 TIMEOUT/CANCELLED，原样透传；其余才落 SDK_VERSION_MISMATCH。
+func sdkVersionErr(plugin string, err error) error {
+	// 先看错误是否**已经被判过**（SDK 客户端返回的就是 types.E(ErrTimeout, …)），
+	// 再看是否裹着 ctx 结局；两者任一都原样透传。
+	if pe := types.FromError(err); pe != nil && (pe.Code == types.ErrTimeout || pe.Code == types.ErrCancelled) {
+		return err
+	}
+	if code := types.CtxCodeOf(err); code == types.ErrTimeout || code == types.ErrCancelled {
+		return err
+	}
+	return types.E(types.ErrSdkVersionMismatch,
+		fmt.Sprintf("plugin %s: sdk version handshake failed: %v", plugin, err))
 }
 
 func validateOptions(opt Options) error {

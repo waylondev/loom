@@ -126,6 +126,21 @@ func newDoctorCmd() *cobra.Command {
 				auditCheck["ok"] = false
 				auditCheck["detail"] = "audit 存储写失败过（降级中）"
 			}
+
+			// 配对检查（ADR-113）：Healthy() 只是本进程内的状态，别的进程因锁等待
+			// 跳过了记录，这里从文件里读出来才算"事后可观测"。链 valid ≠ 配对完整。
+			if st, err := audit.New(auditPath); err == nil {
+				if attempt, resultN, unpaired, perr := st.Pairing(); perr == nil {
+					auditCheck["attempt"] = attempt
+					auditCheck["result"] = resultN
+					auditCheck["unpaired"] = unpaired
+					if unpaired != 0 && auditCheck["ok"] == true {
+						auditCheck["ok"] = false
+						auditCheck["detail"] = fmt.Sprintf(
+							"审计有 %d 条 attempt 记录没有配对结果（锁等待超限时跳过；链本身 valid，按配对统计的调用方会少算）", unpaired)
+					}
+				}
+			}
 			checks = append(checks, auditCheck)
 
 			envelope.Emit(envelope.OK("doctor", "", "", map[string]any{

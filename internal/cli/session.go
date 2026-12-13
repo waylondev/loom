@@ -429,15 +429,28 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		return env
 	}
 
-	if write {
-		noteAudit(s.auditLog(audit.EventWriteInvoke, detail))
-	} else {
-		noteAudit(s.auditLog(audit.EventInvoke, detail))
-	}
 	// resultEvent 是本路径的结果事件名（写/非写各一套，互不混用）。
 	resultEvent := audit.EventInvokeResult
 	if write {
 		resultEvent = audit.EventWriteResult
+	}
+
+	var invokeErr error
+	if write {
+		invokeErr = s.auditLog(audit.EventWriteInvoke, detail)
+	} else {
+		invokeErr = s.auditLog(audit.EventInvoke, detail)
+	}
+	noteAudit(invokeErr)
+	// 尝试记录被跳过时，结果记录也一起跳过（ADR-113）：否则审计里会出现
+	// 孤儿 invoke_result——链仍 valid，但"一次调用一对记录"已经被打破，
+	// 按配对做统计/回放的下游会静默算错。
+	skipOutcome := invokeErr != nil
+	recordOutcome := func(detail string, durationMS int64, exitCode int) {
+		if skipOutcome {
+			return
+		}
+		noteAudit(s.auditOutcome(resultEvent, detail, durationMS, exitCode))
 	}
 
 	// 操作窗口从这里开始：包含插件拉起、建连、调用，不含上面的审计落盘。
@@ -446,7 +459,7 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	start := time.Now()
 
 	failed := func(code, msg string) *envelope.Envelope {
-		noteAudit(s.auditOutcome(resultEvent, "failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code)))
+		recordOutcome("failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code))
 		return withAuditNotes(s.fail(code, msg))
 	}
 	// failedFrom 保留插件给出的 error.partial（ADR-105）：多语句写中途失败时，
@@ -494,7 +507,7 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	if ok, why := cl.StdoutOK(); !ok {
 		return failed("PLUGIN_CRASHED", why)
 	}
-	noteAudit(s.auditOutcome(resultEvent, "ok", time.Since(start).Milliseconds(), envelope.ExitOK))
+	recordOutcome("ok", time.Since(start).Milliseconds(), envelope.ExitOK)
 	return withAuditNotes(envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms()))
 }
 

@@ -81,3 +81,48 @@ func TestSkippedRecordKeepsChainValid(t *testing.T) {
 		t.Fatalf("跳过不得破坏链：line %d: %v", bad, verr)
 	}
 }
+
+// ADR-113：链 valid 只证明"没被改过"，配对数是另一条不变式。
+func TestPairingBalancedAndOrphan(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	st, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Log(EventInvoke, "a", "p", "db.query", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	attempt, result, unpaired, perr := st.Pairing()
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if attempt != 1 || result != 1 || unpaired != 0 {
+		t.Fatalf("配对读数错：attempt=%d result=%d unpaired=%d", attempt, result, unpaired)
+	}
+
+	// 末条 result 没有配对 attempt（ADR-112 跳过留下的孤儿形状）：必须被数出来
+	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, unpaired, err := st.Pairing(); err != nil || unpaired != 1 {
+		t.Fatalf("孤儿应被识别：unpaired=%d err=%v", unpaired, err)
+	}
+	// 链仍是 valid —— 配对不是链校验的一部分
+	if _, _, verr := st.Verify(); verr != nil {
+		t.Fatalf("配对缺口不该让链失效：%v", verr)
+	}
+}
+
+// 空/不存在的审计文件不该让 doctor 报错。
+func TestPairingMissingFileIsZero(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "none.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempt, result, unpaired, err := st.Pairing(); err != nil || attempt != 0 || result != 0 || unpaired != 0 {
+		t.Fatalf("空文件读数：%d/%d/%d err=%v", attempt, result, unpaired, err)
+	}
+}

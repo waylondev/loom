@@ -3064,3 +3064,28 @@ R-3（`config:` 内未知键）属插件层，未在 0.5.11 内改动；Oracle �
 
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 145.3s）全绿；新增
 `TestLockWaitTimeoutSkipsRecord` / `TestSkippedRecordKeepsChainValid`。
+
+### 8.77 复测第七轮：握手超时拿回 TIMEOUT、审计配对成为可观测不变式（ADR-113，0.5.13，2026-12-13）
+
+复测环境：云主机 hpvs_fs（`/home/user/loom-056` + `loom-vm-056/plugins`，0.5.12 复验后升 0.5.13）；
+本地 Windows 补小窗口抖动与配对读数。
+
+| 用例 | 0.5.12 读数 | 0.5.13 读数 |
+| --- | --- | --- |
+| `echo -i ec hi --timeout 20ms` 15 次（hpvs_fs） | 1 次 `SDK_VERSION_MISMATCH/4`，message 里写着 `TIMEOUT` | 0 次；失败一律 `TIMEOUT/6` + hint + `expected.timeout` |
+| 100 并发默认超时（hpvs_fs） | 1/100 假版本不匹配 | 未再现（本地 40 次 20ms + 90 次 100–400ms 全部 `TIMEOUT/6` 或 ok） |
+| 100 并发后审计配对 | invoke 284 / result 299，15 条孤儿，`verify` 仍 `valid:true` | 新记录不再产生孤儿；历史孤儿由 `pairing.unpaired` 报出 |
+| `audit verify`（本地 225 对） | 只有 `records`/`valid` | 追加 `pairing{attempt:225,result:225,unpaired:0,balanced:true}` |
+| `doctor` 的 audit 检查 | 只读进程内 `Healthy()` | 加 `attempt`/`result`/`unpaired` 三个读数；`unpaired>0` 时 `ok:false` |
+
+**判定口径**：`SDK_VERSION_MISMATCH/4` 只表示"版本真的不一致"；ctx 结局一律原样透传。
+审计两条不变式分开报告——`valid` = 链未被改，`balanced` = 一次调用一对记录；跳过 attempt 时
+result 一起跳过，新记录自洽，历史孤儿可查。`--timeout` 是操作时限（墙钟最多多超约 8s）。
+stderr 可能含 go-plugin/yamux 噪声，stdout 才是信封契约。
+
+**缺口**：Oracle 无实例；PG/MySQL/Mongo/Kafka/MQTT 仍只在云主机验；长稳压测、进程被 kill 后的
+清理、SFTP 配 root 的越界保护本轮未覆盖。R-1/R-2/R-3（六驱动截断自述、`config:` 自检）与
+`--max-bytes` 默认不限仍在插件层/待拍板，本轮未动。
+
+**门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 159.2s）全绿；新增
+`TestSdkVersionErrPassesTimeoutThrough`、`TestPairingBalancedAndOrphan`、`TestPairingMissingFileIsZero`。
