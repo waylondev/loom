@@ -3094,3 +3094,25 @@ stderr 可能含 go-plugin/yamux 噪声，stdout 才是信封契约。
 `audit verify` 报 `pairing{attempt:190,result:165,unpaired:25,missing:"result",balanced:false}`，
 说明"逐条跳过"会留下有尝试无结果的缺口——这是本轮把 `missing` 方向做实的原因。100 并发时
 配对完整（100/100），跳过 0 条。
+
+### 8.78 复测第八轮：配对逐条算、doctor 分窗口、审计是采样（ADR-114，0.5.14，2026-12-13）
+
+复测环境：hpvs_fs（`/home/user/loom-056`，130 万级审计文件）+ Windows 本地。
+
+| 用例 | 0.5.13 | 0.5.14 |
+| --- | --- | --- |
+| 叠加历史欠账后的配对读数 | 净差：`unpaired 57 → 32`，`missing` 仍报 `attempt`（方向指反） | 逐条配对：`attempt_only` / `result_only` 各自累加，旧账不抵消新账 |
+| `audit verify --since 2h` | 无此参数 | `pairing.since` 生效，窗口内 `attempt 207 / result 207 / balanced` |
+| `audit verify --since 昨天` | — | `BAD_ARGUMENT/2` + 说明（不猜自然语言） |
+| `doctor` 在含历史缺口的文件上 | 永久 `ok:false`（57 条旧账） | `audit.pairing`（24h）判 ok，`audit.pairing_all` 只报历史总量 |
+| `--timeout` 墙钟上界文案 | 帮助写"6s=2×3s+2s"（自相矛盾） | 帮助与 docs/03 统一为 8s |
+
+**判定口径**：配对读数必须能回答"新欠了多少、缺在哪个方向"，不能被历史净差吃掉；
+`doctor` 的红只代表最近 24h 的当前健康，历史缺口降级为读数；审计在极端并发下是采样
+（150 并发约 48% 覆盖率），不能当账本用。
+
+**缺口**：Oracle 无实例；PG/MySQL/Mongo/Kafka/MQTT 仍只在云主机验；长稳压测、进程被 kill 后的
+清理、SFTP 配 root 的越界保护本轮未覆盖。R-1/R-2/R-3 与 `--max-bytes` 默认不限仍未动。
+
+**门禁**：`go vet ./...`、`go test ./...` 全绿；新增 `TestPairingIsPerRecordNotNetDifference`、
+`TestPairingSeparatesWriteAndRead`、`TestPairingSinceWindow`、`TestParseSince`。

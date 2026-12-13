@@ -127,17 +127,38 @@ func newDoctorCmd() *cobra.Command {
 				auditCheck["detail"] = "audit 存储写失败过（降级中）"
 			}
 
-			// 配对检查（ADR-113）：Healthy() 只是本进程内的状态，别的进程因锁等待
+			// 配对检查（ADR-114）：Healthy() 只是本进程内的状态，别的进程因锁等待
 			// 跳过了记录，这里从文件里读出来才算"事后可观测"。链 valid ≠ 配对完整。
+			//
+			// 判红只按**最近 24h**（doctorAuditWindow）：0.5.12 留下的历史欠账不该让
+			// 升级后的 doctor 永久红——那会让"当前是否健康"失去信息量。整份文件的总量
+			// 仍作为读数给出（pairing_all），要看更长窗口用 `audit verify --since`。
 			if st, err := audit.New(auditPath); err == nil {
-				if ps, perr := st.Pairing(); perr == nil {
-					auditCheck["attempt"] = ps.Attempt
-					auditCheck["result"] = ps.Result
-					auditCheck["unpaired"] = ps.Unpaired
-					if ps.Unpaired != 0 && auditCheck["ok"] == true {
+				recent, rerr := st.Pairing(time.Now().Add(-doctorAuditWindow))
+				lifetime, lerr := st.Pairing(time.Time{})
+				if rerr == nil {
+					auditCheck["pairing"] = map[string]any{
+						"window":       doctorAuditWindow.String(),
+						"attempt":      recent.Attempt,
+						"result":       recent.Result,
+						"attempt_only": recent.AttemptOnly,
+						"result_only":  recent.ResultOnly,
+						"balanced":     recent.Balanced(),
+					}
+					if !recent.Balanced() && auditCheck["ok"] == true {
 						auditCheck["ok"] = false
 						auditCheck["detail"] = fmt.Sprintf(
-							"审计有 %d 条记录没有配对（缺口在 %s 侧；链本身 valid，按配对统计的调用方会少算）", ps.Unpaired, ps.Missing)
+							"最近 %s 的审计有 %d 条有尝试无结果、%d 条有结果无尝试（链本身 valid，按配对统计的调用方会少算）",
+							doctorAuditWindow, recent.AttemptOnly, recent.ResultOnly)
+					}
+				}
+				if lerr == nil {
+					auditCheck["pairing_all"] = map[string]any{
+						"attempt":      lifetime.Attempt,
+						"result":       lifetime.Result,
+						"attempt_only": lifetime.AttemptOnly,
+						"result_only":  lifetime.ResultOnly,
+						"balanced":     lifetime.Balanced(),
 					}
 				}
 			}
@@ -403,3 +424,8 @@ func registryWarnings(rec registry.ReconcileReport) []string {
 	}
 	return ws
 }
+
+// doctorAuditWindow 是 doctor 判"审计当前健康"的窗口（ADR-114）。
+// 24h 是一个可解释的默认：覆盖"今天用过、昨天升级过"的常见情形，又不至于把三个月前的
+// 历史欠账算成当下的病。要看更长/更短窗口用 `loom audit verify --since`。
+const doctorAuditWindow = 24 * time.Hour

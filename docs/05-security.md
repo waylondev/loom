@@ -159,6 +159,13 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
   （`boundary_deny`，如 `PATH_VIOLATION`）；④ **每次非写能力调用与其结果**（`invoke` / `invoke_result`，
   ADR-054——读调用同样是事后追责要回答的问题，不能只记写）。
 - **落点**：`~/.loom/audit.jsonl`（仅宿主可写；0600）；`loom audit [--limit ...]` 检索。
+- **审计是采样，不是账本（ADR-114）**：跨进程追加锁最多等 3s（ADR-112），等不到就跳过该条记录
+  并在信封 `warnings` 里告知。锁争用极端时覆盖率会明显下降——hpvs_fs 上 150 并发 `echo` 实测
+  **143/300 条（约 48%）**，91 个信封带跳过告警。因此审计只保证"尽力而为、且缺口可见"：
+  **按审计做用量/计费统计会系统性偏低**；账本级数字请取目标系统自己的计数
+  （`affected`、`total_changes()`、`CommandComplete`）。缺口可用
+  `loom audit verify [--since 2h]` 的 `pairing{attempt,result,attempt_only,result_only}` 与
+  `loom doctor` 的 `audit.pairing`（最近 24h）核对。
 - **字段**：`version`、`time`（RFC3339Nano）、`event`、`instance`、`plugin`、`command`、`detail`（脱敏摘要）、
   `duration_ms`、`exit_code`、`prev_hash`、`hash`。
   - `duration_ms` / `exit_code` **只出现在结果事件**（`write_result` / `invoke_result`）：前者只算能力调用本身

@@ -95,11 +95,11 @@ func TestPairingBalancedAndOrphan(t *testing.T) {
 	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
 		t.Fatal(err)
 	}
-	ps, perr := st.Pairing()
+	ps, perr := st.Pairing(time.Time{})
 	if perr != nil {
 		t.Fatal(perr)
 	}
-	if ps.Attempt != 1 || ps.Result != 1 || ps.Unpaired != 0 || ps.Missing != "none" {
+	if ps.Attempt != 1 || ps.Result != 1 || ps.AttemptOnly != 0 || ps.ResultOnly != 0 || !ps.Balanced() {
 		t.Fatalf("配对读数错：%+v", ps)
 	}
 
@@ -107,8 +107,8 @@ func TestPairingBalancedAndOrphan(t *testing.T) {
 	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
 		t.Fatal(err)
 	}
-	ps, err = st.Pairing()
-	if err != nil || ps.Unpaired != 1 || ps.Missing != "attempt" {
+	ps, err = st.Pairing(time.Time{})
+	if err != nil || ps.ResultOnly != 1 || ps.AttemptOnly != 0 {
 		t.Fatalf("孤儿应被识别：%+v err=%v", ps, err)
 	}
 	// 链仍是 valid —— 配对不是链校验的一部分
@@ -123,7 +123,92 @@ func TestPairingMissingFileIsZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ps, err := st.Pairing(); err != nil || ps.Attempt != 0 || ps.Result != 0 || ps.Unpaired != 0 {
+	if ps, err := st.Pairing(time.Time{}); err != nil || ps.Attempt != 0 || ps.Result != 0 || !ps.Balanced() {
 		t.Fatalf("空文件读数：%+v err=%v", ps, err)
+	}
+}
+
+// ADR-114：净差会被历史欠账吃掉，栈式配对必须逐条算，且写/非写两套互不配对。
+func TestPairingIsPerRecordNotNetDifference(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	st, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 历史欠账：三条孤儿 result（旧账 result 多 3）
+	for i := 0; i < 3; i++ {
+		if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ps, _ := st.Pairing(time.Time{}); ps.ResultOnly != 3 || ps.AttemptOnly != 0 {
+		t.Fatalf("旧账方向错：%+v", ps)
+	}
+	// 新欠账：两条 attempt 没有结果。净差会从 3 掉到 1（变小、方向被吃掉）；逐条配对应同时报两侧。
+	for i := 0; i < 2; i++ {
+		if err := st.Log(EventInvoke, "p", "echo", "echo", "one"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps, err := st.Pairing(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.AttemptOnly != 2 || ps.ResultOnly != 3 || ps.Balanced() {
+		t.Fatalf("两侧缺口必须各自累加：%+v", ps)
+	}
+}
+
+// 写事件与读事件是两条独立序列：invoke 后面跟一条 write_result 不算配上。
+func TestPairingSeparatesWriteAndRead(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	st, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Log(EventInvoke, "p", "db", "db.query", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LogOutcome(EventWriteResult, "p", "db", "db.write", "ok", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := st.Pairing(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.AttemptOnly != 1 || ps.ResultOnly != 1 {
+		t.Fatalf("读写不该互相配对：%+v", ps)
+	}
+}
+
+// since 窗口只统计窗口内的记录：升级后的健康判断不该被历史欠账污染。
+func TestPairingSinceWindow(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	st, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "old-orphan", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	cut := time.Now()
+	time.Sleep(5 * time.Millisecond)
+	if err := st.Log(EventInvoke, "p", "echo", "echo", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	full, err := st.Pairing(time.Time{})
+	if err != nil || full.ResultOnly != 1 || full.Balanced() {
+		t.Fatalf("整份文件应看到历史孤儿：%+v err=%v", full, err)
+	}
+	recent, err := st.Pairing(cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recent.Attempt != 1 || recent.Result != 1 || !recent.Balanced() {
+		t.Fatalf("窗口内应完全平衡：%+v", recent)
 	}
 }

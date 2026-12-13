@@ -1,4 +1,11 @@
 
+## 0.5.14 — 2026-12-13
+
+- **审计配对改成逐条栈式判定（ADR-114，宿主）**：0.5.13 的 `unpaired` 是净差 `|attempt-result|`，历史欠账会把新账吃掉（旧账 result 多 57 条时，新增 25 条"有尝试无结果"反而让读数变小、方向指反）。现在按记录顺序做栈式配对、写/非写两条序列互不配对，输出 `attempt/result/attempt_only/result_only/balanced`。
+- **`audit verify --since`（ADR-114，宿主）**：支持相对时长（`2h`/`30m`）或 RFC3339 起算点，只统计窗口内的配对（链校验仍覆盖整份文件）；其它写法回 `BAD_ARGUMENT/2`。
+- **`doctor` 按最近 24h 判审计健康（ADR-114，宿主）**：`audit.pairing` 是窗口内读数并决定 `ok`，`audit.pairing_all` 只报历史总量——0.5.12 留下的 57 条缺口不再让升级后的 doctor 永久红。
+- **审计定性为采样（ADR-114，文档）**：150 并发实测覆盖率约 48%（143/300），docs/05 写明"审计是尽力而为的可观测证据，不是账本/计费依据"，账本级数字取目标系统计数。
+- **`--timeout` 墙钟上界修正（ADR-114，文档）**：帮助文案原写"约 6s=2×3s 锁等待+≤2s 回收"，算术自相矛盾；统一为 8s。
 ## 0.5.13 — 2026-12-13
 
 - **握手超时不再被标成 `SDK_VERSION_MISMATCH`（ADR-113，宿主）**：`internal/runtime` 的 `SdkVersion` 握手此前对任何错误都返回 `SDK_VERSION_MISMATCH/4`，于是 `--timeout 20ms` 抖动时报出 `message` 写 `TIMEOUT`、`code` 却是版本不匹配、`exit 4`，还引导用户重装插件（与 D-09/D-10 同类）。现在 `sdkVersionErr` 先认已分类的 `TIMEOUT`/`CANCELLED`（`types.FromError`）与裹着的 ctx 结局（`types.CtxCodeOf`），**原样透传**为 `TIMEOUT/6` + hint + `expected.timeout`；只有真正的版本差异才落 `SDK_VERSION_MISMATCH`。
@@ -949,5 +956,6 @@
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
+
 
 

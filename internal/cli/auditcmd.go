@@ -27,7 +27,7 @@ func newAuditCmd() *cobra.Command {
 
 	verify := &cobra.Command{
 		Use:   "verify",
-		Short: "校验审计哈希链完整性",
+		Short: "校验审计哈希链完整性与调用配对",
 		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
@@ -46,26 +46,44 @@ func newAuditCmd() *cobra.Command {
 					"audit chain broken: "+verr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
-			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-113）。
-			ps, perr := st.Pairing()
+			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-114）。
+			// --since 让"升级之后是否健康"脱离历史欠账：旧账不会被净差抵消，也不会让方向指反。
+			var since time.Time
+			var sinceNote string
+			if raw := cmd.Flags().Lookup("since"); raw != nil && raw.Value.String() != "" {
+				s, serr := parseSince(raw.Value.String(), time.Now())
+				if serr != nil {
+					envelope.Emit(envelope.Fail("audit.verify", "BAD_ARGUMENT", serr.Error(),
+						envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+					return nil
+				}
+				since = s
+				sinceNote = s.Format(time.RFC3339)
+			}
+			ps, perr := st.Pairing(since)
+			pairing := map[string]any{
+				"attempt":      ps.Attempt,
+				"result":       ps.Result,
+				"attempt_only": ps.AttemptOnly,
+				"result_only":  ps.ResultOnly,
+				"balanced":     ps.Balanced(),
+			}
+			if sinceNote != "" {
+				pairing["since"] = sinceNote
+			}
 			e := envelope.OK("audit.verify", "", "", map[string]any{
 				"path":     auditPath,
 				"records":  count,
 				"valid":    true,
 				"bad_line": badLine,
-				"pairing": map[string]any{
-					"attempt":  ps.Attempt,
-					"result":   ps.Result,
-					"unpaired": ps.Unpaired,
-					"missing":  ps.Missing,
-					"balanced": ps.Unpaired == 0,
-				},
+				"pairing":  pairing,
 			}, time.Since(start).Milliseconds())
 			if perr != nil {
 				e.Warnings = append(e.Warnings, "audit: pairing scan failed: "+perr.Error())
-			} else if ps.Unpaired != 0 {
+			} else if !ps.Balanced() {
 				e.Warnings = append(e.Warnings, fmt.Sprintf(
-					"audit: %d 条记录没有配对（缺口在 %s 侧；链本身 valid，按配对统计的调用方应排除这些）", ps.Unpaired, ps.Missing))
+					"audit: %d 条有尝试无结果、%d 条有结果无尝试（链本身 valid；按配对统计的调用方应排除这些）",
+					ps.AttemptOnly, ps.ResultOnly))
 			}
 			envelope.Emit(e)
 			return nil
@@ -93,6 +111,9 @@ func newAuditCmd() *cobra.Command {
 			return nil
 		},
 	}
+
+	verify.Flags().String("since", "",
+		"配对统计的起算点：相对时长（1h/30m，表示最近这么久）或 RFC3339 时间（2026-12-13T00:00:00Z）；不填=整份文件")
 
 	root.AddCommand(list, verify, newAuditExportCmd())
 	attachGroupRunE(root)
@@ -263,3 +284,22 @@ func readAuditTail(path string, limit int) ([]map[string]any, error) {
 	}
 	return records, nil
 }
+
+// parseSince 解析 `audit verify --since`（ADR-114）：
+//   - Go duration（30m / 2h / 24h）→ 最近这么久；
+//   - RFC3339 时间 → 绝对起算点（本地时钟解析，带时区则按给定时区）。
+//
+// 只接受这两种写法：其它格式回 BAD_ARGUMENT（不猜"昨天""上周"这种自然语言）。
+func parseSince(v string, now time.Time) (time.Time, error) {
+	if d, err := time.ParseDuration(v); err == nil {
+		if d <= 0 {
+			return time.Time{}, fmt.Errorf("--since 必须是正的相对时长（如 1h/30m）或 RFC3339 时间，收到 %q", v)
+		}
+		return now.Add(-d), nil
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("--since 不是合法的相对时长（如 1h）或 RFC3339 时间（如 2026-12-13T00:00:00Z），收到 %q", v)
+}
+

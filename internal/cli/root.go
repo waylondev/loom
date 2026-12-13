@@ -644,7 +644,7 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 	pf.String("config", "", "配置文件路径（默认 $LOOM_HOME/config.yaml 或 ~/.loom/config.yaml）")
 	pf.String("plugin-dir", "", "插件目录（默认 $LOOM_HOME/plugins）")
 	pf.String("home", "", "loom 主目录（默认 $LOOM_HOME 或 ~/.loom）")
-	pf.String("timeout", "30s", "命令超时（上限 300s；03 §5。只约束目标系统调用：审计落盘不占窗口，墙钟最多可多超约 6s=2×3s 锁等待+≤2s 回收）")
+	pf.String("timeout", "30s", "命令超时（上限 300s；03 §5。只约束目标系统调用：审计落盘不占窗口，墙钟最多可多超约 8s=2×3s 锁等待+≤2s 回收）")
 	pf.StringP("instance", "i", "", "实例名（必须指定一个已配置实例）")
 	pf.String("output", "json", "输出格式（本版本仅 json）")
 
@@ -747,3 +747,4 @@ func validateOutput(cmd *cobra.Command) error {
 	}
 	return fmt.Errorf("--output 本版本仅支持 json，收到 %q", v)
 }
+
