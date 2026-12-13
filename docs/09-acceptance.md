@@ -3046,13 +3046,21 @@ R-3（`config:` 内未知键）属插件层，未在 0.5.11 内改动；Oracle �
 | 持锁时 `Store.Log` | 无限期阻塞 | 60ms 上限内返回 `ErrLockTimeout`，**不写文件**，`Healthy()=false`（`TestLockWaitTimeoutSkipsRecord`） |
 | 跳过后续写 | — | `prev_hash` 接真实链尾，`Verify()` 通过（`TestSkippedRecordKeepsChainValid`） |
 
+**云主机 hpvs_fs 复测（2026-12-13，`/home/user` = hpvs_fs，宿主 0.5.12 Linux 构建，home `/home/user/loom-conc112`）**：
+
+| 用例 | 复测前（报告口径） | 0.5.12 |
+|---|---|---|
+| 10 并发 `echo` | 出现 1048 / 1074 / 3089 / 7138ms 台阶 | wall 1563ms，单条 40–599ms，`warnings:[]` |
+| 20 并发 `echo` | — | wall 576ms，min 36 / max 290 / avg 130ms，审计跳过 0 条 |
+| 20 并发 SQLite `select count(*)` | wall 123s，单条最慢 123s | wall 986ms，min 235 / max 784 / avg 445ms |
+| 并发后 `audit verify` | — | 100 条记录，`valid:true`，`bad_line:0`（零跳过、零断链） |
+
 **判定口径**：锁等待有上限且跳过可见（`warnings` + `doctor`）；捞不到锁时不写 → 不分支；
 `--timeout` 只覆盖目标系统调用，审计等待在窗口之外；`duration_ms` 如实含 ≤2s 回收窗口，
 不截断到 timeout。
 
-**缺口**：本机文件系统（NTFS）单次 flock 只有毫秒级，**无法本地复现 hpvs_fs 的 1–7s
-单次等待**，并发台阶的真实消除需要在云主机 `/home` 上复测；stdout 为空的两例仍未
-复现，本轮把它归入"长时间阻塞被 harness 掐断"的候选解释，不是已确认根因。
+**缺口**：NTFS 本地复现不出 hpvs_fs 的慢锁（已由上面的云主机读数补齐）；stdout 为空那两例
+仍未复现，本轮把它归入"长时间阻塞被 harness 掐断"的候选解释，不是已确认根因。
 
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 145.3s）全绿；新增
 `TestLockWaitTimeoutSkipsRecord` / `TestSkippedRecordKeepsChainValid`。
