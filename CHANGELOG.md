@@ -2,8 +2,8 @@
 ## 0.5.13 — 2026-12-13
 
 - **握手超时不再被标成 `SDK_VERSION_MISMATCH`（ADR-113，宿主）**：`internal/runtime` 的 `SdkVersion` 握手此前对任何错误都返回 `SDK_VERSION_MISMATCH/4`，于是 `--timeout 20ms` 抖动时报出 `message` 写 `TIMEOUT`、`code` 却是版本不匹配、`exit 4`，还引导用户重装插件（与 D-09/D-10 同类）。现在 `sdkVersionErr` 先认已分类的 `TIMEOUT`/`CANCELLED`（`types.FromError`）与裹着的 ctx 结局（`types.CtxCodeOf`），**原样透传**为 `TIMEOUT/6` + hint + `expected.timeout`；只有真正的版本差异才落 `SDK_VERSION_MISMATCH`。
-- **跳过审计时连结果记录一起跳过（ADR-113，宿主）**：ADR-112 允许锁等待超限时跳过 invoke，但结果记录仍会写，留下孤儿 `invoke_result`——链 valid，"一次调用一对记录"却已破。现在 `runInvoke` 里 invoke 写失败即不再写结果，配对自洽。
-- **配对成为可事后观测的第二条不变式（ADR-113，宿主）**：新增 `audit.Store.Pairing()`；`audit verify` 输出 `pairing{attempt,result,unpaired,balanced}` 并在不配对时给 warning（`valid` 仍只表示哈希链）；`doctor` 的 audit 检查改为读文件算配对，`unpaired>0` 时 `ok:false`。此前 `doctor` 只读进程内 `Healthy()`，别的进程跳过过它不知道。
+- **跳过审计时连结果记录一起跳过（ADR-113，宿主）**：ADR-112 允许锁等待超限时跳过 invoke，但结果记录仍会写，留下孤儿 `invoke_result`——链 valid，"一次调用一对记录"却已破。现在 `runInvoke` 里 invoke 写失败即不再写结果（不会出现"有结果没尝试"）；反向缺口（invoke 成功、结果落盘失败）无法消除，但被 `pairing.missing` 如实标注。
+- **配对成为可事后观测的第二条不变式（ADR-113，宿主）**：新增 `audit.Store.Pairing()`；`audit verify` 输出 `pairing{attempt,result,unpaired,missing,balanced}` 并在不配对时给 warning（`valid` 仍只表示哈希链）；`doctor` 的 audit 检查改为读文件算配对，`unpaired>0` 时 `ok:false`。此前 `doctor` 只读进程内 `Healthy()`，别的进程跳过过它不知道。
 - **`--timeout` 语义写明（ADR-113，文档）**：它只约束目标系统调用窗口；审计落盘不占窗口，墙钟最多可多超约 8s（2×3s 锁等待 + ≤2s 回收）。`--timeout` 帮助文案与 docs/03 都已注明，避免 Agent 侧按短看门狗误杀。
 - **stderr 不是信封契约（ADR-113，文档）**：stdout 只允许一行信封；高并发下 stderr 可能含 go-plugin/yamux 噪声（`broken pipe`、`stream closed`）。Consumption 方不要用 `2>&1` 判信封，只看 stdout。
 
@@ -949,4 +949,5 @@
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
+
 

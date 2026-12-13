@@ -46,26 +46,26 @@ func newAuditCmd() *cobra.Command {
 					"audit chain broken: "+verr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
-			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-113）：
-			// 锁等待超限跳过 attempt 记录后，审计里可能留下孤儿 result。
-			attempt, resultN, unpaired, perr := st.Pairing()
+			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-113）。
+			ps, perr := st.Pairing()
 			e := envelope.OK("audit.verify", "", "", map[string]any{
 				"path":     auditPath,
 				"records":  count,
 				"valid":    true,
 				"bad_line": badLine,
 				"pairing": map[string]any{
-					"attempt":  attempt,
-					"result":   resultN,
-					"unpaired": unpaired,
-					"balanced": unpaired == 0,
+					"attempt":  ps.Attempt,
+					"result":   ps.Result,
+					"unpaired": ps.Unpaired,
+					"missing":  ps.Missing,
+					"balanced": ps.Unpaired == 0,
 				},
 			}, time.Since(start).Milliseconds())
 			if perr != nil {
 				e.Warnings = append(e.Warnings, "audit: pairing scan failed: "+perr.Error())
-			} else if unpaired != 0 {
+			} else if ps.Unpaired != 0 {
 				e.Warnings = append(e.Warnings, fmt.Sprintf(
-					"audit: %d 条 attempt 记录没有配对结果（链本身 valid；按配对统计的调用方应排除这些）", unpaired))
+					"audit: %d 条记录没有配对（缺口在 %s 侧；链本身 valid，按配对统计的调用方应排除这些）", ps.Unpaired, ps.Missing))
 			}
 			envelope.Emit(e)
 			return nil

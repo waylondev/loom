@@ -483,12 +483,15 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
   `TIMEOUT/6` / `CANCELLED`，信封带 hint 与 `expected.timeout`；message 仍是
   `rpc call SdkVersion cancelled…`，不加 `sdk version handshake failed` 前缀。
 - **审计配对是第二条不变式**（ADR-113）：链 `valid:true` 只表示"记录没被改过"。一次调用应产生
-  `invoke` + `invoke_result` 一对；当某次 invoke 因锁等待被跳过（ADR-112），**结果记录一并跳过**，
-  因此新记录不会产生孤儿。历史孤儿靠 `audit verify` 的 `pairing{attempt,result,unpaired,balanced}`
-  与 `doctor` 的 `audit.unpaired` 事后发现：不配对时 `valid` 仍为 true，但会给 warning / `ok:false`。
-- **`--timeout` 是操作时限，不是进程时限**（ADR-113）：审计落盘不占窗口，且单条最多等 3s、
+  `invoke` + `invoke_result` 一对。跳过是**逐条**发生的：invoke 落盘失败 → 结果也不写（丢一对，
+  不会出现"有结果没尝试"）；invoke 成功而结果落盘失败 → 留下"有尝试、无结果"。因此配对缺口
+  有两种方向，靠 `audit verify` 的 `pairing{attempt,result,unpaired,missing,balanced}` 与
+  `doctor` 的 `audit.unpaired` 事后读出：`missing:"result"` 表示调用发生了但结局没记上
+  （下游统计会少算），`missing:"attempt"` 表示结局没有尝试（正常路径不应出现）。不配对时
+  `valid` 仍为 true，但会给 warning / `ok:false`。- **`--timeout` 是操作时限，不是进程时限**（ADR-113）：审计落盘不占窗口，且单条最多等 3s、
   两条最多 6s，加上 ≤2s 进程回收，**墙钟最多可超 `--timeout` 约 8s**。Agent 侧看门狗的余量要按
   这个上限留；`duration_ms` 如实包含审计等待与回收，不截断。
 - **stderr 不属于信封契约**（ADR-113）：stdout 只允许一行信封（I1）；stderr 可能含 go-plugin /
   yamux 的内部噪声（高并发下偶发 `broken pipe`、`stream closed`）。消费方**不要**用 `2>&1`
   合并流判断信封合法性，只看 stdout。
+

@@ -3089,3 +3089,8 @@ stderr 可能含 go-plugin/yamux 噪声，stdout 才是信封契约。
 
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 159.2s）全绿；新增
 `TestSdkVersionErrPassesTimeoutThrough`、`TestPairingBalancedAndOrphan`、`TestPairingMissingFileIsZero`。
+
+**补充读数（同日，150 并发）**：hpvs_fs 上 150 并发 `echo`，85 个信封带跳过告警；
+`audit verify` 报 `pairing{attempt:190,result:165,unpaired:25,missing:"result",balanced:false}`，
+说明"逐条跳过"会留下有尝试无结果的缺口——这是本轮把 `missing` 方向做实的原因。100 并发时
+配对完整（100/100），跳过 0 条。

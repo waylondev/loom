@@ -95,20 +95,21 @@ func TestPairingBalancedAndOrphan(t *testing.T) {
 	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
 		t.Fatal(err)
 	}
-	attempt, result, unpaired, perr := st.Pairing()
+	ps, perr := st.Pairing()
 	if perr != nil {
 		t.Fatal(perr)
 	}
-	if attempt != 1 || result != 1 || unpaired != 0 {
-		t.Fatalf("配对读数错：attempt=%d result=%d unpaired=%d", attempt, result, unpaired)
+	if ps.Attempt != 1 || ps.Result != 1 || ps.Unpaired != 0 || ps.Missing != "none" {
+		t.Fatalf("配对读数错：%+v", ps)
 	}
 
 	// 末条 result 没有配对 attempt（ADR-112 跳过留下的孤儿形状）：必须被数出来
 	if err := st.LogOutcome(EventInvokeResult, "p", "echo", "echo", "ok", 10, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, unpaired, err := st.Pairing(); err != nil || unpaired != 1 {
-		t.Fatalf("孤儿应被识别：unpaired=%d err=%v", unpaired, err)
+	ps, err = st.Pairing()
+	if err != nil || ps.Unpaired != 1 || ps.Missing != "attempt" {
+		t.Fatalf("孤儿应被识别：%+v err=%v", ps, err)
 	}
 	// 链仍是 valid —— 配对不是链校验的一部分
 	if _, _, verr := st.Verify(); verr != nil {
@@ -122,7 +123,7 @@ func TestPairingMissingFileIsZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if attempt, result, unpaired, err := st.Pairing(); err != nil || attempt != 0 || result != 0 || unpaired != 0 {
-		t.Fatalf("空文件读数：%d/%d/%d err=%v", attempt, result, unpaired, err)
+	if ps, err := st.Pairing(); err != nil || ps.Attempt != 0 || ps.Result != 0 || ps.Unpaired != 0 {
+		t.Fatalf("空文件读数：%+v err=%v", ps, err)
 	}
 }

@@ -231,24 +231,32 @@ func (s *Store) Healthy() bool {
 	return s.ok && !s.lockMiss
 }
 
+// PairStats 是"一次调用一对记录"的读数（ADR-113）。
+type PairStats struct {
+	Attempt  int    `json:"attempt"`  // invoke + write_invoke
+	Result   int    `json:"result"`   // invoke_result + write_result
+	Unpaired int    `json:"unpaired"` // |Attempt - Result|
+	Missing  string `json:"missing"`  // 缺口方向：none / result / attempt
+}
+
 // Pairing 统计"尝试事件 ↔ 结果事件"的配对（ADR-113）。
 //
-// 链校验只证明"没被改过"，不证明"一次调用有 invoke 就有 invoke_result"。
-// 并发下锁等待超限会让某条 invoke 被跳过（ADR-112），若结果仍写入，就留下孤儿
-// result：链仍 valid，但"一次调用一对记录"的不变式已破，按配对做统计的下游会静默算错。
-//
-// 返回 (attempt, result, unpaired)。attempt = invoke + write_invoke，
-// result = invoke_result + write_result。
-func (s *Store) Pairing() (int, int, int, error) {
+// 链校验只证明"没被改过"，不证明"有 invoke 就有 invoke_result"。跳过是**逐条**发生的
+// （ADR-112）：invoke 落盘失败、结果随后也不写，就丢一对；invoke 成功而结果落盘失败，
+// 就留下"有尝试、无结果"。两种缺口都让按配对做统计/回放的下游算错，所以这里如实数出来，
+// 并给出方向：`Missing:"result"` = 尝试多于结果（调用发生了但结局没记上），
+// `Missing:"attempt"` = 结果多于尝试（有结局却没有尝试，正常路径不应出现）。
+func (s *Store) Pairing() (PairStats, error) {
+	var p PairStats
+	p.Missing = "none"
 	f, err := os.Open(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, 0, 0, nil
+			return p, nil
 		}
-		return 0, 0, 0, err
+		return p, err
 	}
 	defer f.Close()
-	var attempt, result int
 	dec := json.NewDecoder(f)
 	for {
 		var r Record
@@ -256,20 +264,24 @@ func (s *Store) Pairing() (int, int, int, error) {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return attempt, result, 0, fmt.Errorf("decode: %w", err)
+			return p, fmt.Errorf("decode: %w", err)
 		}
 		switch r.Event {
 		case EventInvoke, EventWriteInvoke:
-			attempt++
+			p.Attempt++
 		case EventInvokeResult, EventWriteResult:
-			result++
+			p.Result++
 		}
 	}
-	unpaired := attempt - result
-	if unpaired < 0 {
-		unpaired = -unpaired
+	switch {
+	case p.Attempt > p.Result:
+		p.Unpaired = p.Attempt - p.Result
+		p.Missing = "result"
+	case p.Result > p.Attempt:
+		p.Unpaired = p.Result - p.Attempt
+		p.Missing = "attempt"
 	}
-	return attempt, result, unpaired, nil
+	return p, nil
 }
 
 // Verify 校验整条哈希链；返回 (记录数, 坏记录行号, 错误)。
