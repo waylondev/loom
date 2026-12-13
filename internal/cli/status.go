@@ -24,6 +24,7 @@ func newDoctorCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor",
 		Short: "自检宿主环境（不连目标系统）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -200,6 +201,7 @@ func newStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "列出实例与插件生命周期状态",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)

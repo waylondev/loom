@@ -242,6 +242,21 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
   `unknown command "qery" for "loom db"（可用: …）`，不再保留 cobra 先撞上的
   `unknown flag: --max-rows`。只读 `message` 的调用方拿到的因果必须与 `hint` 一致；
   根因不是动词时 message 保持原文（I4）。
+- **静态分组与动态分组同一语义**（ADR-110）：`plugin` / `config` / `audit` 的分组命令遇到
+  不认识的子命令，同样发 `BAD_ARGUMENT/2` 信封 + `hint` + `expected.commands`；**不得**
+  只往 stderr 打用法然后 exit 0（stdout 为空 = agent 会读成"成功且无操作"）。无参数调用分组
+  才打印用法（stderr，exit 0）。
+- **位置参数一律显式拒绝**（ADR-110）：除 `Use` 里声明了位置参数的命令（`echo <message>`、
+  `schema [capability]`、`plugin adopt [ref]`、`plugin show <ref>`、`plugin uninstall <ref>`），
+  任何多给的位置参数都是 `BAD_ARGUMENT/2`，message 为
+  `unexpected argument "x" for "loom status"：本命令只接受 flag，不接受位置参数`——
+  不静默忽略（那会 `ok:true` 而输入被丢掉），也不说成 `unknown command`。
+- **`schema <cap>` 的"查不到"分两种**（ADR-110）：能力名不在命令树里 → `BAD_ARGUMENT/2` +
+  `expected.commands` 候选；名字存在、但没有任何实例声明它（含插件缺失导致节点缺失）→
+  `SERVICE_NOT_AVAILABLE/4`。前者改调用，后者装插件/配实例。
+- **配置未知键 fail-closed**（ADR-110）：顶层只认 `version` / `instances`，实例只认
+  `id` / `plugin` / `config` / `credentials` / `root`；拼错的键在解析期报 `CONFIG_INVALID/2`
+  并点名键与实例。`config` 的内容属于驱动自述，宿主不校验。
 
 ### 3.2.2 error.partial（失败前已经发生的事实，ADR-105）
 

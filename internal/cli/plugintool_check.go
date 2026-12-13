@@ -35,6 +35,7 @@ func newPluginCheckCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "check [--dir ./mydb] [--strict]",
 		Short: "按契约自检插件声明（只读，不执行调用）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			abs := resolveDir(dir)

@@ -2974,3 +2974,33 @@ CI 上它真的发挥作用了：`47608266870` 的日志里第一行就是
 **缺口**：本轮未在云主机真后端重跑；改动限于宿主参数解析，四类错误信封与后端无关。
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 128.8s，含新增
 `TestInstanceValueNotTreatedAsVerb` / `TestVerbMessageMatchesHint`）全绿；`gofmt` 无新增。
+
+### 8.74 复测第四轮（续）：宿主元命令静默成功、位置参数、schema 归因、配置未知键（ADR-110，0.5.10）
+
+- 平台：Windows 本地（amd64）· Go 1.26.12 · 宿主 `dist2\loom.exe` 0.5.10 + `--home .\dist2\home`
+- 目的：复测把矛头转向宿主自带命令，报出 D-14（P1）/ D-11 / D-15（P2）与四条 P3。
+- 范围：仅宿主参数解析、分组语义、schema 归因与配置解析；插件仅 db-postgres 的描述文案（0.1.12）。
+
+| 用例 | 0.5.9 | 0.5.10 |
+|---|---|---|
+| `plugin zzz` / `audit zzz` / `config zzz` | stdout 0 B、stderr 用法、**exit 0** | `BAD_ARGUMENT/2` 信封 + `expected.commands`（8 / 3 / 1 项）✅ |
+| `echo -i mem hello --bogus` | `unknown command hello`，`commands:null` | `unknown flag: --bogus` + `expected.flags`（含 `--message`），不再提 hello ✅ |
+| `status zzz` / `doctor zzz` / `version zzz` | 位置参数被丢弃，`ok:true` | `BAD_ARGUMENT/2`：`unexpected argument "zzz" for "loom status"：本命令只接受 flag，不接受位置参数` ✅ |
+| `plugin list extra` | 返回 12 个插件、exit 0 | 同上口径，`BAD_ARGUMENT/2` ✅ |
+| `db query -i pg --sql "select 1" extra` | `unknown command "extra"`，hint 为空清单 | `unexpected argument "extra"`，无假 hint ✅ |
+| `db qery -i pg` / `db qery --max-rows 3` | 两套文案（能力 / 子命令） | 一致：`qery 不是 db 下的子命令；最接近的是 query`，`expected.command:"query"` ✅ |
+| `schema zzz` | `SERVICE_NOT_AVAILABLE/4` | `BAD_ARGUMENT/2` + `hint` + `expected.commands`（25 项可用能力）✅ |
+| `schema db.query`（插件缺） | `SERVICE_NOT_AVAILABLE/4` | 保持 `SERVICE_NOT_AVAILABLE/4`（"名字存在但没声明"与"名字写错"分开）✅ |
+| 配置 `path:`（应为 `root:`） | 静默忽略，调用时报"dsn 必须提供" | `CONFIG_INVALID/2`：`instance "p": 未知键 "path"（只认 id / plugin / config / credentials / root）；拼错的键不会被静默忽略` ✅ |
+| `db-postgres` `params` 描述 | `语句须单条（多语句请不带 params）` | 协议事实表述（extended 只装一条语句；多语句由服务端原文报错；插件不预判）✅ |
+
+**判定口径**：静态分组与动态分组同语义；位置参数显式拒绝；`expected.commands` 不得为 null；
+`schema` 的"写错"（`BAD_ARGUMENT/2`）与"没装/没声明"（`SERVICE_NOT_AVAILABLE/4`）分开；
+配置未知键解析期 fail-closed。
+
+**缺口**：本轮仍在 Windows 本地，未在云主机真后端重跑；上述用例全部是宿主参数/配置面，
+与后端无关。`schema db.query` 的 SERVICE 分支由单测 `TestSchemaMissingPlugin` 锁住。
+**门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 133.1s）全绿；新增
+`TestStaticGroupUnknownSubcommandEmitsEnvelope` / `TestLeafPositionalIsNotVerb` /
+`TestExtraPositionalRejected` / `TestSchemaUnknownCapabilityIsBadArgument` /
+`TestVerbHintWordingUnified` / `TestUnknownKeysRejected` / `TestDriverConfigKeysNotPoliced`。

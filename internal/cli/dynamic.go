@@ -489,36 +489,17 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 		group := &cobra.Command{Use: kind, Short: kind + " 能力"}
 		// 群组命令必须可运行：cobra 对「不可运行的父命令 + 不认识的子命令」走
 		// ErrHelp（打印用法、退出 0、**不发信封**）——对 agent 来说，一次拼错的
-		// 能力名就等于"成功且无输出"（ADR-074）。给 RunE 之后：
-		//   无子命令 → 用法（stderr，exit 0，与 `loom` 一致）；
-		//   有子命令但不认识 → BAD_ARGUMENT 信封 + exit 2，并列出可用能力。
-		short := make([]string, 0, len(names))
-		for _, capName := range names {
-			short = append(short, kindSpecs[capName].name)
-		}
+		// 能力名就等于"成功且无输出"（ADR-074/ADR-110）。提示文案与静态分组共用
+		// 一个入口（applyVerbHint），不再出现"能力 vs 子命令"两套说法（D-13）。
 		group.Args = cobra.ArbitraryArgs
 		group.RunE = func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			// 机器可读修正位（03 §3.2）：能力名拼错时直接给出候选，agent 无需再跑 schema。
-			// 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
-			//   ① 编辑距离最近（`qery` → `query`）；② 唯一前缀（`q` → `query`）。
-			suggest, expected := "", map[string]any{"given": args[0], "commands": short}
-			if best, ok := nearestMatch(args[0], short); ok {
-				suggest = best
-			} else if uniq := uniquePrefix(args[0], short); uniq != "" {
-				suggest = uniq
-			}
-			hint := fmt.Sprintf("%s 不是 %s 下的能力；可用能力见 expected.commands", args[0], kind)
-			if suggest != "" {
-				hint = fmt.Sprintf("%s 不是 %s 下的能力；你是不是指 %s", args[0], kind, suggest)
-				expected["command"] = suggest
-			}
-			envelope.Emit(envelope.Fail(kind, "BAD_ARGUMENT",
-				fmt.Sprintf("unknown command %q for %q（可用: %s）",
-					args[0], "loom "+kind, strings.Join(short, " ")),
-				envelope.ExitBadArgs, 0).WithHint(hint, expected))
+			env := envelope.Fail(kind, "BAD_ARGUMENT", verbMessage(cmd, args[0]),
+				envelope.ExitBadArgs, 0)
+			applyVerbHint(cmd, args[0], env)
+			envelope.Emit(env)
 			return nil
 		}
 		for _, capName := range names {
@@ -541,9 +522,9 @@ func (spec *capabilitySpec) command() *cobra.Command {
 		Use:   spec.name,
 		Short: spec.capability,
 		// 能力命令的入参全部是 flag（ADR-041 由 schema 推导）。多余的位置参数
-		// 一律拒绝：`loom db query -i x "select 1"` 这种写法此前会被静默忽略，
-		// agent 看着 exit 0 的信封，SQL 其实早被扔掉（ADR-074）。
-		Args: cobra.NoArgs,
+		// 一律拒绝，且必须说清"这是多给的位置参数"——用 cobra.NoArgs 会报成
+		// `unknown command`，把"多写了一个词"说成"命令名拼错"（ADR-110 D-12）。
+		Args: noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return spec.run(cmd)
 		},

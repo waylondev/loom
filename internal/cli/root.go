@@ -290,6 +290,47 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 	}
 }
 
+// noPositional 拒绝一切位置参数，并说清"本命令的入参全是 flag"（ADR-110 D-12/D-15）。
+//
+// 为什么不用 cobra.NoArgs：它的报错是 `unknown command "extra" for "loom db query"`，
+// 把"多给了一个位置参数"说成"命令名拼错"，agent 会去改命令名（D-12）。
+// status/doctor/plugin list 这类**本来就没有位置参数**的叶子命令，此前多给的词
+// 被 cobra 静默忽略、信封 ok:true——看起来成功，实际丢了输入（D-15）。
+func noPositional(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return fmt.Errorf("unexpected argument %q for %q：本命令只接受 flag，不接受位置参数",
+		args[0], cmd.CommandPath())
+}
+
+// attachGroupRunE 给"纯分组"命令装可运行语义（ADR-110 D-14）。
+//
+// cobra 对「不可运行的父命令 + 不认识的子命令」走 ErrHelp：只往 stderr 打用法、
+// ExecuteC 把它吞成 nil、退出码 0、stdout 一个字节都没有。对 agent 来说，
+// `loom plugin unistall` 就等于"成功且无输出"。动态分组（db/cache/…）早已这样处理，
+// 但 plugin / config / audit 这三个静态分组漏了：
+//
+//	无子命令参数 → 用法（stderr，exit 0，与 `loom` 一致）
+//	有但不认识   → BAD_ARGUMENT 信封 + exit 2，并列出可用子命令
+func attachGroupRunE(c *cobra.Command) {
+	c.Args = cobra.ArbitraryArgs
+	c.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return cmd.Help()
+		}
+		command := strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name())), " ", ".")
+		if command == "" {
+			command = cmd.Root().Name()
+		}
+		env := envelope.Fail(command, "BAD_ARGUMENT", verbMessage(cmd, args[0]),
+			envelope.ExitBadArgs, 0)
+		applyVerbHint(cmd, args[0], env)
+		envelope.Emit(env)
+		return nil
+	}
+}
+
 // verbMessage 是"子命令/能力名不存在"的根因文案（message 与 hint 同源，ADR-109）。
 func verbMessage(c *cobra.Command, given string) string {
 	names := childNames(c)
@@ -319,6 +360,11 @@ func childNames(c *cobra.Command) []string {
 // 编辑距离最近（`qery` → `query`）；唯一前缀（`q` → `query`）。
 func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
 	names := childNames(c)
+	// 没有子命令可列时，"不是子命令"这句话本身就是错的（叶子上给位置参数、或
+	// 命令树为空）：不给 hint，避免 `expected.commands:null` 这种悬空指针。
+	if len(names) == 0 {
+		return
+	}
 	kind := ""
 	if f := strings.Fields(strings.TrimPrefix(c.CommandPath(), c.Root().Name())); len(f) > 0 {
 		kind = strings.Join(f, ".")
@@ -383,6 +429,12 @@ func unknownVerb(root *cobra.Command, args []string) (string, *cobra.Command, bo
 			}
 		}
 		if !matched {
+			// 叶子命令的剩余词是它自己的位置参数（`echo <message>`），不是拼错的动词。
+			// 早先这里无条件返回"未知动词"，于是 `echo -i mem hello --bogus` 的真实报错
+			// 被改写成 `unknown command hello`，还指向一个空清单（ADR-110 D-11）。
+			if len(childNames(cur)) == 0 {
+				return "", cur, false
+			}
 			return a, cur, true
 		}
 	}

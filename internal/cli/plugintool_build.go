@@ -23,6 +23,7 @@ func newPluginBuildCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "build [--dir ./mydb]",
 		Short: "构建插件二进制（CGO_ENABLED=0）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			abs := resolveDir(dir)

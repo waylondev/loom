@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,6 +20,8 @@ func newSchemaCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "schema [capability]",
 		Short: "输出能力自省 schema（capability 形如 db.query；插件级用 plugin <ref>）",
+		// 位置参数最多两个（`plugin <ref>` 形态）；多给的词此前被静默忽略（ADR-110 D-15）。
+		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -67,9 +71,34 @@ func newSchemaCmd() *cobra.Command {
 				svc := args[0]
 				v, ok := services[svc]
 				if !ok {
-					envelope.Emit(envelope.Fail("schema."+svc, "SERVICE_NOT_AVAILABLE",
-						"unknown capability "+svc, envelope.ExitPluginUnavailable,
-						time.Since(start).Milliseconds()))
+					// 两种"查不到"必须分开（ADR-110 D-16）：
+					//   - 能力名在命令树里存在，但没有实例/插件声明它 → 服务不可用（装插件/配实例）
+					//   - 能力名根本不在命令树里 → 调用方写错了（改名字；给候选清单）
+					// 此前一律报 SERVICE_NOT_AVAILABLE/4，agent 会去查环境而不是改调用。
+					if isKnownCapability(cmd, env, svc) {
+						envelope.Emit(envelope.Fail("schema."+svc, "SERVICE_NOT_AVAILABLE",
+							"capability not declared by any configured instance: "+svc,
+							envelope.ExitPluginUnavailable, time.Since(start).Milliseconds()))
+						return nil
+					}
+					names := make([]string, 0, len(services))
+					for name := range services {
+						names = append(names, name)
+					}
+					sort.Strings(names)
+					e := envelope.Fail("schema."+svc, "BAD_ARGUMENT",
+						fmt.Sprintf("unknown capability %q（可用能力见 expected.commands）", svc),
+						envelope.ExitBadArgs, time.Since(start).Milliseconds())
+					hint := fmt.Sprintf("%s 不是本机已配置的能力；可用能力见 expected.commands", svc)
+					expected := map[string]any{"given": svc, "commands": names}
+					if best, ok := nearestMatch(svc, names); ok {
+						hint = fmt.Sprintf("%s 不是本机已配置的能力；最接近的是 %s", svc, best)
+						expected["command"] = best
+					}
+					if len(names) == 0 {
+						hint = fmt.Sprintf("%s 不是本机已配置的能力；当前没有可用能力（先装插件、再配实例）", svc)
+					}
+					envelope.Emit(e.WithHint(hint, expected))
 					return nil
 				}
 				envelope.Emit(envelope.OK("schema."+svc, "", "", v,
@@ -86,6 +115,50 @@ func newSchemaCmd() *cobra.Command {
 	}
 	c.Flags().String("capability", "", "要查询的能力名（如 db.query；等价于位置参数）")
 	return c
+}
+
+// isKnownCapability 判定能力名是否**真实存在**，用于区分"服务不可用"与"名字写错"。
+//
+// 两个来源，任一成立即算存在：
+//  1. 命令树里有节点（形如 db.query → `loom db query`）：树是能力名的唯一投影
+//     （ADR-041/096），有节点但没有任何实例声明它 → 服务不可用；
+//  2. 命令树里没有节点，但配置声明了这个 kind 的实例、且该 kind 的插件**全部**
+//     不可用（没装/二进制缺）——节点之所以缺失是插件缺，不是名字错。
+//
+// 两个都不成立才是"调用方写错"（BAD_ARGUMENT + 候选清单）。要求能力名至少两级
+// （kind.capability），否则 `schema db` 会被当成"能力存在但不可用"。
+func isKnownCapability(cmd *cobra.Command, e env, svc string) bool {
+	parts := strings.Split(svc, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	if c, _, err := cmd.Root().Find(parts); err == nil && c != nil {
+		if c.Parent() != nil && c.Parent().Parent() != nil {
+			return true
+		}
+	}
+	kind := parts[0]
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil || cfg == nil {
+		return false
+	}
+	drivers := map[string]bool{}
+	for _, inst := range cfg.Instances {
+		k, d, perr := parseRef(inst.Plugin)
+		if perr == nil && k == kind {
+			drivers[d] = true
+		}
+	}
+	if len(drivers) == 0 {
+		return false
+	}
+	for d := range drivers {
+		if _, ferr := registry.Find(kind, d, e.pluginDir); ferr == nil {
+			// 插件在，节点本该生成——名字仍然对不上，就是写错了。
+			return false
+		}
+	}
+	return true
 }
 
 // capSchema 是能力的入参+出参 schema 信息（来自插件 manifest，ADR-016/ADR-041），

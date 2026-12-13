@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.11"
+	version    = "0.1.12"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -639,7 +639,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
-					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 $1,$2…；省略=不绑定。只接受标量 string/number/boolean/null。绑定走 extended 协议，因此语句须单条（多语句请不带 params）（ADR-082）" }
+					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 $1,$2…；省略=不绑定。只接受标量 string/number/boolean/null。绑定走 extended 协议，而该协议本身只装一条语句——真把多语句塞进来时由服务端原文报错（cannot insert multiple commands into a prepared statement），插件不预判；要一次执行多条语句请省略 params（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),

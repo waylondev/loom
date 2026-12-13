@@ -27,6 +27,7 @@ func newAuditCmd() *cobra.Command {
 	verify := &cobra.Command{
 		Use:   "verify",
 		Short: "校验审计哈希链完整性",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -57,6 +58,7 @@ func newAuditCmd() *cobra.Command {
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "列出最近审计记录",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -76,6 +78,7 @@ func newAuditCmd() *cobra.Command {
 	}
 
 	root.AddCommand(list, verify, newAuditExportCmd())
+	attachGroupRunE(root)
 	return root
 }
 
@@ -90,6 +93,7 @@ func newAuditExportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export",
 		Short: "把审计链整体导出为 JSONL 副本（不改写、不裁剪；轮转与保留交给外部工具）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)

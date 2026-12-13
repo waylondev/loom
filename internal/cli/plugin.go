@@ -30,6 +30,7 @@ func newPluginCmd() *cobra.Command {
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "列出可用插件（插件目录 + PATH）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -153,6 +154,7 @@ func newPluginCmd() *cobra.Command {
 
 	root.AddCommand(list, show)
 	addPluginTools(root)
+	attachGroupRunE(root)
 	return root
 }
 

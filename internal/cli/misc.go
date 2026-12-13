@@ -12,13 +12,14 @@ import (
 // version 在构建期注入（-ldflags "-X main.version=..." 未必可用，内联默认即可）。
 // 这里必须是**当前发布版本**：release-package.sh 的 auto 模式直接读这一行，
 // 源码里写着旧版本、产物却叫新版本，是本仓库曾经踩过的坑（v0.1.8 的二进制报 0.1.7）。
-var version = "0.5.9"
+var version = "0.5.10"
 
 // newVersionCmd: `loom version`（豁免命令：instance/plugin 空串，03 §2.3）
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "显示宿主版本",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -37,6 +38,7 @@ func newInitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
 		Short: "初始化 loom 主目录与最小配置文件",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -85,6 +87,7 @@ func newConfigCmd() *cobra.Command {
 	show := &cobra.Command{
 		Use:   "show",
 		Short: "显示配置摘要（凭据默认脱敏）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -108,5 +111,6 @@ func newConfigCmd() *cobra.Command {
 	}
 	show.Flags().BoolVar(&reveal, "reveal", false, "显示明文凭据（风险提示）")
 	c.AddCommand(show)
+	attachGroupRunE(c)
 	return c
 }

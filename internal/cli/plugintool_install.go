@@ -23,6 +23,7 @@ func newPluginInstallCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "install [--dir ./mydb]",
 		Short: "校验并安装插件（登记 SHA-256 到 index.json）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)

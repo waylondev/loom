@@ -88,19 +88,101 @@ type Instance struct {
 }
 
 // Load 读取并解析 config 文件。
+//
+// 未知键**报错而不是静默忽略**（ADR-110 D-07）：写了 `path:` 却当成 `root:` 用、
+// 或把 `credential:` 拼错成 `credentials` 以外的词，配置看起来生效、调用时才炸在
+// 别处（"dsn 必须提供"），根因和现象隔着两层。config 是声明面，声明错就该在
+// 解析期 fail-closed。逐实例的 `config:` 内容由驱动自述，这里不校验。
 func Load(path string) (*File, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if err := checkKnownKeys(&doc); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
 	var f File
-	if err := yaml.Unmarshal(b, &f); err != nil {
+	if err := doc.Decode(&f); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// checkKnownKeys 校验顶层键与实例键（File/Instance 的全部 yaml 字段）。
+//
+// 用节点遍历而不是 struct 的 KnownFields：File/Instance 都有自定义
+// UnmarshalYAML（映射/数组两种形态归一化），KnownFields 不会穿透进去。
+func checkKnownKeys(doc *yaml.Node) error {
+	node := doc
+	if node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return nil
+		}
+		node = node.Content[0]
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil // 交给后续解码报"配置必须是映射"
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, val := node.Content[i].Value, node.Content[i+1]
+		switch key {
+		case "version":
+		case "instances":
+			if err := checkInstanceKeys(val); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("未知顶层键 %q（只认 version / instances）；拼错的键不会被静默忽略", key)
+		}
+	}
+	return nil
+}
+
+// checkInstanceKeys 校验每个实例的键（数组与映射两种形态都覆盖）。
+func checkInstanceKeys(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			if err := checkOneInstance(item, ""); err != nil {
+				return err
+			}
+		}
+	case yaml.MappingNode:
+		// 映射形态：键是实例 id，值是实例体。
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if err := checkOneInstance(node.Content[i+1], node.Content[i].Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkOneInstance 校验单个实例体的键。idHint 仅用于映射形态的报错定位。
+func checkOneInstance(node *yaml.Node, idHint string) error {
+	if node.Kind != yaml.MappingNode {
+		return nil // 非映射体交给解码报错
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		switch key {
+		case "id", "plugin", "config", "credentials", "root":
+		default:
+			where := "instance"
+			if idHint != "" {
+				where = fmt.Sprintf("instance %q", idHint)
+			}
+			return fmt.Errorf("%s: 未知键 %q（只认 id / plugin / config / credentials / root）；拼错的键不会被静默忽略", where, key)
+		}
+	}
+	return nil
 }
 
 // Validate 校验配置一致性：实例 id 唯一、plugin 引用格式合法。

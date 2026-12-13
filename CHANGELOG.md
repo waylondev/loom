@@ -1,3 +1,14 @@
+## 0.5.10 — 2026-12-13
+
+- **宿主静态分组不再"静默成功"（ADR-110 D-14，宿主）**：`plugin zzz` / `audit zzz` / `config zzz` 此前 stdout 0 B、stderr 打用法、**exit 0**（cobra 把 `flag.ErrHelp` 吞成 nil）。现在三个分组共用 `attachGroupRunE`：无参数 → 用法（stderr，exit 0）；不认识的子命令 → `BAD_ARGUMENT/2` 信封 + `hint` + `expected.commands`。动态分组也改成复用同一入口。
+- **叶子命令的位置参数不再被当成"未知子命令"（ADR-110 D-11）**：`echo -i mem hello --bogus` 此前只报 `unknown command hello`、`commands:null`。`unknownVerb` 在叶子命令处停止判定；`applyVerbHint` 在候选为空时直接不发 hint。
+- **多给的位置参数一律报错（ADR-110 D-12/D-15）**：`status zzz` / `doctor zzz` / `plugin list extra` 此前位置参数被静默丢弃、`ok:true`；`db query ... extra` 被说成 `unknown command`。新增 `noPositional`，message 为 `unexpected argument "x" for "loom status"：本命令只接受 flag，不接受位置参数`；`echo`/`schema`/`plugin adopt` 保持各自的位置参数上限。
+- **同一根因一套文案（ADR-110 D-13）**：动态分组的"不是 db 下的能力"与重走参数的"不是子命令"统一为 `X 不是 <path> 下的子命令；最接近的是 Y`。
+- **`schema <cap>` 区分"写错"与"没装"（ADR-110 D-16）**：名字不在命令树里 → `BAD_ARGUMENT/2` + 候选清单；名字存在但没有实例声明（含插件缺失）→ 保持 `SERVICE_NOT_AVAILABLE/4`。
+- **配置未知键 fail-closed（ADR-110 D-07，config）**：顶层只认 version/instances，实例只认 id/plugin/config/credentials/root；`path:` 这类拼错的键在解析期报 `CONFIG_INVALID` 并点名键与实例，不再静默忽略后在调用时才炸。
+- **db-postgres 0.1.12（ADR-110 D-08）**：`params` 描述不再写"语句须单条"这条我方规矩，改为协议事实（extended 协议只装一条语句，多语句由服务端原文报错，插件不预判；要一次执行多条请省略 params）。
+- 读数见 `docs/09-acceptance.md` §8.74。
+
 ## 0.5.9 — 2026-12-13
 
 - **带 `-i <实例>` 的解析期报错不再冒出假 hint（ADR-109 D6，宿主）**：0.5.8 为"按命令树重走参数"只跳了 `--flag value`，`-i` 的短 flag 值没被吃掉，实例名 `pg` 被当成"多余的子命令"，于是 `--output yaml`、未知 flag、`--max-rows abc`、`-i` 换位置这四类日常错误都附带 `hint:"pg 不是 db.query 下的子命令"` 且 `expected.commands:null`。现在 `unknownVerb` 按"这个 flag 吃不吃值"成对跳过（`takesValue` 查 Flags/InheritedFlags/根 PersistentFlags，布尔与 `NoOptDefVal` 不吃值，未知 flag 按值型处理），已识别的 flag 值不参与动词判定。

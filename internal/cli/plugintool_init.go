@@ -25,6 +25,7 @@ func newPluginInitCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "init --kind <kind> --driver <name> [--dir ./mydb]",
 		Short: "生成插件项目骨架（plugin.yaml + go.mod + main.go）",
+		Args:  noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			if kind == "" || driver == "" {

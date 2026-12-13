@@ -2103,3 +2103,58 @@ root 之外 → `PATH_VIOLATION`）。
 信封里只剩真实原因，没有假 hint、没有悬空 `commands`；`db qery --max-rows 3` 的
 message 与 hint 同源。插件无改动，仅宿主。
 
+### ADR-110 复测第四轮（续）：宿主元命令的"静默成功"与假因果（0.5.10，2026-12-13）
+
+**背景**：0.5.9 的解析层修好后，复测把矛头转向宿主**自带**的命令（不是插件层），
+发现一组同一性质的问题：**看起来成功，实际什么都没做**，以及**把一种错误说成另一种**。
+
+- **D-14（P1）** `plugin zzz` / `audit zzz` / `config zzz` → stdout 0 B、stderr 打用法、**exit 0**。
+  根因：这三个分组没有 `RunE`，cobra 对"不可运行的父命令 + 不认识的子命令"返回 `flag.ErrHelp`，
+  `ExecuteC` 把它吞成 nil。动态分组（db/cache/mq/file/http）一直是对的：发信封 + exit 2。
+- **D-11（P2）** `echo -i mem hello --bogus` → 只报 `unknown command hello`，`commands:null`。
+  根因：`unknownVerb` 重走参数时把"命令树上没有匹配"的**任何**词都当动词，叶子命令的位置参数
+  （echo `<message>`）也被吞进去；`applyVerbHint` 在候选为空时仍发 hint。
+- **D-15（P2）** `status zzz` / `doctor zzz` / `plugin list extra` → 位置参数被静默丢弃、`ok:true`。
+- **D-12（P3）** `db query ... extra` → cobra.NoArgs 报成 `unknown command "extra"`，
+  把"多给了一个位置参数"说成"命令名拼错"，hint 指向空清单。
+- **D-13（P3）** 同一根因两套文案：动态分组"不是 db 下的能力；你是不是指 query" vs
+  重走参数"不是子命令；最接近的是 query"。
+- **D-16（P3）** `schema zzz` → `SERVICE_NOT_AVAILABLE/4`，其余分组同类错误是 `BAD_ARGUMENT/2`。
+- **D-07（P3）** 配置里的未知键静默忽略（`path:` 不告警，调用时才炸在"dsn 必须提供"）。
+- **D-08（P3）** `plugins/db-postgres/main.go` 的 `params` 描述仍写"语句须单条"。
+
+**决定**：
+
+- **D-14：纯分组建 `attachGroupRunE`**（plugin/config/audit 各一行）。无子命令参数 → 用法
+  （stderr，exit 0，与 `loom` 一致）；有不认识的子命令 → `BAD_ARGUMENT/2` 信封 + `expected.commands`。
+  动态分组改成复用同一入口，不再各写一套。
+- **D-11：`unknownVerb` 在叶子命令处停止判定**——`cur` 没有可见子命令时，剩余非 flag 词是
+  该命令自己的位置参数，不是拼错的动词。`applyVerbHint` 在候选为空时**直接不发** hint，
+  消灭 `expected.commands:null`。
+- **D-15/D-12：`noPositional` 拒绝一切位置参数**，message 写明"本命令只接受 flag，不接受位置参数"。
+  用于 version/init/status/doctor/config show/plugin list/audit list·verify·export/plugin
+  install·build·check·init 与全部能力命令；`echo` 保持 `MaximumNArgs(1)`、`schema` 用
+  `MaximumNArgs(2)`、`plugin adopt` 用 `MaximumNArgs(1)`（它们确实有位置参数）。
+- **D-13：文案只有一套**（`applyVerbHint`）：`X 不是 <path> 下的子命令；最接近的是 Y`；
+  无近似时 `…；可用子命令见 expected.commands`。message 由 `verbMessage` 生成，与 hint 同源。
+- **D-16：`schema <cap>` 分两种"查不到"**：名字在命令树里存在 / 配置声明了该 kind 但插件全缺
+  → `SERVICE_NOT_AVAILABLE/4`（装插件、配实例）；名字根本不存在 → `BAD_ARGUMENT/2` +
+  `expected.commands` 候选清单。判据是命令树 + 配置声明 + 插件二进制是否可发现，不维护能力白名单。
+- **D-07：配置未知键 fail-closed**。`config.Load` 先解析成 `yaml.Node`，校验顶层键
+  （version/instances）与实例键（id/plugin/config/credentials/root），未知键直接
+  `CONFIG_INVALID` 并点名键与所在实例；`config:` 内容属于驱动自述，不校验。
+- **D-08：改写 `params` 描述**：把"语句须单条"从**我们的规矩**改成**协议事实**——
+  extended 协议本身只装一条语句，多语句由服务端原文报错，插件不预判；要执行多语句请省略 params。
+
+**被否决的方案**：
+
+- **只给静态分组补 `Args` 而不补 `RunE`**：`Args` 只在 RunE 之前跑，分组没有 RunE 时
+  cobra 直接走 ErrHelp，仍然 exit 0——治不了 D-14。
+- **让服务端/驱动去拒多余位置参数**：位置参数在 cobra 解析层就被丢弃，到不了插件；
+  必须在宿主拒绝，否则"看起来成功"无法消除。
+- **把 schema 的未知能力统一改成 BAD_ARGUMENT**：会把"插件没装导致能力缺席"也说成调用方写错，
+  与 ADR-041"自省必须真实"冲突（`TestSchemaMissingPlugin` 锁的就是这个）。
+
+**后果**：静态分组与动态分组的失败语义一致；任何多给的位置参数、任何拼错的子命令都得到
+失败信封 + exit 2 + 可执行修正位；`expected.commands` 不再为 null；配置拼错的键在解析期报出；
+`schema` 的"写错"与"没装"分开。插件侧只有 db-postgres 的 description 文案变化（0.1.12）。

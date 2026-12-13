@@ -30,6 +30,7 @@ func newPluginAdoptCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "adopt [<kind:driver>|--all] [--dir <plugin-dir>]",
 		Short: "把目录里已部署但未登记的插件补登记进 index.json",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
