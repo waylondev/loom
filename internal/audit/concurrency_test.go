@@ -95,7 +95,7 @@ func TestLockIsExclusive(t *testing.T) {
 				return
 			}
 			defer f.Close()
-			unlock, err := lockExclusive(f)
+			unlock, err := lockExclusive(f, 5*time.Second)
 			if err != nil {
 				t.Errorf("lock: %v", err)
 				return

@@ -140,7 +140,9 @@ func newSession(cmd *cobra.Command, kind, capability, instance string) (*session
 	s.pluginID = kind + "-" + d
 
 	s.timeout = to
-	s.ctx, s.cancel = runtime.ContextWithTimeout(rootCtx, s.timeout)
+	// 只建可取消的**基 ctx**（SIGINT/SIGTERM 取消在途调用）；带 --timeout 的操作
+	// 窗口在 runInvoke 里创建——审计落盘不占调用预算（ADR-112）。
+	s.ctx, s.cancel = context.WithCancel(rootCtx)
 	return s, nil
 }
 
@@ -263,21 +265,21 @@ func (s *session) ensureAudit() *audit.Store {
 	return s.audit
 }
 
-func (s *session) auditLog(ev audit.EventType, detail string) {
+func (s *session) auditLog(ev audit.EventType, detail string) error {
 	st := s.ensureAudit()
 	if st == nil {
-		return
+		return nil
 	}
-	st.Log(ev, s.instance, s.pluginID, s.capability, detail)
+	return st.Log(ev, s.instance, s.pluginID, s.capability, detail)
 }
 
 // auditOutcome 记录**结果**事件（附带耗时与退出码，ADR-054）。
-func (s *session) auditOutcome(ev audit.EventType, detail string, durationMS int64, exitCode int) {
+func (s *session) auditOutcome(ev audit.EventType, detail string, durationMS int64, exitCode int) error {
 	st := s.ensureAudit()
 	if st == nil {
-		return
+		return nil
 	}
-	st.LogOutcome(ev, s.instance, s.pluginID, s.capability, detail, durationMS, exitCode)
+	return st.LogOutcome(ev, s.instance, s.pluginID, s.capability, detail, durationMS, exitCode)
 }
 
 // connConfig 组装连接描述符。
@@ -410,21 +412,42 @@ func resolveInlineRef(v string) (string, error) {
 //   - Connect 失败 → CONNECT_FAILED(5)（插件可返回更具体的码）；
 //   - 能力返回错误 → 插件错误码原样透传（含驱动自身的权限/语法错误）。
 func (s *session) runInvoke(params map[string]any, write bool, detail string) *envelope.Envelope {
-	start := time.Now()
-	// ADR-054：非写调用也进审计（触发点④），调用与写路径同一对事件形状。
+	// 审计写入（ADR-054 触发点④）先于插件拉起，但**不占 --timeout 预算**（ADR-112）：
+	// 审计锁在慢文件系统上要等 1–7 秒，若算进调用窗口，30s 会被吃光，
+	// 最后报出来的是假的 "plugin handshake timed out"。
+	var auditNotes []string
+	noteAudit := func(err error) {
+		if err != nil {
+			auditNotes = append(auditNotes, "audit: "+err.Error())
+		}
+	}
+	withAuditNotes := func(env *envelope.Envelope) *envelope.Envelope {
+		if len(auditNotes) == 0 {
+			return env
+		}
+		env.Warnings = append(env.Warnings, auditNotes...)
+		return env
+	}
+
 	if write {
-		s.auditLog(audit.EventWriteInvoke, detail)
+		noteAudit(s.auditLog(audit.EventWriteInvoke, detail))
 	} else {
-		s.auditLog(audit.EventInvoke, detail)
+		noteAudit(s.auditLog(audit.EventInvoke, detail))
 	}
 	// resultEvent 是本路径的结果事件名（写/非写各一套，互不混用）。
 	resultEvent := audit.EventInvokeResult
 	if write {
 		resultEvent = audit.EventWriteResult
 	}
+
+	// 操作窗口从这里开始：包含插件拉起、建连、调用，不含上面的审计落盘。
+	ctx, cancel := runtime.ContextWithTimeout(s.ctx, s.timeout)
+	defer cancel()
+	start := time.Now()
+
 	failed := func(code, msg string) *envelope.Envelope {
-		s.auditOutcome(resultEvent, "failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code))
-		return s.fail(code, msg)
+		noteAudit(s.auditOutcome(resultEvent, "failed: "+msg, time.Since(start).Milliseconds(), envelope.ExitForError(code)))
+		return withAuditNotes(s.fail(code, msg))
 	}
 	// failedFrom 保留插件给出的 error.partial（ADR-105）：多语句写中途失败时，
 	// ok:false 只说"这次没成"，已应用多少是目标系统的读数，不能丢。
@@ -445,7 +468,7 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 		return failed("CREDENTIAL_NOT_FOUND", cerr.Error())
 	}
 
-	cl, serr := runtime.Spawn(s.ctx, runtime.Options{
+	cl, serr := runtime.Spawn(ctx, runtime.Options{
 		Bin:        s.bin,
 		PluginName: s.pluginID,
 		ExtraEnv:   s.extraEnv,
@@ -456,12 +479,12 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	defer cl.Close()
 
 	if s.needConnect {
-		if err := cl.RPC().Connect(s.ctx, s.instance, connCfg); err != nil {
+		if err := cl.RPC().Connect(ctx, s.instance, connCfg); err != nil {
 			return attachTimeoutFact(failed(connectCode(err), typesMsg(err)), s.timeout)
 		}
 	}
 	start = time.Now() // 结果事件的耗时只算"这一次调用"，不含拉起与建连
-	res, err := cl.RPC().InvokeOn(s.ctx, s.instReq(), s.capability, params)
+	res, err := cl.RPC().InvokeOn(ctx, s.instReq(ctx), s.capability, params)
 	if err != nil {
 		return failedFrom(err)
 	}
@@ -471,8 +494,8 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	if ok, why := cl.StdoutOK(); !ok {
 		return failed("PLUGIN_CRASHED", why)
 	}
-	s.auditOutcome(resultEvent, "ok", time.Since(start).Milliseconds(), envelope.ExitOK)
-	return envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms())
+	noteAudit(s.auditOutcome(resultEvent, "ok", time.Since(start).Milliseconds(), envelope.ExitOK))
+	return withAuditNotes(envelope.OK(s.capability, s.instance, s.pluginID, res, s.ms()))
 }
 
 // attachTimeoutFact 给 TIMEOUT 信封补"生效超时"这一事实（ADR-111 R-5）。
@@ -484,7 +507,7 @@ func attachTimeoutFact(env *envelope.Envelope, timeout time.Duration) *envelope.
 		return env
 	}
 	return env.WithHint(
-		fmt.Sprintf("本次生效超时 %s（--timeout）；这是宿主窗口到期，不是目标系统报错——先判断窗口太小还是请求本身慢，再决定调大 --timeout 或收窄请求", timeout),
+		fmt.Sprintf("本次生效超时 %s（--timeout）；这是宿主窗口到期，不是目标系统报错——先判断窗口太小还是请求本身慢，再决定调大 --timeout 或收窄请求。metrics.duration_ms 还包含超时后的进程回收（最长 2s），不等于窗口长度", timeout),
 		map[string]any{"timeout": timeout.String()})
 }
 

@@ -265,6 +265,14 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
   `config show`）一律 `CONFIG_INVALID/2`；不读配置的 `plugin list` / `version` / `audit` 正常
   输出，但 `plugin list` 会在 `warnings` 里写明 `config not parseable: …`——同一台 home 上
   不同命令不得出现"一个有错误、一个说没问题、一个连警告都没有"。
+- **审计锁有上限，跳过要告知**（ADR-112）：跨进程追加锁最多等 3s；等不到就**跳过本条
+  审计记录**（不写 → 不产生链分支，`audit verify` 仍 valid），并在信封 `warnings` 写
+  `audit: cross-process audit lock not acquired within wait window`，同时 `doctor` 的
+  `audit.healthy` 为 false。审计是可观测记录，不是授权层：任何情况下它都不能把调用
+  变成串行队列，也不能让 agent 在"看起来成功"里看不到记录缺失。
+- **`--timeout` 只覆盖目标系统调用**（ADR-112）：审计落盘（含 3s/条的锁等待）发生在
+  操作窗口之外；`TIMEOUT/6` 的 `duration_ms` 仍可能比 `expected.timeout` 多最多 2s——
+  那是插件进程回收（go-plugin 固定 Quit grace），hint 会说明，metric 不伪造。
 
 ### 3.2.2 error.partial（失败前已经发生的事实，ADR-105）
 

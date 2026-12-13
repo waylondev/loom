@@ -1,3 +1,11 @@
+
+## 0.5.12 — 2026-12-13
+
+- **审计锁不再无限期阻塞（ADR-112，宿主）**：`audit.lockedAppend` 的 flock 改为 `LOCK_NB` 轮询 + 指数退避，最多等 3s（Windows 用 `LOCKFILE_FAIL_IMMEDIATELY`）。等不到就**跳过本条记录**（不写 → 不产生链分支，`audit verify` 仍 valid），并在信封 `warnings` 写 `audit: cross-process audit lock not acquired within wait window`，`doctor` 的 `audit.healthy` 同步为 false。根因：云主机 hpvs_fs 上单次 flock 等待 1–7s，20 并发被逐级放大到 100s+。
+- **审计等待不再占用 `--timeout` 预算（ADR-112，宿主）**：session 只建可取消基 ctx，带超时的操作 ctx 改在 `runInvoke` 里、审计写入**之后**创建，`instReq` 的 deadline 随之从操作起点算。此前审计阻塞会吃光 30s 窗口，最后报出假的 `plugin handshake timed out`。
+- **TIMEOUT 的 `duration_ms` 不再被误读（ADR-112，宿主）**：hint 补明"duration_ms 还包含超时后的进程回收（最长 2s），不等于窗口长度"——那是 go-plugin 固定 Quit grace，不是窗口被吃。
+
+## 0.5.11 — 2026-12-13
 ## 0.5.11 — 2026-12-13
 
 - **`TIMEOUT/6` 带生效超时值（ADR-111 R-5，宿主）**：此前 `error.message` 只有底层原文 `context canceled`，窗口长度只能从 `metrics.duration_ms` 反推（`--timeout 30s` 报 `duration_ms:1041`）。现在 `message` 不变（I4），另给 `hint` + `expected.timeout`（如 `"500ms"`），明确"宿主 `--timeout` 窗口到期，不是目标系统报错"。已有插件级 hint 不覆盖。

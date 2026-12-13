@@ -2193,3 +2193,50 @@ message 与 hint 同源。插件无改动，仅宿主。
 
 **后果**：超时可从 `expected.timeout` 取窗口长度；同一 home 上不再出现"一个报错、一个说没问题、
 一个连警告都没有"。R-1/R-2/R-3 明确留待插件层。
+
+### ADR-112 复测第六轮：审计锁不设上限 = 假超时（0.5.12，2026-12-13）
+
+**背景**：只读扫描把并发瓶颈定位到审计锁，且它伪造了错误归因。
+
+- 同一条 SQLite 查询单跑 ~30ms；10 并发 echo 出现 1048/1074/3089/7138ms 的台阶，
+  20 并发 SQLite wall 123s；对照 20 并发 `version`（不写审计）196ms。
+- 云主机 `/home` 是 hpvs_fs：独立探针 8 进程抢 flock，单次等待 1–7 秒。而
+  `runInvoke` 在拉起插件**之前**写 invoke 审计，`audit.lockedAppend` 的 flock
+  是阻塞式（注释写"取不到锁不阻断调用"，实际无限期等），每次调用写 2 条，
+  延迟按 1s/3s/7s/15s/31s/62s 逐级放大。
+- 连带后果：`--timeout 30s` 吐出的 TIMEOUT 信封 `duration_ms` 是 61945 /
+  122618ms，message 是 `plugin handshake timed out`——插件根本没来得及起，
+  是审计锁先把窗口吃光；0.5.11 刚加的 hint 反而把排查引向插件。
+- 另外：20 并发里出现过 2 个进程 stdout 为空、非信封（未复现），怀疑与长时间
+  阻塞后被外部 harness 掐断有关。
+
+**决定**：
+
+1. **锁有上限**：`lockExclusive` 改为 `LOCK_NB` 轮询 + 指数退避，最多等
+   `DefaultLockWait = 3s`（Windows 用 `LOCKFILE_FAIL_IMMEDIATELY` 同构）。
+   超时返回 `ErrLockTimeout`，**本条记录跳过**（不写就不会产生分支，链仍 valid）。
+2. **跳过必须可见**：`Store.Log` / `LogOutcome` 返回错误；`runInvoke` 把错误收进
+   信封 `warnings`（`audit: cross-process audit lock not acquired within wait
+   window`），`Healthy()` 同步置 false（doctor 可观测）。审计是可观测记录，
+   不是授权层：宁可缺一条记录，也不能把宿主变成串行队列。
+3. **审计不占 `--timeout` 预算**：session 只建可取消基 ctx；带超时的操作 ctx
+   在 `runInvoke` 里、**审计写入之后**才创建，`instReq(ctx)` 的 deadline 随之从
+   操作起点算。审计自己的等待上限（3s/条）是宿主自保时间，不计入目标系统窗口。
+4. **TIME OUT 的 `duration_ms` 说清楚**：`attachTimeoutFact` 的 hint 补一句
+   "duration_ms 还包含超时后的进程回收（最长 2s），不等于窗口长度"——那是
+   go-plugin 的固定 grace（Quit 等 2s 再强杀），不是审计，也不是窗口被吃。
+
+**被否决的方案**：
+
+- **保留阻塞 flock + 调大池**：没有池可调——一调用一进程是硬约束；无限期等锁
+  就是把 CLI 退化成文件锁排队器。
+- **把两条记录合并成一次加锁**：invoke 记录必须在调用**前**落盘（崩溃也要留下
+  "尝试过"的痕迹），结果记录必然在后，合并 = 要么丢前一条，要么事后补写改变语义。
+- **等不到锁就不记但也不告知**：那正是本轮要消灭的"看起来成功"；`warnings` 是
+  机器可读位置，必须写。
+- **把 `duration_ms` 改成"截断到 timeout"**：那是伪造读数（I2/metrics 必须是真实
+  耗时）；只能如实报告并用 hint 解释多出来的那 2s 回收窗口。
+
+**后果**：并发不再按 1/3/7/15s 台阶串行；审计锁的代价被钉死在 ≤3s/条且可见；
+`--timeout` 真正只覆盖目标系统调用窗口；TIMEOUT 的 hint 不再把审计/回收误报成
+插件问题。R-1/R-2/R-3（截断自述、`config:` 自检）仍在插件层，本轮未动。

@@ -3030,3 +3030,29 @@ R-3（`config:` 内未知键）属插件层，未在 0.5.11 内改动；Oracle �
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 148.8s）全绿；新增
 `TestConfigShowParseErrorIsConfigInvalid` / `TestPluginListWarnsOnBrokenConfig` /
 `TestTimeoutCarriesEffectiveTimeout` / `TestTimeoutFactOnlyForTimeout`。
+
+### 8.76 复测第六轮：审计锁上限、跳过可见、审计不占超时预算（ADR-112，0.5.12）
+
+- 平台：Windows 本地（amd64）· Go 1.26.12 · 宿主 `dist2\loom.exe` 0.5.12
+- 目的：复测报告的第一/第二条（审计锁无限期阻塞 → 并发台阶 + 假 handshake 超时）。
+- 范围：宿主审计写入路径与操作 ctx 起点；插件未改动。
+
+| 用例 | 0.5.12 本机读数 |
+|---|---|
+| 10 并发 `echo -i echo hi`（新 home，含审计） | 单条 948–1317ms，wall 2.7s，`warnings:[]` |
+| 20 并发 `echo` | — | min 314 / max 950 / avg 639ms，wall 5.2s，`warnings:[]` |
+| 12 并发 SQLite 查询 | — | min 260 / max 788ms，wall 3.2s |
+| `mq publish -i mqtt-dead --timeout 2s` | `duration_ms:2608`（600ms 档） | `duration_ms:4007` = 2s 窗口 + 2s 回收；hint 已写明"含回收，不等于窗口" ✅ |
+| 持锁时 `Store.Log` | 无限期阻塞 | 60ms 上限内返回 `ErrLockTimeout`，**不写文件**，`Healthy()=false`（`TestLockWaitTimeoutSkipsRecord`） |
+| 跳过后续写 | — | `prev_hash` 接真实链尾，`Verify()` 通过（`TestSkippedRecordKeepsChainValid`） |
+
+**判定口径**：锁等待有上限且跳过可见（`warnings` + `doctor`）；捞不到锁时不写 → 不分支；
+`--timeout` 只覆盖目标系统调用，审计等待在窗口之外；`duration_ms` 如实含 ≤2s 回收窗口，
+不截断到 timeout。
+
+**缺口**：本机文件系统（NTFS）单次 flock 只有毫秒级，**无法本地复现 hpvs_fs 的 1–7s
+单次等待**，并发台阶的真实消除需要在云主机 `/home` 上复测；stdout 为空的两例仍未
+复现，本轮把它归入"长时间阻塞被 harness 掐断"的候选解释，不是已确认根因。
+
+**门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 145.3s）全绿；新增
+`TestLockWaitTimeoutSkipsRecord` / `TestSkippedRecordKeepsChainValid`。

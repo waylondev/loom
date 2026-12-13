@@ -58,8 +58,11 @@ type Store struct {
 	path     string
 	lastHash string // 链尾 prev_hash
 	ok       bool   // 审计通道健康（失败后不可写放行）
-	lockMiss bool   // 跨进程锁没取到过（链可能有分支，Healthy 会反映）
+	lockMiss bool   // 跨进程锁没取到过（记录被跳过，Healthy 会反映）
 
+	// LockWait 是单次跨进程锁的等待上限（ADR-112）；零值用 DefaultLockWait。
+	// 只供测试缩短等待；生产路径不暴露为命令行参数——它是宿主自保参数，不是契约。
+	LockWait time.Duration
 }
 
 // New 打开审计存储（创建目录、校验文件不存在符号链接）。
@@ -142,7 +145,8 @@ func tailHash(path string) (string, error) {
 //
 // 所以：打开审计文件 → 在**这个句柄上**取 OS 级排他锁（lockExclusive，区间在
 // 文件末尾之外，读方不受影响）→ 持锁后重读链尾 → 算 hash → 追加 → 解锁关文件。
-// 取不到锁不阻断调用，只置降级标记供 doctor 看见（审计是可观测记录，不是授权层）。
+// 锁最多等 DefaultLockWait（ADR-112）：等不到就跳过本条记录并返回错误，
+// 调用方在信封 warnings 里告知——审计不是授权层，不能把调用变成串行队列。
 func (s *Store) lockedAppend(r *Record) error {
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
@@ -150,8 +154,10 @@ func (s *Store) lockedAppend(r *Record) error {
 	}
 	defer f.Close()
 
-	if unlock, lerr := lockExclusive(f); lerr != nil {
-		s.lockMiss = true // 降级：链可能出现分支，Healthy() 会反映
+	if unlock, lerr := lockExclusive(f, s.wait()); lerr != nil {
+		// 降级：本条记录跳过（不写就不会产生分支，链仍 valid），由调用方告知。
+		s.lockMiss = true
+		return lerr
 	} else {
 		defer unlock()
 		// 持锁后以文件真实链尾为准：内存里的 lastHash 可能已被其它进程推进。
@@ -175,15 +181,25 @@ func (s *Store) lockedAppend(r *Record) error {
 	return nil
 }
 
-// Log 写一条审计记录（失败置健康标志）。
+// wait 返回本 Store 的单次锁等待上限。
+func (s *Store) wait() time.Duration {
+	if s.LockWait > 0 {
+		return s.LockWait
+	}
+	return DefaultLockWait
+}
+
+// Log 写一条审计记录；返回错误表示本条没有落盘（调用方应在信封 warnings 里告知）。
 // detail 自动脱敏（sanitize：200 字符截断 + secret 形态替换），调用方无需预清洗。
-func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
+func (s *Store) Log(ev EventType, instance, plugin, command, detail string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := &Record{Event: ev, Instance: instance, Plugin: plugin, Command: command, Detail: sanitize(detail)}
 	if err := s.lockedAppend(r); err != nil {
 		s.ok = false // 审计通道降级：Healthy() 反映，供 doctor/审计自检
+		return err
 	}
+	return nil
 }
 
 // LogOutcome 写一条**带结果指标**的审计记录（结果事件：耗时 + 进程退出码，ADR-054）。
@@ -191,7 +207,7 @@ func (s *Store) Log(ev EventType, instance, plugin, command, detail string) {
 // 与 Log 的唯一差别是多两个结构化字段；exit_code 与信封的 exit_code 同源
 // （envelope.ExitForError 的映射），因此审计里的一次结果可以和三处对账：
 // 信封、进程退出码、审计记录。
-func (s *Store) LogOutcome(ev EventType, instance, plugin, command, detail string, durationMS int64, exitCode int) {
+func (s *Store) LogOutcome(ev EventType, instance, plugin, command, detail string, durationMS int64, exitCode int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dur := durationMS
@@ -202,7 +218,9 @@ func (s *Store) LogOutcome(ev EventType, instance, plugin, command, detail strin
 	}
 	if err := s.lockedAppend(r); err != nil {
 		s.ok = false
+		return err
 	}
+	return nil
 }
 
 // Healthy 报告审计通道是否健康（供 doctor/自检观察；不参与调用授权）。

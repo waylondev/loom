@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -46,9 +47,9 @@ func hasCap(caps []string, capability string) bool {
 }
 
 // instReq 构造公共请求头（instance 路由键 + 宿主 deadline）。
-func (s *session) instReq() types.InstanceRequest {
+func (s *session) instReq(ctx context.Context) types.InstanceRequest {
 	return types.InstanceRequest{
 		InstanceID:       s.instance,
-		DeadlineUnixNano: deadline(s.ctx),
+		DeadlineUnixNano: deadline(ctx),
 	}
 }

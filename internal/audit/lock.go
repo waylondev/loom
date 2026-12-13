@@ -1,5 +1,10 @@
 package audit
 
+import (
+	"errors"
+	"time"
+)
+
 // 跨进程追加锁（09 §8.46）。
 //
 // 一次 loom 调用 = 一个进程，Agent 并发调用时多个进程会同时追加同一 audit.jsonl。
@@ -20,3 +25,14 @@ package audit
 // 8 个写者实测有 1 个等到超时，超时后若仍追加，链照样断（`line 36: prev_hash
 // mismatch`）。OS 级锁由内核排队，无饥饿；进程崩溃时锁由内核释放，不存在
 // "陈旧锁需要回收"这回事。
+//
+// **等待上限（ADR-112）**：锁本身不设"永远等"。网络文件系统（云主机 /home 为
+// hpvs_fs）上单次 flock 实测等待 1–7 秒，20 并发时把调用拖成串行、还吃掉
+// `--timeout` 预算、伪造出 "plugin handshake timed out"。所以锁最多等
+// DefaultLockWait，超时**跳过本条记录**（不写 → 不产生分支，链仍 valid），
+// 由调用方在信封 `warnings` 里如实告知。审计是可观测记录，不是授权层：
+// 宁可缺一条记录，也不能把宿主变成一条串行队列。
+const DefaultLockWait = 3 * time.Second
+
+// ErrLockTimeout 表示在 DefaultLockWait 内没拿到跨进程锁；调用方应跳过本次追加。
+var ErrLockTimeout = errors.New("cross-process audit lock not acquired within wait window")
