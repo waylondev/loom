@@ -3189,3 +3189,16 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 
 **云主机（`/home/user/loom-056`，真后端）**：待本轮复验后补读数（mongo 两种写法、help 归属）。
 
+**云主机（`/home/user/loom-056`，0.5.17 linux，真后端）**
+
+| 用例 | 读数 |
+|---|---|
+| `db query --help` | `--sql`/`--params`/`--database`/`--max-bytes` 行尾带归属；`--max-rows` 不带 |
+| `db -i mg query ... --sql 'select 1'` | `BAD_ARGUMENT/2`：`--sql 未由插件 db:mongo 声明（该参数属于同一能力的兄弟插件）`——help 现在先说了这件事 |
+| `db -i mg write --documents '[{"x":1},{"x":2}]'` | `affected:2`（此前会报 "documents[0] 不是 JSON 对象"），读回 4 条文档齐 |
+| 同集合重复 flag 写 `{"x":3}`/`{"x":4}` | `affected:2`，旧写法不变 |
+| `--documents '[{"x":1}'` | `BAD_ARGUMENT/2`：`数组文本不是合法 JSON: unexpected end of JSON input` |
+| `--documents '[]'` | `BAD_ARGUMENT/2`：`数组文本为空；要清空请别传这个 flag` |
+| `db -i mg aggregate --pipeline '[{...},{...}]'` | `document_count:3`，两种写法等价成立 |
+| `db -i pg write --sql 'select 1' --documents '{...}'` | `BAD_ARGUMENT/2`：兄弟参数仍 fail-closed |
+| `db -i pg query --sql 'select 1 as a'` | `ok`（正常路径未受影响） |
