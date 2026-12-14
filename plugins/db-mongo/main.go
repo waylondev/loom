@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.6"
+	version    = "0.1.7"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -791,7 +791,7 @@ func buildManifest() manifest {
 				"properties": {
 					"collection": { "type": "string", "description": "集合名（管道第一阶段的输入集合）" },
 					"database":   { "type": "string", "description": "库名（缺省取 instance.config.database）" },
-					"pipeline":   { "type": "array", "items": { "type": "object" }, "description": "聚合管道：每个元素是一个阶段对象（JSON 文本，--pipeline 可重复）；插件不解释阶段名，原样下发" },
+					"pipeline":   { "type": "array", "items": { "type": "object" }, "description": "聚合管道：每个元素是一个阶段对象。两种写法等价：逐阶段重复传 --pipeline，或一次传整段 JSON 数组文本（ADR-117）；插件不解释阶段名，原样下发" },
 					"max_rows":   { "type": "integer", "minimum": 0, "description": "最多返回的文档数（0=不限）；达到上限时 truncated=true" },
 					"max_bytes":  { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按文档累计）；缺省 0=不限，截断时 truncated=true 且 warnings 说明原因（ADR-097）" }
 				},
@@ -804,7 +804,7 @@ func buildManifest() manifest {
 					"collection": { "type": "string", "description": "集合名" },
 					"database":   { "type": "string", "description": "库名（缺省取 instance.config.database）" },
 					"op":         { "type": "string", "enum": ["insert", "update", "delete"], "description": "insert 写 documents；update 用 filter+update；delete 用 filter" },
-					"documents":  { "type": "array", "items": { "type": "object" }, "description": "insert 的文档数组（每个元素是 JSON 对象文本，--documents 可重复）" },
+					"documents":  { "type": "array", "items": { "type": "object" }, "description": "insert 的文档数组。两种写法等价：逐文档重复传 --documents，或一次传整段 JSON 数组文本（ADR-117）" },
 					"filter":     { "type": "object", "description": "update/delete 的匹配条件（必填；作用于全部文档请显式写 {}）" },
 					"update":     { "type": "object", "description": "更新文档（如 {\"$set\":{\"a\":1}}），原样下发" },
 					"many":       { "type": "boolean", "description": "update/delete 是否作用于全部匹配文档（缺省 false = 只一条）" }

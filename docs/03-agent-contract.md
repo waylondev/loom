@@ -518,3 +518,14 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 
 
 
+> **同能力多插件时，flag 并集必须在 help 里说清归属（ADR-117）**：一个能力名只有一条命令（`loom db query`），
+> 但入参是插件自述的——所以 mongo 实例下也能看到 `--sql`。凡是只有部分兄弟插件声明的键，help 描述末尾会带
+> `仅 db:postgres 声明；其他驱动会 BAD_ARGUMENT`；全体声明的键（`--max-rows`）不带这句。运行期仍是
+> fail-closed：显式给了兄弟插件的参数即 `BAD_ARGUMENT`，宿主不替你挑驱动、也不静默丢弃。
+
+> **对象数组入参收两种等价写法（ADR-117）**：`items.type=object` 的数组入参（如 mongo 的 `--documents` /
+> `--pipeline`）既可以重复 flag，也可以**一次**给一整段 JSON 数组文本：`--documents '[{"a":1},{"a":2}]'`。
+> 判定从严：只有一个值、且以 `[` 开头才按数组展开；JSON 残缺或空数组都是 `BAD_ARGUMENT`——不把"给了数组"
+> 说成"元素不是对象"，也不把"清空"理解成"不传"。字符串数组不走这条（CSV/重复 flag 才是它的形状），
+> 否则会改写"带方括号的路径字面量"。
+

@@ -1,4 +1,10 @@
 
+## 0.5.17 — 2026-12-14
+
+- **兄弟插件的 flag 在 help 里说清归属（ADR-117，宿主）**：命令面是能力的并集，所以 mongo 实例下 `db query --help` 也能看到 `--sql`，照抄必吃 `BAD_ARGUMENT`。现在只有**部分**兄弟插件声明的键，会在这条 flag 的描述末尾追加 `仅 db:postgres 声明；其他驱动会 BAD_ARGUMENT`；全体声明的键（`--max-rows`）不加这句。运行期仍是 fail-closed，宿主不替你挑驱动、也不静默丢弃。
+- **对象数组入参收两种等价写法（ADR-117，宿主）**：`items.type=object` 的数组入参既可以重复 flag，也可以**一次**给整段 JSON 数组文本（`--documents '[{"a":1},{"a":2}]'`）。判定从严：只有一个值且以 `[` 开头才展开，JSON 残缺或空数组都是 `BAD_ARGUMENT`——此前会被当**一个**元素，插件只能回"documents[0] 不是 JSON 对象"。字符串数组仍走 CSV/重复 flag，避免改写带方括号的路径字面量。
+- **db-mongo 两种写法写明（ADR-117，插件）**：`documents`/`pipeline` 的 schema 描述注明两种写法等价，`loom schema` 与 help 口径一致。
+- 插件版本：db-mongo 0.1.7（仅描述变化，行为一致）。
 ## 0.5.16 — 2026-12-14
 
 - **六个 db 驱动的截断自述统一（ADR-116，插件）**：`db.query` 里 `truncated=true` 现在**必然**伴随非空 `warnings`。此前只有 db-file 说"行数到顶"，pg/mysql/oracle/mongo/redis 五个驱动只把标志翻成 true 就不出声，agent 拿到 `row_count:1000 / truncated:true` 无从判断"够没够、怎么多取"。

@@ -3174,3 +3174,18 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 
 **门禁**：`go vet ./...`、`go test ./...` 全绿；`sdk/types` 新增 `TestTruncWarnings`，db-file 新增
 `TestQueryMaxBytes` 与 `TestQueryMaxRows` 里的"截断必须自述"断言；六个插件模块各自 `go test` 全绿。
+
+### 8.81 0.5.17：命令面 flag 归属与对象数组入参（ADR-117，2026-12-14）
+
+**Windows（dist2，sqlite 夹具 `%TEMP%\loom117`）**
+
+| 用例 | 读数 |
+|---|---|
+| `db query --help` | `--max-bytes`、`--params` 行尾带 `仅 db:file/db:mongo/db:mysql/db:postgres/db:redis 声明；其他驱动会 BAD_ARGUMENT` |
+| `db query --help` 的 `--max-rows` | 无归属提示（六个驱动全体声明） |
+| `schema db.write`（mongo） | `documents` 描述含"两种写法等价"与“整段 JSON 数组文本（ADR-117）” |
+| 单测 | `TestExpandJSONArrayFlag`、`TestSiblingFlagHelpSaysWhoOwnsIt` 绿 |
+| 全量门禁 | `go vet ./...` 空、`go test ./...` 全绿（internal/cli 159s）、`plugins/db-mongo` 与 `plugins/db-file` 各自绿 |
+
+**云主机（`/home/user/loom-056`，真后端）**：待本轮复验后补读数（mongo 两种写法、help 归属）。
+

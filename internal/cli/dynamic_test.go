@@ -258,3 +258,66 @@ func TestDynamicTreeSkipsEchoKind(t *testing.T) {
 		t.Fatalf("保留的 subtree 应为 db，实际 %q", cmds[0].Use)
 	}
 }
+
+// TestExpandJSONArrayFlag 断言"对象数组入参"同时接受两种写法（ADR-117）：
+// 重复 flag 与一整段 JSON 数组文本等价；非法/空数组必须报错，不静默当成一个元素。
+func TestExpandJSONArrayFlag(t *testing.T) {
+	// 一整段数组文本 → 逐元素展开（元素保持原 JSON 文本）
+	got, err := expandJSONArrayFlag([]string{`[{"a":1},{"b":{"c":2}}]`})
+	if err != nil {
+		t.Fatalf("合法数组文本不该报错: %v", err)
+	}
+	if len(got) != 2 || got[0] != `{"a":1}` || got[1] != `{"b":{"c":2}}` {
+		t.Fatalf("展开结果不对: %#v", got)
+	}
+	// 重复 flag 原样透传
+	in := []string{`{"a":1}`, `{"a":2}`}
+	got, err = expandJSONArrayFlag(in)
+	if err != nil || len(got) != 2 || got[0] != in[0] {
+		t.Fatalf("重复 flag 不该被改写: %#v err=%v", got, err)
+	}
+	// 单个非数组文本原样透传（交给插件的元素级校验）
+	got, err = expandJSONArrayFlag([]string{`{"a":1}`})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("单个对象文本不该展开: %#v err=%v", got, err)
+	}
+	// 以 [ 开头但不是合法 JSON → 报错（不回落成"一个元素"）
+	if _, err := expandJSONArrayFlag([]string{`[{"a":1}`}); err == nil {
+		t.Fatal("残缺数组文本应报错")
+	}
+	// 空数组 → 报错（不把"清空"静默成"不传"）
+	if _, err := expandJSONArrayFlag([]string{`[]`}); err == nil {
+		t.Fatal("空数组文本应报错")
+	}
+}
+
+// TestSiblingFlagHelpSaysWhoOwnsIt 断言命令面并集的 flag 在 help 里说清归属（ADR-117）：
+// 只有部分兄弟插件声明的入参，描述要带"仅 <refs> 声明"，否则 agent 会把
+// postgres 的 --sql 抄到 mongo 上再吃 BAD_ARGUMENT。
+func TestSiblingFlagHelpSaysWhoOwnsIt(t *testing.T) {
+	pg := &capabilitySpec{plugin: "db:postgres", siblings: nil}
+	mg := &capabilitySpec{plugin: "db:mongo", siblings: nil}
+	spec := &capabilitySpec{
+		capability: "db.query", name: "query", kind: "db",
+		props: map[string]any{
+			"sql":        map[string]any{"type": "string", "description": "SQL 语句（PostgreSQL 方言）"},
+			"max_rows":   map[string]any{"type": "integer", "description": "最多返回的行数"},
+			"collection": map[string]any{"type": "string", "description": "集合名"},
+		},
+		siblings:   map[string]*capabilitySpec{"db:postgres": pg, "db:mongo": mg},
+		propOwners: map[string][]string{"sql": {"db:postgres"}, "max_rows": {"db:postgres", "db:mongo"}, "collection": {"db:mongo"}},
+	}
+	cmd := spec.command()
+	for _, c := range []struct{ flag, want string }{
+		{"sql", "仅 db:postgres 声明"},
+		{"collection", "仅 db:mongo 声明"},
+	} {
+		d := cmd.Flags().Lookup(c.flag).Usage
+		if !strings.Contains(d, c.want) {
+			t.Fatalf("--%s 的 help 缺少归属说明 %q：%s", c.flag, c.want, d)
+		}
+	}
+	if d := cmd.Flags().Lookup("max-rows").Usage; strings.Contains(d, "声明") {
+		t.Fatalf("全体声明的 flag 不该带归属说明：%s", d)
+	}
+}

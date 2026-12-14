@@ -69,6 +69,12 @@ type capabilitySpec struct {
 	//   - 运行期校验（边界 / enum / 出参对账 / 写审计分类）= **本次实例所属插件**的声明；
 	//   - 自省视图（loom schema）= 顶层给确定性 primary + `plugins` 数组给逐插件精确声明。
 	siblings map[string]*capabilitySpec
+
+	// propOwners 记录每个入参键是**哪些**兄弟插件声明的（key = snake_case 键名，
+	// value = 排序后的插件引用）。命令面 flag 是并集，所以 help 里必须说清
+	// "这个 flag 只有某某驱动收"——否则 agent 在 mongo 实例上看到 `--sql`
+	// （描述还写着 PostgreSQL 方言），照着抄必被 BAD_ARGUMENT 打回（ADR-117）。
+	propOwners map[string][]string
 }
 
 // canonicalRef 把配置里的插件引用归一成 "kind:driver"（两种写法都允许，见
@@ -437,6 +443,8 @@ func (c *catalog) addCap(kind, capName, pluginRef string, m *registry.Manifest) 
 		cur = newCapSpec(kind, capName, pluginRef, m)
 		cur.props = mergeProps(nil, sub.props)
 		cur.siblings = map[string]*capabilitySpec{pluginRef: sub}
+		cur.propOwners = map[string][]string{}
+		cur.noteOwners(pluginRef, sub.props)
 		c.specs[kind][capName] = cur
 		cur.finalizeVariants()
 		return
@@ -448,7 +456,27 @@ func (c *catalog) addCap(kind, capName, pluginRef string, m *registry.Manifest) 
 		cur.siblings[pluginRef] = sub
 	}
 	cur.props = mergeProps(cur.props, sub.props)
+	if cur.propOwners == nil {
+		cur.propOwners = map[string][]string{}
+	}
+	cur.noteOwners(pluginRef, sub.props)
 	cur.finalizeVariants()
+}
+
+// noteOwners 记下 ref 声明了 props 里的哪些键（同一键重复登记只保留一次）。
+func (spec *capabilitySpec) noteOwners(ref string, props map[string]any) {
+	for name := range props {
+		dup := false
+		for _, have := range spec.propOwners[name] {
+			if have == ref {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			spec.propOwners[name] = append(spec.propOwners[name], ref)
+		}
+	}
 }
 
 // mergeFallbackSpecs 按内建表补齐兜底能力（仅补齐未声明者，插件声明优先）。
@@ -537,9 +565,30 @@ func (spec *capabilitySpec) command() *cobra.Command {
 	sort.Strings(propNames)
 	for _, name := range propNames {
 		prop, _ := spec.props[name].(map[string]any)
-		addFlag(cmd, flagName(name), prop)
+		addFlag(cmd, flagName(name), spec.annotateProp(name, prop))
 	}
 	return cmd
+}
+
+// annotateProp 为"只有部分兄弟插件声明"的入参补一句归属说明（ADR-117）。
+//
+// 命令面的 flag 是并集（一个能力名只有一条命令），所以 mongo 实例下也能看到
+// `--sql`——但它的描述属于 postgres。只说"这是 flag"而不说"谁收"，agent 就会
+// 照着抄然后在运行期吃 BAD_ARGUMENT。这里把归属写进 help，运行期仍 fail-closed。
+// 返回的是浅拷贝，不改动共享的 props（自省视图还要用原描述）。
+func (spec *capabilitySpec) annotateProp(name string, prop map[string]any) map[string]any {
+	owners := spec.propOwners[name]
+	if len(owners) == 0 || len(owners) >= len(spec.siblings) {
+		return prop // 全体声明（或无从判定）→ 无需归属说明
+	}
+	desc, _ := prop["description"].(string)
+	hint := "仅 " + strings.Join(owners, "/") + " 声明；其他驱动会 BAD_ARGUMENT"
+	cp := make(map[string]any, len(prop))
+	for k, v := range prop {
+		cp[k] = v
+	}
+	cp["description"] = withHint(desc, hint)
+	return cp
 }
 
 // flagName 把入参 schema 键名（snake_case）转成 CLI flag 名（kebab-case）。
@@ -589,6 +638,38 @@ func addFlag(cmd *cobra.Command, name string, prop map[string]any) {
 	default: // string / 未声明类型 → 字符串透传
 		cmd.Flags().String(name, "", desc)
 	}
+}
+
+// expandJSONArrayFlag 让"元素是 JSON 对象的数组入参"同时接受两种写法（ADR-117）：
+//
+//	--documents '{"x":1}' --documents '{"x":2}'   // 重复 flag（逐元素）
+//	--documents '[{"x":1},{"x":2}]'                // 一整段 JSON 数组文本
+//
+// 为什么要有第二种：同一件事在 schema 里写的是"对象数组"，而 JSON 的自然写法
+// 就是一个数组文本；把它当"一个元素"喂下去，插件只能说"元素不是 JSON 对象"，
+// 调用方却认为自己给的就是数组。展开发生在宿主、且只在这类入参上——逗号是元素
+// 内部数据，不能被 flag 层切，也不能让"给了数组文本"变成一条费解的报错。
+// 判定从严：只有**唯一一个**值且以 `[` 开头才按数组解析；解析失败照原文报错。
+func expandJSONArrayFlag(raw []string) ([]string, error) {
+	if len(raw) != 1 {
+		return raw, nil
+	}
+	t := strings.TrimSpace(raw[0])
+	if !strings.HasPrefix(t, "[") {
+		return raw, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal([]byte(t), &items); err != nil {
+		return nil, fmt.Errorf("数组文本不是合法 JSON: %v", err)
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("数组文本为空；要清空请别传这个 flag")
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, string(it))
+	}
+	return out, nil
 }
 
 // jsonElementArray 判定数组入参的元素是否是 JSON 对象（`items.type == "object"`）。
@@ -895,6 +976,12 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				var raw []string
 				if jsonElementArray(prop) {
 					raw, _ = cmd.Flags().GetStringArray(fl)
+					expanded, err := expandJSONArrayFlag(raw)
+					if err != nil {
+						envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))
+						return nil
+					}
+					raw = expanded
 				} else {
 					raw, _ = cmd.Flags().GetStringSlice(fl)
 				}
