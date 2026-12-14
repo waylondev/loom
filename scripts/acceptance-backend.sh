@@ -351,8 +351,10 @@ if [[ "$DRIVER" != "redis" ]]; then
     bad "7.1 绑定标量（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 400)"
   fi
   out="$(L db query --instance app --sql "$SELECT_BIND" --params '[1]' 2>/dev/null)"; code=$?
-  if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* ]]; then
-    ok "7.2 参数个数不符 → exit 1（驱动原文，不预检）" "$(printf '%s' "$out" | head -c 120)"
+  # 0.5.20 起个数不符是 BAD_ARGUMENT/2（由 sdk/types.BindCountViolation 一处判定），
+  # message 仍是驱动原文（"insufficient arguments" / "unused argument" / …）。
+  if [[ "$code" == "2" && "$out" == *'"code":"BAD_ARGUMENT"'* && "$out" == *"argument"* ]]; then
+    ok "7.2 参数个数不符 → BAD_ARGUMENT(2) + 驱动原文（不预检、不改写）" "$(printf '%s' "$out" | head -c 120)"
   else
     bad "7.2 参数个数不符" "exit=$code | $(printf '%s' "$out" | head -c 400)"
   fi

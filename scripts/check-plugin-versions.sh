@@ -18,7 +18,10 @@ checked=0
 while IFS= read -r yaml; do
   dir=$(dirname "$yaml")
   name=$(basename "$dir")
-  yv=$(awk '/^version:/{gsub(/[" ]/,"",$2); print $2; exit}' "$yaml")
+  # 行尾的 \r 必须在取值的同一步剥掉：否则 Windows 上编辑过的 plugin.yaml 会让
+  # 两个取值"看起来一样"却被判不一致（打印 `0.1.8 代码=0.1.8` 的假失败，
+  # 排查成本极高）。这份脚本判的是版本号是否一致，不判行尾。
+  yv=$(awk '/^version:/{gsub(/[" \r]/,"",$2); print $2; exit}' "$yaml")
   if [ -z "$yv" ]; then
     echo "FAIL $name: plugin.yaml 缺 version" >&2
     fail=1
@@ -39,7 +42,7 @@ while IFS= read -r yaml; do
   fi
   # sdkVersion 是握手号（types.SDKVersion 是唯一事实源）：yaml 写错时，
   # install 会以 SDK_VERSION_MISMATCH 拒绝，或运行期握手失败。这里提前拦。
-  sv=$(awk '/^sdkVersion:/{gsub(/[" ]/,"",$2); print $2; exit}' "$yaml")
+  sv=$(awk '/^sdkVersion:/{gsub(/[" \r]/,"",$2); print $2; exit}' "$yaml")
   want_sv=$(grep -rhoE 'SDKVersion[[:space:]]*=[[:space:]]*"[^"]+"' sdk/types --include='*.go' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
   if [ "$sv" != "$want_sv" ]; then
     echo "FAIL $name: sdkVersion=$sv 但 SDK 是 $want_sv" >&2

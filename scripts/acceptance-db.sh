@@ -208,15 +208,20 @@ if [[ "$MODE" != "redis" ]]; then
   assert "G3 读回逐字一致（引号与换行都在）" 0 '"a'"'"'b\nc"' -- \
     L db query --instance app --sql "SELECT body FROM bound WHERE id = ?" --params '[1]'
   # 拼接实现下这条会是"SQL 语法错"；绑定实现下是驱动自己的"少给了参数"。
+  # 0.5.20 起个数不符由 sdk/types.BindCountViolation 统一归 BAD_ARGUMENT/2
+  # （此前落 GENERIC/1，agent 会把它读成"后端出错"），message 仍是驱动原文。
   out="$(L db query --instance app --sql "SELECT ?, ?" --params '[1]' 2>/dev/null)"; code=$?
-  if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* && "$out" == *"missing argument with index 2"* ]]; then
-    ok "G4 参数个数不符 → 驱动原文（不预检、不改写）"
+  if [[ "$code" == "2" && "$out" == *'"code":"BAD_ARGUMENT"'* && "$out" == *"argument"* ]]; then
+    ok "G4 参数个数不符 → BAD_ARGUMENT(2) + 驱动原文（不预检、不改写）"
   else
-    bad "G4 参数个数不符 → 驱动原文" "exit=$code | $(printf '%s' "$out" | head -c 200)"
+    bad "G4 参数个数不符 → BAD_ARGUMENT(2) + 驱动原文" "exit=$code | $(printf '%s' "$out" | head -c 200)"
   fi
   assert "G5 嵌套值 → BAD_ARGUMENT(2) 且给出做法" 2 "只绑定标量" -- \
     L db query --instance app --sql "SELECT ?" --params '[[1]]'
-  assert "G6 坏 JSON → BAD_ARGUMENT(2)" 2 "不是合法 JSON 数组" -- \
+  # 坏 JSON 的文案有三种合法来源：宿主按 contentMediaType 判语法（"--params 不是合法 JSON：…"）、
+  # 宿主按 x-loom-json-top 判顶层形状（"--params 必须是 JSON 数组…"）、SDK 判"不是数组文本"。
+  # 这里只钉"是 BAD_ARGUMENT(2) 且以 --params 开头"，具体措辞由那三层各自的单测盯住。
+  assert "G6 坏 JSON → BAD_ARGUMENT(2)" 2 '--params 不是合法 JSON' -- \
     L db query --instance app --sql "SELECT ?" --params '[1,'
   assert "G7 大整数不丢精度（int64 上限）" 0 '9223372036854775807' -- \
     L db query --instance app --sql "SELECT ?" --params '[9223372036854775807]'

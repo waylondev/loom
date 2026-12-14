@@ -153,8 +153,10 @@ assert "4.2 写越界 → exit 3" 3 'PATH_VIOLATION' -- \
   L file write --instance app --path ../escaped.txt --data "nope"
 assert "4.3 rename 目标越界（to 也受检）" 3 'PATH_VIOLATION' -- \
   L file rename --instance app --from sub/renamed.txt --to ../escaped.txt
+# mode 的入参是"八进制自然写法"：512 会被读成 0512（合法），故用含 8 的 7778
+# —— 按十进制读并超过 0o777，才真正越界。
 assert "4.4 chmod mode 越界 → 参数错误" 2 'mode' -- \
-  L file chmod --instance app --path sub/renamed.txt --mode 512
+  L file chmod --instance app --path sub/renamed.txt --mode 7778
 out="$(L file stat --instance app --path sub/renamed.txt 2>/dev/null)"
 if [[ "$out" == *'"ok":true'* ]]; then
   ok "4.5 越界尝试没有真的动到文件"
