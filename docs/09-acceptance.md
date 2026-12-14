@@ -3219,3 +3219,15 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 | 全量门禁 | `go vet ./...` 空、`go test ./...` 全绿、`plugins/db-mongo`/`db-file` 各自绿 |
 
 **云主机（0.5.18 linux，mongo 真库 `:27018`）**：待本轮重建后补读数（空管道全表、空 documents 被拒、混用、hint）。
+**云主机（`/home/user/loom-056` 0.5.18 linux + `--plugin-dir /home/user/loom-vm-056/plugins`，mongo 真库 `:27018`）**
+
+| 用例 | 读数 |
+|---|---|
+| `db aggregate --pipeline '[]'` | `ok`、`document_count:4`——空管道在 MongoDB 里就是全表，此前被插件当成"必须非空"拒掉 |
+| `--documents '[]'` | `BAD_ARGUMENT/2`：`documents 必须提供非空数组`（无可写由插件说） |
+| 完全不给 `--pipeline` | `BAD_ARGUMENT/2`：`pipeline 必须提供（空管道表示全表，要全表请显式写 []）` |
+| 混用 `'[{"y":1}]'` + `'{"y":2}'` | `BAD_ARGUMENT/2`「不要混用数组文本与逐元素写法」，1ms 报出、不连库 |
+| mongo 上给 `--sql` | `BAD_ARGUMENT/2` + `hint` + `expected.flags`（7 张本实例 flag） |
+| 单元素 `'[{"y":9}]'` | `affected:1` |
+| `db query --help` | 8 条短记号：`([仅 mongo])`、`([仅 file/mongo/mysql/postgres/redis])` 等，单行不再折行 |
+| `plugin list` | db-mongo 0.1.8 |
