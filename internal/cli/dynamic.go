@@ -652,6 +652,26 @@ func addFlag(cmd *cobra.Command, name string, prop map[string]any) {
 	}
 }
 
+// explicitEmptyValue 判断命令行里是否以"空值"形态给了某个 flag：`--f=` 或
+// `--f ”`（ADR-119）。
+//
+// 为什么需要看原始参数：数组入参在 pflag 里是 StringArray，`--f=` 与
+// `--f ”` 都被它折成**零个元素**，和 `--f '[]'` 展开后的零个元素长得一样。
+// 但前者是"给了一个空的"，后者是"明确要空数组"（pipeline 里等于全表，合法），
+// 语义相反。flag 值本身已无信息，只能回到 os.Args 看形态。
+func explicitEmptyValue(fl string) bool {
+	long := "--" + fl
+	for i, a := range os.Args {
+		if a == long+"=" {
+			return true
+		}
+		if a == long && i+1 < len(os.Args) && strings.TrimSpace(os.Args[i+1]) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // expandJSONArrayFlag 让"元素是 JSON 对象的数组入参"同时接受两种写法（ADR-117）：
 //
 //	--documents '{"x":1}' --documents '{"x":2}'   // 重复 flag（逐元素）
@@ -698,19 +718,6 @@ func expandJSONArrayFlag(raw []string) ([]string, error) {
 		out = append(out, string(it))
 	}
 	return out, nil
-}
-
-// effFlagList 列出本实例实际声明了哪些入参 flag（kebab-case，按名排序）。
-//
-// 只服务于"给了兄弟插件的参数"这条错误的 expected.flags：agent 拿到这张表
-// 就能就地改调用，不必再跑一次 --help。
-func effFlagList(eff *capabilitySpec) []string {
-	names := make([]string, 0, len(eff.props))
-	for k := range eff.props {
-		names = append(names, flagName(k))
-	}
-	sort.Strings(names)
-	return names
 }
 
 // jsonElementArray 判定数组入参的元素是否是 JSON 对象（`items.type == "object"`）。
@@ -812,11 +819,79 @@ func enumViolation(props, params map[string]any) string {
 
 // paramViolation 校验入参是否满足插件声明的参数契约（ADR-045 / ADR-074）。
 // 集合与边界都由插件自述，宿主只做成员/区间判断——不发明取值、不设默认值。
-func paramViolation(props, params map[string]any) string {
-	if msg := enumViolation(props, params); msg != "" {
+func paramViolation(eff *capabilitySpec, params map[string]any) string {
+	if msg := missingRequired(eff, params); msg != "" {
 		return msg
 	}
-	return rangeViolation(props, params)
+	if msg := arrayMinItems(eff.props, params); msg != "" {
+		return msg
+	}
+	if msg := enumViolation(eff.props, params); msg != "" {
+		return msg
+	}
+	return rangeViolation(eff.props, params)
+}
+
+// missingRequired 校验插件在 config_schemas 里声明的 required（ADR-119）。
+//
+// 为什么由宿主判：插件的 required 检查发生在 Connect 之后，后端不可达时
+// "少传了参数"会被 TIMEOUT 抢先（实测：少给 --documents，回来的是"本次生效
+// 超时 2s…"）。required 是插件自述的事实，宿主按声明判一遍不改写语义，
+// 且参数错永远是 BAD_ARGUMENT、不依赖后端是否活着。
+func missingRequired(eff *capabilitySpec, params map[string]any) string {
+	keys := append([]string(nil), eff.required...)
+	sort.Strings(keys)
+	for _, key := range keys {
+		v, ok := params[key]
+		if !ok {
+			return fmt.Sprintf("--%s 必须提供（插件声明为 required）", flagName(key))
+		}
+		// 给了空串等于没给内容：`--sql ''` 不是"合法的空 SQL"。
+		if s, isStr := v.(string); isStr && strings.TrimSpace(s) == "" {
+			return fmt.Sprintf("--%s 不能为空（插件声明为 required）", flagName(key))
+		}
+	}
+	return ""
+}
+
+// arrayMinItems 校验数组入参的 minItems（draft-07 标准关键字，ADR-119）。
+//
+// 为什么需要：`--documents '[]'` 与"不给 documents"是两件事，但都不是可执行的
+// insert。插件把"非空"当 required 用（0.5.18 前），语义是对的、时机是错的；
+// 现在由插件在 schema 里声明 minItems，宿主在拉起插件前判掉。
+func arrayMinItems(props, params map[string]any) string {
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		if prop == nil {
+			continue
+		}
+		raw, ok := prop["minItems"]
+		if !ok {
+			continue
+		}
+		min, ok := numberValue(raw)
+		if !ok {
+			continue
+		}
+		v, present := params[name]
+		if !present {
+			continue
+		}
+		items, isArr := v.([]any)
+		if !isArr {
+			continue
+		}
+		if float64(len(items)) < min {
+			return fmt.Sprintf("--%s 至少要 %s 个元素（minItems 声明），收到 %d 个",
+				flagName(name), scalarText(min), len(items))
+		}
+	}
+	return ""
 }
 
 // rangeViolation 校验整数的 minimum/maximum（ADR-074）。
@@ -998,9 +1073,9 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				f := s.fail("BAD_ARGUMENT",
 					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）")
 				f.WithHint(
-					"--"+fl+" 只有同能力的其他驱动收；本实例（"+s.inst.Plugin+"）能用的 flag 见 expected.flags，"+
-						"帮助里的 [仅 …] 标记写的就是归属",
-					map[string]any{"given": "--" + fl, "flags": effFlagList(eff)})
+					"--"+fl+" 只有同能力的其他驱动收；本命令的完整 flag 表见 expected.flags，"+
+						"帮助里的 [仅 …] 标记写的是归属",
+					map[string]any{"given": "--" + fl, "flags": cmdFlags(cmd)})
 				envelope.Emit(f)
 				return nil
 			}
@@ -1022,6 +1097,15 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 			params[name] = v
 		case "array":
 			if cmd.Flags().Changed(fl) {
+				// `--documents=` / `--documents ''` 与 `--documents '[]'` 在 pflag 里
+				// 都变成"零个元素"，两者意图却相反：前者是"给了个空的"，后者是
+				// "明确要空数组"（空管道 = 全表，合法）。展开后已无从区分，只能从
+				// 原始参数形态上看（ADR-119）。
+				if explicitEmptyValue(fl) {
+					envelope.Emit(s.fail("BAD_ARGUMENT",
+						"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []"))
+					return nil
+				}
 				var raw []string
 				if jsonElementArray(prop) {
 					raw, _ = cmd.Flags().GetStringArray(fl)
@@ -1038,6 +1122,16 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				if err != nil {
 					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))
 					return nil
+				}
+				// 空元素是"给了但没内容"，不是"没给"：StringArray 里 `--x ''`
+				// 会变成一个空串元素，落到插件里要么被当数据、要么报一句与这里
+				// 无关的话（ADR-119）。要表达空数组请写 []，两种"空"分开说。
+				for _, e := range raw {
+					if strings.TrimSpace(e) == "" {
+						envelope.Emit(s.fail("BAD_ARGUMENT",
+							"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []"))
+						return nil
+					}
 				}
 				params[name] = vs
 			}
@@ -1063,11 +1157,17 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		}
 	}
 
-	// 入参契约校验（ADR-045 / ADR-074）：enum 集合与整数区间都由插件在
-	// config_schemas 里自述，宿主只做成员判断与区间判断（不解释语义、不设默认值）。
-	// 违规即调用方契约错误，fail-closed——宿主不改写、不截断、不回落默认值。
-	if msg := paramViolation(eff.props, params); msg != "" {
-		envelope.Emit(s.fail("BAD_ARGUMENT", msg))
+	// 入参契约校验（ADR-045 / ADR-074 / ADR-119）：required、enum、minItems、
+	// 整数区间都由插件在 config_schemas 里自述，宿主只做成员/存在/数量判断
+	// （不解释语义、不设默认值）。**必须发生在拉起插件之前**：走到插件里再判，
+	// 后端不可达时同一句"少传了参数"会被 TIMEOUT 抢先，agent 会去调大 --timeout。
+	if msg := paramViolation(eff, params); msg != "" {
+		// 参数错的修法只有一种：按本命令的 flag 表改调用。hint + expected.flags
+		// 与 unknown flag 同一副手段（ADR-119）。
+		f := s.fail("BAD_ARGUMENT", msg)
+		f.WithHint("按本命令的 flag 表改调用：完整 flag 表见 expected.flags，帮助里的 [仅 …] 标记写的是归属",
+			map[string]any{"flags": cmdFlags(cmd)})
+		envelope.Emit(f)
 		return nil
 	}
 

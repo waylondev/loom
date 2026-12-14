@@ -540,6 +540,24 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > **不能混用**——同一次调用里既有数组文本又有别的值，回 `BAD_ARGUMENT`「不要混用数组文本与逐元素写法」
 > （两段各自合法，错在混用，由 flag 层说清根因）。残缺的数组文本回「数组文本不是合法 JSON」。
 > 空数组 `[]` 展开成零个元素并照常下发，**合不合法由插件按自己的能力语义判**：`documents '[]'` 无可写
-> 被拒（"必须提供非空数组"），`pipeline '[]'` 在 MongoDB 里等于全表而放行。字符串数组不走这条
+> 被拒（宿主按 schema 的 `minItems:1` 判，见下条），`pipeline '[]'` 在 MongoDB 里等于全表而放行。字符串数组不走这条
 > （CSV/重复 flag 才是它的形状），否则会改写"带方括号的路径字面量"。
 
+
+> **参数错永远是 `BAD_ARGUMENT/2`，与后端活不活无关（ADR-119）**：`required` 与数组的
+> `minItems` 由**宿主**按插件 `config_schemas` 的声明、在拉起插件**之前**判。所以"少传
+> `--documents`""不给 `--pipeline`""`--documents '[]'`"在后端不可达时也是 `BAD_ARGUMENT`
+> （约 0ms），**不会**被你设的 `--timeout` 吞成 `TIMEOUT/6`——反过来，看到 `TIMEOUT` 就该调
+> `--timeout`，看到 `BAD_ARGUMENT` 就该改参数，两者不再互相冒充。`required` 项给了空串
+> （`--sql ''`）同样按"没给"处理。数组入参里出现**空元素**（`--documents ''`、`--pipeline ''`）
+> 回「数组元素不能为空；要表达空数组请显式写 []」——"空管道 = 全表"这种语义必须靠显式 `[]`
+> 表达，不靠"传了个空串"。
+>
+> **`expected.flags` 只有一个口径（ADR-119）**：无论"给了兄弟插件的参数"还是"未知 flag"，
+> `expected.flags` 都是**本命令的完整 flag 表**——本地 + 继承、带 `--` 前缀、去重、按名排序
+> （当前 `db query` 为 16 项，含 `--config`/`--timeout`/`--output`）。agent 按一种格式解析即可，
+> 不必为两种来源写分支。
+>
+> **覆盖缺口（如实标注）**："字符串数组不被当成 JSON 数组文本展开"这条**只有单测覆盖**
+> （`TestExpandJSONArrayFlag`），端到端造不出入口：全库没有任何"入参是字符串数组"的 flag
+> （`--keys` 只出现在出参 schema 里）。不要把它当成"已验过"。

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -194,8 +195,73 @@ func TestParamViolationEnumFirst(t *testing.T) {
 		"mode": map[string]any{"type": "string", "enum": []any{"a", "b"}},
 		"n":    map[string]any{"type": "integer", "maximum": float64(5)},
 	}
-	got := paramViolation(props, map[string]any{"mode": "z", "n": int64(9)})
+	got := paramViolation(&capabilitySpec{props: props}, map[string]any{"mode": "z", "n": int64(9)})
 	if !strings.Contains(got, "--mode") {
 		t.Fatalf("应先报 enum 违规，got %q", got)
+	}
+}
+
+// required 与 minItems 都在宿主判、都发生在拉起插件之前（ADR-119）：
+// 参数错的类别不能依赖后端是否可达。
+func TestMissingRequired(t *testing.T) {
+	eff := &capabilitySpec{
+		plugin:   "db-mongo",
+		props:    map[string]any{"sql": map[string]any{"type": "string"}, "documents": map[string]any{"type": "array"}},
+		required: []string{"sql", "documents"},
+	}
+	if got := missingRequired(eff, map[string]any{}); !strings.Contains(got, "--documents 必须提供") {
+		t.Fatalf("缺必填项应报 documents，got %q", got)
+	}
+	if got := missingRequired(eff, map[string]any{"documents": []any{}, "sql": "select 1"}); got != "" {
+		t.Fatalf("键存在（哪怕是空数组）不算缺，交给 minItems，got %q", got)
+	}
+	if got := missingRequired(eff, map[string]any{"documents": []any{}, "sql": " "}); !strings.Contains(got, "--sql 不能为空") {
+		t.Fatalf("必填项给了空串等于没给，got %q", got)
+	}
+	if got := missingRequired(&capabilitySpec{props: map[string]any{}}, map[string]any{}); got != "" {
+		t.Fatalf("没声明 required 就不该报，got %q", got)
+	}
+}
+
+func TestArrayMinItems(t *testing.T) {
+	props := map[string]any{
+		"documents": map[string]any{"type": "array", "minItems": float64(1)},
+		"pipeline":  map[string]any{"type": "array"},
+	}
+	if got := arrayMinItems(props, map[string]any{"documents": []any{}}); !strings.Contains(got, "--documents 至少要 1 个元素") {
+		t.Fatalf("空 documents 应报 minItems，got %q", got)
+	}
+	if got := arrayMinItems(props, map[string]any{"documents": []any{map[string]any{"x": 1}}}); got != "" {
+		t.Fatalf("一个元素应放行，got %q", got)
+	}
+	if got := arrayMinItems(props, map[string]any{"pipeline": []any{}}); got != "" {
+		t.Fatalf("未声明 minItems 的数组不判（空管道 = 全表），got %q", got)
+	}
+	if got := arrayMinItems(props, map[string]any{}); got != "" {
+		t.Fatalf("未传该参数不判 minItems，got %q", got)
+	}
+}
+
+// `--f=` 与 `--f ”` 在 pflag 里都折成零个元素，与 `--f '[]'` 同形（ADR-119）。
+// 前者是"给了空的"、后者是"明确要空数组"，只能回到 os.Args 看形态。
+func TestExplicitEmptyValue(t *testing.T) {
+	saved := os.Args
+	t.Cleanup(func() { os.Args = saved })
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"等号空值", []string{"loom", "db", "write", "--documents="}, true},
+		{"空格分隔的空值", []string{"loom", "db", "write", "--documents", ""}, true},
+		{"空数组文本不算空值", []string{"loom", "db", "write", "--documents", "[]"}, false},
+		{"有值不算空值", []string{"loom", "db", "write", "--documents", `{"x":1}`}, false},
+		{"别的 flag 不算", []string{"loom", "db", "write", "--pipeline="}, false},
+	}
+	for _, c := range cases {
+		os.Args = c.args
+		if got := explicitEmptyValue("documents"); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
 	}
 }

@@ -2503,3 +2503,67 @@ ADR-090/091 一直在治的"不声不响地少给"，只是这次少给发生在
 
 **后果**：宿主 0.5.18，db-mongo 0.1.8（空管道放行 + `docsParam` 拆参）。`--documents '[]'`
 仍被拒（"documents 必须提供非空数组"，由插件说），`--pipeline '[]'` 出全表。
+
+### ADR-119 0.5.18 复测命中的四点：参数错的类别、expected.flags 的口径（0.5.19，2026-12-14）
+
+**背景**：用户复测 0.5.18 通过，带出四点，前两点会直接把 agent 引向错误的修法：
+
+1. **同一个命令，错误类别取决于后端活不活**。真库上 `--documents '[]'` 回 `BAD_ARGUMENT`
+   （28ms），死角本 `:1` + `--timeout 2s` 回 `TIMEOUT/6`（2002ms）；"不给 documents"、
+   "不给 pipeline"同样。28ms 正是 mongo 建连耗时——必填/非空校验排在建连之后。后果是
+   agent 看到"本次生效超时 2s…先判断窗口太小"的 hint，去调大 `--timeout`，而真因是少参数。
+2. **`expected.flags` 同名字段两种口径**：兄弟 flag 拒绝给 7 个无 `--` 前缀、不含全局 flag；
+   unknown flag 给 16 个带 `--`、含全局 flag。而兄弟拒绝的 hint 写"本实例能用的 flag 见
+   expected.flags"，列表里却没有 `--timeout`/`--output`/`--config`，字面不符。
+3. **`--pipeline ''` 静默等价 `[]`**（返回全表），而 `--documents ''` 报 `BAD_ARGUMENT`
+   ——同为空值两种处置。
+4. **插件层必填文案无前缀无 hint**：`documents 必须提供非空数组`，与宿主 `--documents: …`
+   不统一，agent 拿到后无法直接知道该传哪个 flag。
+
+**决定**：
+
+1. **required / minItems 由宿主按插件声明判，且在拉起插件之前**。插件在 `config_schemas`
+   里已经声明了 `required` 与标准关键字 `minItems`（draft-07），宿主按声明查"键在不在、
+   合不合法、够不够数"，不改写语义、不设默认值。这不是替插件做业务判断（§6.1.1 的
+   边界是"语义"），而是**把契约错与运行时错分成两类**：参数错永远是 `BAD_ARGUMENT/2`，
+   与后端是否可达无关。`missingRequired` 还拒绝"required 但给了空串"（`--sql ''`）。
+2. **db-mongo 的 `Connect` 不再 `Ping`**。Connect 只做本地准备（解析 DSN、建客户端句柄），
+   探测后端属于调用本身。驱动是懒连接的，真正的不可达仍在操作时以 `CONNECT_FAILED` 报出。
+   这一条是上面第 1 点的必要条件：只要 Connect 先探后端，任何"少参数"都仍会被
+   `TIMEOUT`/`CONNECT_FAILED` 抢先。
+3. **`expected.flags` 统一成"本命令的完整 flag 表"**：本地 + 继承、带 `--`、去重、排序，
+   由 `cmdFlags(cmd)` 一处产生（`knownFlags` 也改为调它）。与 unknown flag 那条同源同格式，
+   agent 只要认一种解析法。顺带删掉 `effFlagList`（它存在的唯一目的就是这条错误的
+   expected.flags，而它给的是一张"解析口径不同"的表）。
+4. **空元素在 flag 层拒绝**：数组入参里出现空串（`--documents ''`、`--pipeline ''`）即报
+   「数组元素不能为空；要表达空数组请显式写 []」。显式空串和"什么都没给"不是一件事，
+   而"空管道 = 全表"这条语义要靠**显式写 `[]`** 表达，才不会被误读成"忘传了"。
+5. **参数错一律带 hint + expected.flags**：`paramViolation` 命中时与"兄弟 flag 拒绝"、
+   "unknown flag" 用同一副手段——message 说错在哪，hint 说怎么改，expected.flags 给表。
+
+**为什么不把插件侧的 `BAD_ARGUMENT` 也统一挂 hint**：插件产生的语义错（如
+`documents[0] 不是 JSON 对象`、`op 必须是 insert/update/delete`）需要的是"这一条数据哪里
+不对"，而 flag 表对它没有帮助；给所有插件错都挂一张 16 项的表只是噪声。宿主侧契约错
+（少 flag、flag 值不合法）才需要 flag 表。**这条仍是开着的**：若复测认为也该给，
+再按"错误码 = BAD_ARGUMENT 且 source = host"这一条加。
+
+**被否决的方案**：
+
+- **在每个插件的 `Invoke` 里把参数检查提到 Connect 之前**：要在六个插件各写一遍
+  "先查参数再连库"，而 `required`/`minItems` 本就在 manifest 里声明——同一份事实在宿主
+  读一次就够了（DRY）。且插件内排序仍然让"参数错 vs 连不上"的判定散在六处。
+- **让 Connect 完全不去碰后端的同时，把"死库"的探测推迟到第一次操作**：本来就是驱动的
+  默认行为，不需要额外机制；反过来若 Connect 什么都不做也不探测，则"启动即验"的语义就
+  没有了——loom 没有这个语义，`plugin install`/`doctor` 也不依赖它。
+- **`expected.flags` 改名 `expected.instance_flags` 保留"仅本实例入参"语义**：字段名相同
+  而格式不同才是问题；改名会让同一条错误的两个产出物（unknown flag 与兄弟拒绝）继续用
+  两个名字，agent 仍要分支。统一成全集更省。
+- **`--pipeline ''` 单独写一句"空管道请写 []"**：它与 `--documents ''` 是同一类错
+  （空元素），一句话覆盖两处，不必按能力再编一条。
+- **`minItems` 只由插件判、宿主不认 standard keyword**：那就是第 1 点本身。
+
+**后果**：宿主版本 0.5.19；db-mongo 0.1.9（`documents` schema 加 `minItems: 1`、Connect 去
+Ping）。`--documents '[]'`、不给 `--documents`、不给 `--pipeline` 在**后端不可达**时也是
+`BAD_ARGUMENT/2`（≈0ms）；`--pipeline ''` / `--documents ''` 同报空元素；兄弟 flag 拒绝与
+unknown flag 的 `expected.flags` 都是带 `--` 的 16 项全集。合法路径不变：`--pipeline '[]'`
+仍是全表、`--documents '[{…},{…}]'` 仍一次写多条。

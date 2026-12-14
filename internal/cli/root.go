@@ -475,6 +475,14 @@ func knownFlags(root *cobra.Command, args []string) []string {
 	if err != nil || c == nil {
 		c = root
 	}
+	return cmdFlags(c)
+}
+
+// cmdFlags 列出某条命令可见的全部 flag（本地 + 继承，带 `--` 前缀，已排序）。
+//
+// 唯一的"可用 flag 集合"口径：unknown flag 的 expected.flags 与"给了兄弟插件的
+// 参数"的 expected.flags 都从这里出——同一个字段名不能有两种格式（ADR-119）。
+func cmdFlags(c *cobra.Command) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(fs *pflag.FlagSet) {

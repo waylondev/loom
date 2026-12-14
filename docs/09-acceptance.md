@@ -3231,3 +3231,24 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 | 单元素 `'[{"y":9}]'` | `affected:1` |
 | `db query --help` | 8 条短记号：`([仅 mongo])`、`([仅 file/mongo/mysql/postgres/redis])` 等，单行不再折行 |
 | `plugin list` | db-mongo 0.1.8 |
+
+### 8.83 0.5.19：参数错的类别与后端脱钩、`expected.flags` 统一、显式空值拒绝（ADR-119，2026-12-14）
+
+**复验路径口径（写死）**：`--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`。
+
+**Windows（dist2 0.5.19 + `%TEMP%\loom119`，mongo dsn 写死 `127.0.0.1:1` 即后端不可达）**
+
+| 用例 | 读数 |
+|---|---|
+| `db write --op insert --documents '[]'`（死库，`--timeout 2s`） | `BAD_ARGUMENT/2`「--documents 至少要 1 个元素（minItems 声明），收到 0 个」，0ms；带 `hint` + `expected.flags`(16 项) |
+| `db write --op insert` 不给 `--documents`（死库） | `BAD_ARGUMENT/2`「--documents 必须提供非空数组」，251ms（插件进程启动，**不再拨号**）；文案已带 `--` 前缀 |
+| `db aggregate` 不给 `--pipeline`（死库） | `BAD_ARGUMENT/2`「--pipeline 必须提供（插件声明为 required）」，0ms + `hint` + `expected.flags`(11 项) |
+| `--documents ''` / `--documents=` | `BAD_ARGUMENT/2`「--documents: 数组元素不能为空；要表达空数组请显式写 []」，0ms |
+| `--pipeline ''` / `--pipeline=` | `BAD_ARGUMENT/2`，「--pipeline: 数组元素不能为空…」，0ms（此前静默当 `[]` 去跑全表） |
+| `--pipeline '[]'`（死库） | 参数通过，落到连接阶段报 `TIMEOUT/6`——**合法路径没被误拦** |
+| mongo 上给 `--sql` | `BAD_ARGUMENT/2`，`expected.flags` 16 项、带 `--`、含 `--config`/`--timeout`/`--output`（与 unknown flag **同一张表**） |
+| `--limit`（unknown flag） | `BAD_ARGUMENT/2`，`expected.flags` 同样是那 16 项 |
+| 单测 | `TestMissingRequired`、`TestArrayMinItems`、`TestExplicitEmptyValue`（`--f=`/`--f ''` 视为空值，`'[]'` 不算）绿 |
+| 全量门禁 | `go vet ./...` 空、`go test ./...` 全绿（cli 164s）、`plugins/db-mongo` 绿 |
+
+**云主机（0.5.19 linux + mongo 0.1.9，真库 `:27018` 与死角本 `:1` 对照）**：待本轮重建后补读数。

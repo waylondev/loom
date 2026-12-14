@@ -1,4 +1,12 @@
 
+## 0.5.19 — 2026-12-14
+
+- **参数错永远是 `BAD_ARGUMENT`，与后端活不活无关（ADR-119，宿主 + mongo）**：`required` 与数组 `minItems` 改由宿主按 `config_schemas` 的声明、在拉起插件**之前**判；db-mongo 的 `Connect` 不再 `Ping`（只解析 DSN、建客户端句柄）。此前同一句"少传 `--documents`"在活库上回 `BAD_ARGUMENT`（28ms）、在死角本上回 `TIMEOUT/6`（2002ms），agent 会去调大 `--timeout` 而真因是少参数。`--documents '[]'`、不给 `--documents`、不给 `--pipeline` 现在在后端不可达时也是 `BAD_ARGUMENT/2`（≈0ms）。
+- **`expected.flags` 收敛成一个口径（ADR-119，宿主）**：兄弟 flag 拒绝与 unknown flag 现在给**同一张表**——`cmdFlags(cmd)` 一处产出，本地 + 继承、带 `--`、去重、按名排序（`db query` 为 16 项，含 `--config`/`--timeout`/`--output`）。此前一个是 7 项无前缀、不含全局 flag，另一个 16 项带前缀，agent 按一种格式解析就会拼错。hint 也改成"本命令的**完整** flag 表见 expected.flags"，不再声称"能用的"（兄弟 flag 也在这张表里）。
+- **显式空值不再静默当空数组（ADR-119，宿主）**：`--pipeline ''` / `--documents ''`（含 `--f=` 形式）回「数组元素不能为空；要表达空数组请显式写 []」。此前 `--pipeline ''` 被当成 `[]` 直接跑全表，而 `--documents ''` 报错——同一种"给了个空的"两副处置；要全表请显式写 `[]`。
+- **插件侧必填文案加 `--` 前缀（ADR-119，mongo）**：`--documents 必须提供非空数组`、`--pipeline 必须提供（空管道表示全表…）`，与宿主侧的 `--<flag>: …` 一致。插件侧语义错仍不带 `hint`（flag 表对它无帮助），这点在 ADR 里如实记为开着的账。
+- 插件版本：db-mongo 0.1.9（`documents` schema 加 `minItems: 1`、`Connect` 去 `Ping`、必填文案加前缀）。
+
 ## 0.5.18 — 2026-12-14
 
 - **两种数组写法不许混用（ADR-118，宿主）**：同一次调用里既有整段数组文本又有逐元素值，回 `BAD_ARGUMENT`「不要混用数组文本与逐元素写法」。此前两段各自合法的输入会被打成 `documents[0] 不是 JSON 对象`，把根因指错。

@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.8"
+	version    = "0.1.9"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -78,10 +78,10 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if err != nil {
 		return err
 	}
-	if err := c.Ping(ctx, nil); err != nil {
-		_ = c.Disconnect(context.Background())
-		return connectErrWithCtx(ctx, err)
-	}
+	// 不在这里 Ping（ADR-119）：Connect 只做"本地准备"（解析 DSN、建客户端句柄），
+	// 探测后端属于调用本身。理由是可判性——Ping 先跑，任何"少了参数"的错误都会
+	// 被"连不上/超时"抢先，agent 会去调大 --timeout 而不是补参数。驱动是懒连接的，
+	// 真正的不可达仍会在操作时以 CONNECT_FAILED 报出，不会变成静默成功。
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if old, ok := i.conns[instanceID]; ok {
@@ -525,18 +525,18 @@ func docsParam(params map[string]any, key string, required, allowEmpty bool) ([]
 			// （全表），得告诉调用方"要么给阶段，要么显式写 []"。
 			if allowEmpty {
 				return nil, types.E(types.ErrBadArgument,
-					key+" 必须提供（空管道表示全表，要全表请显式写 []）")
+					"--"+key+" 必须提供（空管道表示全表，要全表请显式写 []）")
 			}
-			return nil, types.E(types.ErrBadArgument, key+" 必须提供非空数组")
+			return nil, types.E(types.ErrBadArgument, "--"+key+" 必须提供非空数组")
 		}
 		return nil, nil
 	}
 	items, ok := raw.([]any)
 	if !ok {
-		return nil, types.E(types.ErrBadArgument, key+" 必须是数组（每个元素是一段 JSON 对象文本）")
+		return nil, types.E(types.ErrBadArgument, "--"+key+" 必须是数组（每个元素是一段 JSON 对象文本）")
 	}
 	if len(items) == 0 && required && !allowEmpty {
-		return nil, types.E(types.ErrBadArgument, key+" 必须提供非空数组")
+		return nil, types.E(types.ErrBadArgument, "--"+key+" 必须提供非空数组")
 	}
 	out := make([]any, 0, len(items))
 	for i, it := range items {
@@ -816,7 +816,7 @@ func buildManifest() manifest {
 					"collection": { "type": "string", "description": "集合名" },
 					"database":   { "type": "string", "description": "库名（缺省取 instance.config.database）" },
 					"op":         { "type": "string", "enum": ["insert", "update", "delete"], "description": "insert 写 documents；update 用 filter+update；delete 用 filter" },
-					"documents":  { "type": "array", "items": { "type": "object" }, "description": "insert 的文档数组。两种写法等价：逐文档重复传 --documents，或一次传整段 JSON 数组文本（ADR-117）" },
+					"documents":  { "type": "array", "items": { "type": "object" }, "minItems": 1, "description": "insert 的文档数组，至少一个。两种写法等价：逐文档重复传 --documents，或一次传整段 JSON 数组文本（ADR-117）" },
 					"filter":     { "type": "object", "description": "update/delete 的匹配条件（必填；作用于全部文档请显式写 {}）" },
 					"update":     { "type": "object", "description": "更新文档（如 {\"$set\":{\"a\":1}}），原样下发" },
 					"many":       { "type": "boolean", "description": "update/delete 是否作用于全部匹配文档（缺省 false = 只一条）" }
