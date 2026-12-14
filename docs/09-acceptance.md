@@ -3142,3 +3142,35 @@ SFTP 配 root 的越界保护未覆盖。R-1/R-2/R-3、`--max-bytes` 默认不�
 **门禁**：`go vet ./...`、`go test ./...` 全绿；新增 `TestPairingInterleavedWriteReadIsBalanced`、
 `TestVerifyMissingFileIsEmptyChain`、`TestAuditVerifyEmptyHomeAndEmptySince`，`TestParseSince`
 补 `2H` 与统一文案断言。
+
+### 8.80 六个 db 驱动的截断自述（ADR-116，0.5.16，2026-12-14）
+
+复测环境：Windows 本地（sqlite 夹具）+ 云主机 hpvs_fs（PG 16.4 :5433 / MySQL 8.0.40 :3310 /
+Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
+
+判定口径：`db.query` 的 `truncated=true` 必须伴随非空 `warnings`，文案里带上限值、还有更多未返回、
+下一步（`--max-rows 0` 不限 / 调大 `--max-bytes` 或分页取）；`truncated=false` 不得有这条闲话。
+
+| 驱动 · 用例 | 读数（0.5.16） |
+| --- | --- |
+| db-file（Windows sqlite）`--max-rows 2` | `row_count:2 / truncated:true` + 「只返回前 2 行（max_rows=2），还有更多行未返回；…--max-rows 0 表示不限」 |
+| db-file `--max-bytes 10` | `row_count:3 / truncated:true` + 「--max-bytes=10，已返回 3 行 / 约 9 字节；下一条放不下就停了…分页取」 |
+| db-postgres `--max-rows 5`（1200 行表） | 5 行 + 行数截断文案；`--max-rows 0` → 1200 行、`truncated:false`、`warnings:[]` |
+| db-postgres `--max-bytes 100` | 4 行 / 约 96 字节 + 字节截断文案 |
+| db-mysql `--max-rows 5` | 5 行 + 行数截断文案 |
+| db-mysql `--max-bytes 100` | 4 行 / 约 77 字节 + 字节截断文案 |
+| db-mongo `--max-rows 3`（10 文档） | 3 文档 + 「只返回前 3 文档…还有更多文档未返回」；`--max-rows 0` → 10 文档、无 warnings |
+| db-mongo `--max-bytes 40` | 1 文档 / 约 40 字节 + 字节截断文案（单位"文档"） |
+| db-redis `--max-rows 3`（10 元素 list） | 3 行 + 行数截断文案；`--max-rows 0` → 10 行、无 warnings |
+| db-redis `--max-bytes 60` | 2 行 / 约 44 字节 + 字节截断文案 |
+| `loom schema db.query` | 出参声明 `warnings`（array/string），描述"仅 truncated=true 时出现" |
+
+**修前对照**：0.5.15 上同样的 PG/MySQL 用例只有 `truncated:true`，信封 `warnings:[]`——agent 拿不到
+"还有没有、怎么多取"；db-file 的行数截断是当时唯一会说话的。
+
+**缺口**：Oracle 仍无实例（本机与云主机都没有 23ai），只能确认插件可加载、`db.query` 出参 schema
+不含 `max_bytes`、行数截断走同一 helper；真机读数未取。db-file 的 sqlite 在云主机那侧是空库，
+只验到"0 行无 warnings"。
+
+**门禁**：`go vet ./...`、`go test ./...` 全绿；`sdk/types` 新增 `TestTruncWarnings`，db-file 新增
+`TestQueryMaxBytes` 与 `TestQueryMaxRows` 里的"截断必须自述"断言；六个插件模块各自 `go test` 全绿。
