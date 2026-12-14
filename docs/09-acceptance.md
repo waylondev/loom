@@ -3331,3 +3331,37 @@ flag 取值解析失败
 |---|---|
 | 新增单测 | `TestEffFlagListHasPrefix`（本实例表带 `--`、按名排序）、`TestInvalidFlagValue`（两种 pflag 形态摘 flag 名、unknown flag 不吞）、`plugins/db-mongo` 的 `TestDocParamRequiresObject`（`[]`/`null`/`5`/`"str"`/`[1,2]` 拒，`{}`/`{"a":1}` 放行，缺省与空串仍为"不限"）全绿 |
 | 全量门禁 | `go vet ./...` 空；`go test ./...` 全绿（cli 152s）；`db-mongo`/`db-file`/`db-postgres`/`db-mysql`/`db-oracle` 各自 `go test` 全绿；`gofmt -l` 只剩四份历史遗留文件 |
+
+**云主机（0.5.20 linux，`/home/user/loom-056/loom` + `--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`，真后端 :27018 / :5433 / :3310）**
+
+活库（mongo `adr117` 集合 8 文档）
+
+| 用例 | 读数 |
+|---|---|
+| `--filter '[]'` / `'null'` / `'5'` | `BAD_ARGUMENT/2`「--filter 必须是 JSON 对象（schema 声明 type=object）；无条件时请显式写 {}」，`duration_ms:1`——此前三条在活库上分别**读到全表**、**读到全表**、漏 BSON 类型名落 `GENERIC/1` |
+| `--sort '[]'` | `BAD_ARGUMENT/2`「--sort 必须是 JSON 对象…」，`1ms`（此前排序静默失效） |
+| `--filter '{}' --max-rows 2` | `ok`、`document_count:2`、`truncated:true` + 截断 warning（合法路径未误拦） |
+| `--sort '{"n":-1}' --max-rows 1` | `ok`、1 文档、`truncated:true` |
+| `aggregate --pipeline '[]'` | `ok`、`document_count:8`——空管道仍是全表 |
+| `write --documents '[{"y":1},{"y":2}]'` | `affected:2`（0.5.19 回归未破） |
+| `lite query --sql 'select ? as a' --params notjson` | `BAD_ARGUMENT/2`，`1ms`——宿主按 `contentMediaType` 预校验（此前 233ms） |
+| `lite ... --params '[]'`（少给） | `BAD_ARGUMENT/2`「missing argument with index 1」（此前 `GENERIC/1`） |
+| PG `select $1 as a --params '[1,2]'` | `BAD_ARGUMENT/2`「unused argument: 1」、123ms（此前 `GENERIC/1`） |
+| PG 同上 `--params '[]'` | `BAD_ARGUMENT/2`「insufficient arguments」、79ms |
+| PG `--params '[7]'` | `ok`、`rows:[["7"]]`（合法路径不变） |
+| MySQL `--params '[1,2]'` | `BAD_ARGUMENT/2`「sql: expected 1 arguments, got 2」（此前 `GENERIC/1`） |
+| MySQL `--params '[]'`（少给） | **`GENERIC/1`、服务端原文 `Error 1064 (42000): You have an error in your SQL syntax…`**——`go-sql-driver` 在 0 个参数时不走预处理，`?` 直接交给服务端解析；这条归"服务端说的"，不硬译成 `BAD_ARGUMENT`（1064 也可能是真写错了 SQL） |
+| `audit verify` | `bad_line:0`、`balanced:false`（`attempt:489`/`result:474`、`attempt_only:15`）——历史被杀进程的未闭合账，非本轮引入 |
+| `lite/db-file` 多给 `--params '[1,2]'` | **仍 `ok`**（同 Windows 读数，缺口一致） |
+
+死角本（`/tmp/loom120home` 追加 `mgdead` → `mongodb://127.0.0.1:1`，`--timeout 2s`）
+
+| 用例 | 读数 |
+|---|---|
+| `--filter '[]'` | `BAD_ARGUMENT/2`、**0ms**（宿主判，未拨号） |
+| `--filter '5'` | `BAD_ARGUMENT/2`、0ms |
+| `--sort '[]'` | `BAD_ARGUMENT/2`、0ms |
+| `--max-rows abc` | `BAD_ARGUMENT/2`、0ms，pflag 原文 + `hint` + `expected.flags`（`instance` 为空——flag 解析阶段还没有实例，与文档口径一致） |
+| `--filter '{}'` | `TIMEOUT/6`——参数合法，落到连接阶段（合法路径没被参数校验误拦） |
+
+**本轮部署事实**：云主机 `/home/user/loom-056` 已快进到 `a6c5814`，`./loom` 重建为 0.5.20 linux；`/home/user/loom-vm-056/plugins` 重建 `db-mongo 0.1.10`、`db-file 0.1.7`、`db-postgres 0.1.14`、`db-mysql 0.1.12`、`db-oracle 0.1.8`（`./loom version` 确认 `0.5.20`）。复验统一用 `--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`，不靠 `origin`（其指向曾错过，见 §8.83）。
