@@ -3251,4 +3251,44 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 | 单测 | `TestMissingRequired`、`TestArrayMinItems`、`TestExplicitEmptyValue`（`--f=`/`--f ''` 视为空值，`'[]'` 不算）绿 |
 | 全量门禁 | `go vet ./...` 空、`go test ./...` 全绿（cli 164s）、`plugins/db-mongo` 绿 |
 
-**云主机（0.5.19 linux + mongo 0.1.9，真库 `:27018` 与死角本 `:1` 对照）**：待本轮重建后补读数。
+**云主机（0.5.19 linux + mongo 0.1.9；`/home/user/loom-056/loom`，真库 `:27018` 与死角本 `:1` 对照）**
+
+活库（`--home /home/user/loom-vm-056`，adr117 集合）
+
+| 用例 | 读数 |
+|---|---|
+| `db write --op insert --documents '[]'` | `BAD_ARGUMENT/2`「--documents 至少要 1 个元素（minItems 声明），收到 0 个」，`duration_ms:0`——参数错在宿主判掉，没建连 |
+| `db aggregate --pipeline '[]'` | `ok:true`、`document_count:5`，`57ms`——空管道仍是全表，合法路径未误拦 |
+| `db write --op insert --documents '[{"y":1},{"y":2}]'` | `affected:2` |
+
+死角本（临时 home `/tmp/loom119home` 追加 `mgdead` → `mongodb://127.0.0.1:1`，`--timeout 2s`）
+
+| 用例 | 0.5.18 | 0.5.19 |
+|---|---|---|
+| `--documents '[]'` | `TIMEOUT/6`、2002ms | `BAD_ARGUMENT/2`、**0ms** |
+| 不给 `--documents` | `TIMEOUT/6`、2002ms | `BAD_ARGUMENT/2`「--documents 必须提供非空数组」、**24ms**（只起插件、不拨号） |
+| 不给 `--pipeline` | `TIMEOUT/6`、2002ms | `BAD_ARGUMENT/2`「--pipeline 必须提供（插件声明为 required）」、**0ms** |
+
+空值与 `expected.flags`（活库）
+
+| 用例 | 读数 |
+|---|---|
+| `--pipeline ''` / `--pipeline=` | `BAD_ARGUMENT/2`「--pipeline: 数组元素不能为空；要表达空数组请显式写 []」，1ms（此前静默当 `[]` 跑全表） |
+| `--documents ''` | 同上句式，`--documents:`，1ms |
+| mongo 上给 `--sql` | `BAD_ARGUMENT/2`，`expected.flags` **16 项带 `--`**（`--collection`/`--config`/`--database`/`--filter`…含 `--timeout`/`--output`），hint 已改口"完整 flag 表" |
+| `--limit`（unknown flag） | `BAD_ARGUMENT/2`，`expected.flags` 与上同一张 16 项表 |
+| `db -i pg query` 不给 `--sql`（PG 后端当时已停） | `BAD_ARGUMENT/2`「--sql 必须提供（插件声明为 required）」、1ms——不是 `CONNECT_FAILED` |
+
+回归（同版本真机）
+
+| 用例 | 读数 |
+|---|---|
+| mongo `--max-rows 2` | `truncated:true` + `warnings`「只返回前 2 文档…--max-rows 0 表示不限」 |
+| PG `generate_series(1,6)` + `--max-rows 3` | `row_count:3`、`truncated:true` + `warnings`「只返回前 3 行…」 |
+| PG `select 1 as a` | `ok`、`truncated:false` |
+| 100 并发 `echo -i ec hi`（`/tmp/conc119` 全新 home） | `attempt:101 / result:101 / attempt_only:0 / result_only:0 / balanced:true`，0 跳过 |
+| `plugin list` | db-mongo 0.1.9 |
+
+已知缺口（本轮未动、如实记录）：插件侧语义必填（如"`op=insert` 才要 documents"）仍由插件判，
+文案已带 `--` 前缀但**没有 `hint`**——flag 表对"这条数据哪里不对"没有帮助；字符串数组"不展开"
+仍只有单测覆盖（见 docs/03）；Oracle 无实例、`--max-bytes` 默认 0、审计采样 44–48% 维持原判。
