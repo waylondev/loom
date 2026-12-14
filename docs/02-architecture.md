@@ -2567,3 +2567,105 @@ Ping）。`--documents '[]'`、不给 `--documents`、不给 `--pipeline` 在**�
 `BAD_ARGUMENT/2`（≈0ms）；`--pipeline ''` / `--documents ''` 同报空元素；兄弟 flag 拒绝与
 unknown flag 的 `expected.flags` 都是带 `--` 的 16 项全集。合法路径不变：`--pipeline '[]'`
 仍是全表、`--documents '[{…},{…}]'` 仍一次写多条。
+### ADR-120 0.5.19 复测的五条：入参顶层类型、params 个数、flag 解析错的信封、本实例 flag 表（0.5.20，2026-12-14）
+
+**背景**：0.5.19 的复测报告给出 5 条"必须修"、4 条"待拍板"、5 条"可以不改"。
+真正会**产出错误结果**的是两条：① 标量/数组被当成文档塞进 `--filter`/`--sort`，
+② `--params` 个数不匹配时 SQLite 静默成功。其余三条是信封不诚实（错误类别或可修手段缺失）。
+
+**问题**（复测读数，Windows 0.5.19 + 云主机真后端）：
+
+1. **标量 JSON 入参没有顶层类型校验，同插件内还不一致**。同一个 `db query --filter`，
+   `--filter '[]'`、`'null'` 在活库上**返回全表**（被当"无条件"），`--filter '5'` 漏出
+   BSON 类型名并以 `GENERIC/1` 报错；`--sort '[]'` 排序静默失效。而死库上同一句只报
+   `TIMEOUT/6`——参数错与连不上仍然是两件事没分开。
+2. **`--params` 个数不匹配**：SQLite `select ? as a` + `--params '[1,2]'` **静默成功**
+   （驱动只绑前 n 个，多余的丢掉）；少给则回 `GENERIC/1 missing argument with index 2`；
+   PG 多给 `GENERIC/1 unused argument: 1`、少给 `insufficient arguments`、MySQL
+   `sql: expected 1 arguments, got 2` 同样落 `GENERIC/1`。**"参数写错了"被报成"后端出错"**。
+3. **数值 flag 解析错误不对称**：`--max-rows -1`（越界）有 hint + 16 项 flag 表，
+   `--max-rows abc`（非数字）只有 pflag 英文原文、无 hint、无 expected、`instance` 为空。
+4. **`--params` 内容解析仍在连库之后**：活 SQLite 上 `--params notjson` 是
+   `BAD_ARGUMENT` 但要 233ms（`--sql ''` 是 1ms）——坏 JSON 跟后端没关系，不该等连接。
+5. **`--pipeline ''` / `--documents ''` 一类错没有 hint/expected**（0.5.19 遗留，仍在）。
+
+**决定**：
+
+1. **顶层类型由宿主按 `config_schemas` 的 `type` 判，在起插件之前**（与 ADR-119 的
+   required/minItems 同一阶段）。`type: object` 的入参必须是 JSON 对象（`{}` 表示无条件），
+   `null`、`[]`、`5`、"一段字符串"一律 `BAD_ARGUMENT/2`。这不是替插件做语义判断：schema 里
+   已经声明了 `type`，宿主只核对调用方给的值与声明是否一致（§6.1.1 的"agent 契约"层）。
+2. **插件自己再判一次顶层类型**（db-mongo 的 `docParam`）。插件是独立可调用的边界，
+   manifest 与宿主都在它之上；`filter: []` 一旦漏进来就是**读全表**，代价远大于一次报错。
+   两处都用同一句文案（`--filter 必须是 JSON 对象（如 {"a":1}）；无条件请显式写 {}`），
+   agent 不会因为"谁判的"看到两种说法。
+3. **`filter: null` 直接拒**（复测提出的待拍板点，此处拍板）。`null` 在 JSON 里是"没有值"，
+   但落到 filter 上等于"无条件"——一个**写全表/全量删**的语义靠"少写一个字段"表达，
+   是典型的静默放大。无条件请显式写 `{}`：`null` 与 `{}` 看起来等价，写出来的人却知道
+   自己在做什么。
+4. **`--params` 的个数不匹配归 `BAD_ARGUMENT`，message 用驱动原文**（`sdk/types.BindArgs`
+   旁边新增 `BindCountViolation`，一处判定、四个驱动共用）。只认驱动自己的固定措辞
+   （`missing argument with index` / `unused argument` / `insufficient arguments` /
+   `expected … arguments, got …`），不猜、不改写原文。
+5. **`params` 的 JSON 内容在宿主侧预校验**：四个 SQL 驱动的 `params` schema 加
+   `contentMediaType: application/json`，宿主按它做 `json.Valid` 校验，坏 JSON 在
+   **0ms** 拒（不再等建连的 233ms），message 用 Go 解码器原文。schema 是唯一真相：没有声明
+   的入参不做校验。
+6. **pflag 取值错误走同一副信封**：`invalid argument "abc" for "--max-rows" flag:` 与
+   `flag needs an argument: --timeout` 两种形态都摘出 flag 名，补 `hint`（按声明的类型改值）
+   与 `expected.flags`。此前这条路径连 `instance` 都是空的，等于"错误没有归属"。
+7. **`expected.flags` 与 `expected.instance_flags` 两个字段并存**（待拍板点，此处拍板）：
+   - `flags`：本命令的**完整** flag 表（本地 + 继承、带 `--`），仍是 `cmdFlags(cmd)` 一处产出；
+   - `instance_flags`：**本实例真正收**的入参（来自 manifest 的 `config_schemas`，带 `--`，
+     复活 `effFlagList`）。hint 指向后者——"照这张表改调用"。
+   保留全集是因为"表里有没有这个 flag"本身是信息（未知 flag 与兄弟 flag 的差别要靠它说清）；
+   但"照着重试"必须用本实例那张，否则 agent 会撞上兄弟拒绝、再拿到同一张表，**循环**。
+   两个字段格式一致（都带 `--`），agent 只写一套解析。
+
+**为什么不改的（维持现状，附理由）**：
+
+- **`documents` 在 `op=update/delete` 下仍按 `minItems: 1` 拦**：这是 schema 说的，宿主按声明判
+  （ADR-119）。要放宽就得把 schema 写成 `if/then` 或让宿主按 `op` 特判——前者把 draft-07 的
+  条件声明引进 manifest（每个驱动作者都要学），后者让宿主认识 `op` 的取值（§6.2 方言知识
+  进宿主）。两种代价都大于"update/delete 少写一个 `--documents`"的收益，且当前报错说的是
+  "至少要 1 个元素"，agent 照做即可。
+- **`--max-bytes` 默认 `0`（不限）保留**：改 1MiB 会让"没要求截断"的调用**静默少返回**，
+  而 `truncated` + `warnings` 只在它自己声明上限时才有意义。上限是调用方的选择，不是宿主的
+  默认策略（§1.1 第 3 条：不替用户把关）。
+- **`--pipeline ''` 已按 ADR-119 拒绝**（"空元素"），本轮只在两处错误上补 `hint`/`expected`
+  ——语义没变，仍然是"要全表请显式写 `[]`"。
+
+**被否决的方案**：
+
+- **让插件在自己内部把参数检查提到 Connect 之前（逐个插件手写）**：`required`/`minItems`/
+  `type`/`contentMediaType` 都是 manifest 已声明的事实，宿主读一次就够（DRY）；在每个插件
+  再写一遍只会让"参数错 vs 连不上"的判定散成六份。
+- **自己数 SQL 里的 `?`/`$1` 来判 `--params` 个数**：`'?'` 字面量、注释里的 `?`、
+  `$1` 重复引用都会数错，而**数错的方向是拒绝合法调用**——比现在的"多给静默"更糟。
+  §4 的 Library-First 也不允许：个数属于驱动（SQLite 自己就有
+  `sqlite3_bind_parameter_count`），只是 `database/sql` 不转出来（见"后果"里的缺口）。
+- **只让插件判、宿主不按 schema 判 `type`**：那就回到"参数错要等连接"，第 1 条等于没做；
+  而且死库上会继续把参数错包装成 `TIMEOUT`。
+- **`expected.flags` 改名为 `expected.instance_flags` 单独存在**：这样"未知 flag"那条就没有
+  表可给了（它要说的正是"全集里也没有"）。两个字段并存、hint 指向本实例表，才同时满足
+  "能修"与"不循环"。
+- **`instance_flags` 保持无 `--` 前缀（沿用 0.5.18 的 7 项形态）**：同名不同格式正是这轮
+  报的"两种口径"，agent 会拼出 `--collection` 或漏 `--timeout`；统一格式是这条的全部意义。
+- **把 pflag 的英文原文改写成中文**：原文是唯一能指向"哪个值、哪种语法"的信息
+  （I4：不改写、不加前缀），改写只会丢定位信息。
+
+**后果**：宿主 0.5.20；db-mongo 0.1.10（`docParam` 顶层断言）、db-file 0.1.7（`params`
+个数错归 `BAD_ARGUMENT`）、db-postgres 0.1.14 / db-mysql 0.1.12 / db-oracle 0.1.8（同一条
+映射 + `params` schema 加 `contentMediaType`）。
+
+**开着的账（如实记为缺口，不算修好）**：
+
+- **SQLite 的"多给参数"仍静默**：`select ? as a` + `--params '[1,2]'` 依旧成功。判它需要
+  拿到 SQLite 自己的 bind 参数个数，而 `database/sql` 不暴露、modernc 的
+  `driver.Stmt.NumInput()` 恒返回 `-1`（源码 `stmt.go` 明确 `return -1`）；唯一剩下的是自己
+  数占位符，见上面被否决的理由。已写入 docs/09 的覆盖缺口，不假称已验。
+  （"少给"已修：`missing argument with index N` → `BAD_ARGUMENT/2`。）
+- **插件侧语义 `BAD_ARGUMENT` 仍不带 hint**（ADR-119 就开着）：`--documents 必须提供非空数组`
+  这类错给 flag 表是噪声。
+- 字符串数组"不展开"仍只有单测；Oracle 无实例；审计采样 44–48%；R-3；`--max-bytes` 默认 0
+  ——同前轮，未动。

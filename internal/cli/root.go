@@ -279,6 +279,16 @@ func applyArgHint(root *cobra.Command, args []string, err error, env *envelope.E
 		return
 	}
 
+	// flag 值解析失败（`--max-rows abc`）此前只有 pflag 的英文原文、没有 hint、
+	// 没有 expected.flags，而"越界"（`--max-rows -1`）却两样都有——同一个
+	// "值不合法"的两面形状不一致（ADR-120）。这里补到同一副手段。
+	if given, ok := invalidFlagValue(msg); ok {
+		flags := knownFlags(root, args)
+		env.WithHint(fmt.Sprintf("%s 的值解析失败；按该 flag 声明的类型改值（整数写十进制、浮点用 . 小数点）。可用 flag 见 expected.flags", given),
+			map[string]any{"given": given, "flags": flags})
+		return
+	}
+
 	if _, ok := strings.CutPrefix(msg, "unknown command "); ok {
 		// cobra 的形态是 `unknown command "qery" for "loom"`。
 		given := unknownCommandName(msg)
@@ -467,6 +477,29 @@ func takesValue(c *cobra.Command, token string) bool {
 		return false
 	}
 	return f.Value.Type() != "bool"
+}
+
+// invalidFlagValue 从 pflag 的两条取值错误里取出 flag 名（ADR-120）：
+//
+//	invalid argument "abc" for "--max-rows" flag: strconv.ParseInt: ...
+//	flag needs an argument: --max-rows
+//
+// 只认这两种形态；取不出就返回 false（宁可不给 hint，也不猜）。
+func invalidFlagValue(msg string) (string, bool) {
+	if rest, ok := strings.CutPrefix(msg, "invalid argument "); ok {
+		const mid, tail = `" for "`, `" flag`
+		if i := strings.Index(rest, mid); i >= 0 {
+			after := rest[i+len(mid):]
+			if j := strings.Index(after, tail); j > 0 {
+				return after[:j], true
+			}
+		}
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(msg, "flag needs an argument: "); ok {
+		return strings.TrimSpace(rest), true
+	}
+	return "", false
 }
 
 // knownFlags 收集目标命令可用的一级 flag（本地 + 继承），形如 `--max-rows`。

@@ -1,3 +1,13 @@
+## 0.5.20 — 2026-12-14
+
+- **入参顶层类型按 schema 判，`null` 不是"无条件"（ADR-120，宿主 + mongo）**：`config_schemas` 声明 `type: object` 的入参，宿主在起插件前核对顶层类型——`--filter '[]'` / `'null'` / `'5'`、`--sort '[]'` 都是 `BAD_ARGUMENT/2`（0–1ms，后端活不活都一样）。此前 `[]`/`null` 被当"无条件"**读全表**、`sort '[]'` **排序静默失效**、`'5'` 漏出 BSON 类型名并以 `GENERIC/1` 报错。无条件请显式写 `{}`；db-mongo 的 `docParam` 用同一句文案再判一次（插件是独立边界）。
+- **`--params` 的个数不匹配归 `BAD_ARGUMENT`（ADR-120，SDK + 四个 SQL 驱动）**：`sdk/types.BindCountViolation` 一处判定四个驱动的固定措辞（`missing argument with index` / `unused argument` / `insufficient arguments` / `expected N arguments, got M`），统一回 `BAD_ARGUMENT/2`、message 仍是驱动原文。此前"参数写错了"被报成 `GENERIC/1`（"后端出错"）。
+- **`--params` 的内容在起插件前预校验（ADR-120，宿主 + 四个驱动 schema）**：`params` schema 加 `contentMediaType: application/json`，宿主做 JSON 语法校验——`--params notjson` **0ms** 拒（此前 233ms，等建连），message 用 Go 解码器原文。
+- **flag 取值解析失败也是同一个信封（ADR-120，宿主）**：`--max-rows abc`（非数字）、`--timeout`（缺取值）不再只有 pflag 英文原文和空 `instance`：补 `hint` + `expected.flags`，与 `--max-rows -1`（越界）同一副可修手段。
+- **`expected.flags` 与 `expected.instance_flags` 两个字段并存（ADR-120，宿主）**：`flags` 是完整 command 面（判断"这个 flag 存不存在"），`instance_flags` 是本实例真正收的入参（照什么重试）。hint 指向后者——照全集重试会撞上兄弟 flag 拒绝、再拿到同一张表，形成循环。两表格式一致（都带 `--`）。
+- **`--pipeline ''`/`--documents ''` 一类错的信封补齐（ADR-120，宿主）**：`argFail` 统一挂 `hint` + `expected`，空元素、数组文本残缺、混用写法、`paramViolation` 全部同一形状（0–1ms 拒）。
+- 插件版本：db-mongo 0.1.10（`docParam` 顶层断言）、db-file 0.1.7（`params` 个数错归 `BAD_ARGUMENT`）、db-postgres 0.1.14、db-mysql 0.1.12、db-oracle 0.1.8（同一条映射 + `params` 加 `contentMediaType`）。
+- **已知缺口（不假称已修）**：SQLite 的**多给**参数仍静默（`select ? as a` + `[1,2]` 返回 1）——`database/sql` 不暴露 bind 个数、modernc `NumInput()` 恒 `-1`，而自己数 `?` 会误拒合法语句；已写入 ADR-120 与 docs/03/09。
 
 ## 0.5.19 — 2026-12-14
 

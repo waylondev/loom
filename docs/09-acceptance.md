@@ -3246,7 +3246,7 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 |---|---|
 | `db write --op insert --documents '[]'`（死库，`--timeout 2s`） | `BAD_ARGUMENT/2`「--documents 至少要 1 个元素（minItems 声明），收到 0 个」，0ms；带 `hint` + `expected.flags`(16 项) |
 | `db write --op insert` 不给 `--documents`（死库） | `BAD_ARGUMENT/2`「--documents 必须提供非空数组」，251ms（插件进程启动，**不再拨号**）；文案已带 `--` 前缀 |
-| `db aggregate` 不给 `--pipeline`（死库） | `BAD_ARGUMENT/2`「--pipeline 必须提供（插件声明为 required）」，0ms + `hint` + `expected.flags`(11 项) |
+| `db aggregate` 不给 `--pipeline`（死库） | `BAD_ARGUMENT/2`「--pipeline 必须提供（插件声明为 required）」，0ms + `hint` + `expected.flags`(12 项) |
 | `--documents ''` / `--documents=` | `BAD_ARGUMENT/2`「--documents: 数组元素不能为空；要表达空数组请显式写 []」，0ms |
 | `--pipeline ''` / `--pipeline=` | `BAD_ARGUMENT/2`，「--pipeline: 数组元素不能为空…」，0ms（此前静默当 `[]` 去跑全表） |
 | `--pipeline '[]'`（死库） | 参数通过，落到连接阶段报 `TIMEOUT/6`——**合法路径没被误拦** |
@@ -3296,3 +3296,38 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 已知缺口（本轮未动、如实记录）：插件侧语义必填（如"`op=insert` 才要 documents"）仍由插件判，
 文案已带 `--` 前缀但**没有 `hint`**——flag 表对"这条数据哪里不对"没有帮助；字符串数组"不展开"
 仍只有单测覆盖（见 docs/03）；Oracle 无实例、`--max-bytes` 默认 0、审计采样 44–48% 维持原判。
+### 8.84 0.5.20：入参顶层类型、`params` 个数与内容、flag 解析错的信封、两张 flag 表（ADR-120，2026-12-14）
+
+**Windows（0.5.20 宿主 + dist2\home\plugins；`lite`=db:file，`mgdead`=`mongodb://127.0.0.1:1`）**
+
+入参顶层类型（宿主按 `config_schemas` 的 `type` 判，起插件前）
+
+| 用例 | 读数 |
+|---|---|
+| `mgdead query --filter '[]'` | `BAD_ARGUMENT/2`「--filter 必须是 JSON 对象（schema 声明 type=object）；无条件时请显式写 {}」，`duration_ms:1` |
+| `mgdead query --filter 'null'` | 同上，`0ms` |
+| `mgdead query --filter '5'` | 同上，`0ms`（此前漏出 BSON 类型名并落 `GENERIC/1`） |
+| `mgdead query --sort '[]'` | `BAD_ARGUMENT/2`「--sort 必须是 JSON 对象…」，`1ms`（此前排序静默失效） |
+| 信封 | 四条都带 `hint` + `expected.flags`(16 项，带 `--`) + `expected.instance_flags`(7 项：`--collection --database --filter --max-bytes --max-rows --projection --sort`) + `expected.given "--filter"` |
+
+flag 取值解析失败
+
+| 用例 | 读数 |
+|---|---|
+| `mgdead query --max-rows abc` | `BAD_ARGUMENT/2`，message 为 pflag 原文 `invalid argument "abc" for "--max-rows" flag: strconv.ParseInt…`，`hint`（按声明类型改值）+ `expected.flags`(16 项) + `expected.given "--max-rows"`，`0ms` |
+
+`--params`（SQLite，`lite`，`select ? as a`）
+
+| 用例 | 0.5.19 | 0.5.20 |
+|---|---|---|
+| `--params notjson` | `BAD_ARGUMENT`，**233ms**（等建连） | `BAD_ARGUMENT`，**0ms**（宿主按 `contentMediaType: application/json` 预校验，message 为 Go 解码器原文 `invalid character 'o' in literal null (expecting 'u')`，带 `hint` + `expected.flags` + `instance_flags`(4 项)） |
+| `--params '[]'`（少给） | `GENERIC/1`「missing argument with index 1」 | `BAD_ARGUMENT/2`「missing argument with index 1」（`BindCountViolation`，message 仍是驱动原文） |
+| `--params '[1]'` | `ok`、`rows:[[1]]` | `ok`、`rows:[[1]]`（合法路径不变） |
+| `--params '[1,2]'`（多给） | `ok`、`rows:[[1]]`（静默） | **仍 `ok`、`rows:[[1]]`** —— SQLite 驱动只绑前 n 个，`database/sql` 不暴露 bind 个数、modernc `driver.Stmt.NumInput()` 恒 `-1`；已在 docs/03 与 ADR-120 记为缺口，不假称已修 |
+
+单测与门禁
+
+| 用例 | 读数 |
+|---|---|
+| 新增单测 | `TestEffFlagListHasPrefix`（本实例表带 `--`、按名排序）、`TestInvalidFlagValue`（两种 pflag 形态摘 flag 名、unknown flag 不吞）、`plugins/db-mongo` 的 `TestDocParamRequiresObject`（`[]`/`null`/`5`/`"str"`/`[1,2]` 拒，`{}`/`{"a":1}` 放行，缺省与空串仍为"不限"）全绿 |
+| 全量门禁 | `go vet ./...` 空；`go test ./...` 全绿（cli 152s）；`db-mongo`/`db-file`/`db-postgres`/`db-mysql`/`db-oracle` 各自 `go test` 全绿；`gofmt -l` 只剩四份历史遗留文件 |

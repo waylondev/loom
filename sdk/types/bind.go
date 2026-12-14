@@ -38,6 +38,38 @@ const ParamName = "params"
 // B64Key 是 params 里表示二进制的唯一对象键名：`{"$b64":"AP+A/g=="}`（ADR-084）。
 const B64Key = "$b64"
 
+// 绑定参数个数与语句占位符不符时，驱动只会报一句自己的话（PG `unused argument: 1` /
+// `insufficient arguments`，SQLite `missing argument with index 2`，database/sql
+// `sql: expected 1 arguments, got 2`），而这些插件此前统一归成 GENERIC —— 于是
+// "参数写少了"被报成"后端出错"，agent 会去查库。这里按**驱动原文**归到
+// BAD_ARGUMENT（ADR-120）：只认这几条固定措辞，message 原样保留。
+var bindCountPhrases = []string{
+	"missing argument with index", // modernc sqlite
+	"unused argument",             // pgx：给多了
+	"insufficient arguments",      // pgx：给少了
+	"expected ",                   // database/sql：`sql: expected N arguments, got M`
+}
+
+// BindCountViolation 判断驱动报错是否是"params 个数与占位符不符"，是则返回
+// BAD_ARGUMENT 分类的错误（message 不变）；否则返回 nil，由调用方按原类别处理。
+func BindCountViolation(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	matched := false
+	for _, p := range bindCountPhrases {
+		if strings.Contains(msg, p) && strings.Contains(msg, "argument") {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil
+	}
+	return E(ErrBadArgument, msg)
+}
+
 // BindArgs 把能力入参里的 params（JSON 数组文本）解析成驱动参数列表。
 //
 // 缺省、空串、空白 → (nil, nil)：没有参数就是没有参数，空数组同理。

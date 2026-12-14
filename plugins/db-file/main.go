@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.6"
+	version    = "0.1.7"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -319,11 +319,24 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	if err != nil {
 		return nil, err
 	}
+	// 参数个数与占位符不符是"调用方写错了"，不是后端出错，统一归 BAD_ARGUMENT（ADR-120）。
+	// SQLite 驱动对**少给**报 `missing argument with index N`（这条走下面的映射）；
+	// 对**多给**它静默忽略（`select ? as a` 给 [1,2] 返回 1）——database/sql 不暴露
+	// bind 参数个数，要判只能自己数问号，而 `'?'` 字面量、注释里的 ? 都会被数错，
+	// 所以这里不猜（覆盖缺口见 docs/09）。
 	rows, err := e.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
+		if v := types.BindCountViolation(err); v != nil {
+			return nil, v
+		}
 		return nil, types.E(types.ErrGeneric, err.Error())
 	}
 	defer rows.Close()
+	return finishQuery(rows, sqlText, params)
+}
+
+// finishQuery 把已打开的结果集读成信封 result（含多语句自知与截断自述）。
+func finishQuery(rows *sql.Rows, sqlText string, params map[string]any) (any, error) {
 	res, rerr := rowsToResult(rows, effectiveMaxRows(params), effectiveMaxBytes(params))
 	if rerr != nil {
 		return nil, types.E(types.ErrGeneric, rerr.Error())
@@ -615,7 +628,7 @@ func buildManifest() manifest {
 							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
 								"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
 								"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。大文本列会撑爆信封，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
-							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+							"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),
@@ -624,7 +637,7 @@ func buildManifest() manifest {
 						"required": ["sql"],
 						"properties": {
 							"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
-							"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+							"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),

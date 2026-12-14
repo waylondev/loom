@@ -1039,6 +1039,52 @@ func arrayValues(raw []string, prop map[string]any) ([]any, error) {
 	return out, nil
 }
 
+// argFail 是"调用方把 flag 用错"的统一信封（ADR-120）。
+//
+// 参数错只有两种修法：改这个值，或改这张表。所以三件东西固定：
+// message 说错在哪；hint 指 expected.instance_flags（**本实例**认的那张）；
+// expected.flags 是本命令完整命令面（含兄弟 flag，用来看归属）。
+//
+// 两个字段必须分开：只给全集时，agent 照表重试会再撞上"兄弟 flag"并被回以同一张表，
+// 可能来回循环（用户 0.5.19 复测第 2 条）。
+type argFailOpts struct{ given string }
+
+func argFail(s *session, cmd *cobra.Command, eff *capabilitySpec, msg string, opt argFailOpts) *envelope.Envelope {
+	expected := map[string]any{"flags": cmdFlags(cmd), "instance_flags": effFlagList(eff)}
+	if opt.given != "" {
+		expected["given"] = opt.given
+	}
+	return s.fail("BAD_ARGUMENT", msg).WithHint(
+		"按本实例的 flag 表改调用：可用 flag 见 expected.instance_flags（完整命令面见 expected.flags，"+
+			"帮助里的 [仅 …] 标记写的是归属）", expected)
+}
+
+// jsonErrorText 用 Go 的解码器取"哪里不合法"原文，不改写。
+func jsonErrorText(s string) string {
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return err.Error()
+	}
+	return "不是合法 JSON"
+}
+
+// effFlagList 列出本实例实际声明了哪些入参 flag（kebab-case，形如 `--filter`）。
+//
+// 只服务于 expected.instance_flags：全集（expected.flags）是命令面并集，照它重试
+// 会撞上兄弟 flag；这张表才是"这个实例真正收的入参"。格式与全集一致（带 `--`），
+// 否则 agent 得为两个字写两套解析（ADR-120）。
+func effFlagList(eff *capabilitySpec) []string {
+	if eff == nil {
+		return nil
+	}
+	names := make([]string, 0, len(eff.props))
+	for k := range eff.props {
+		names = append(names, "--"+flagName(k))
+	}
+	sort.Strings(names)
+	return names
+}
+
 // run 执行能力：收集 flag → params → session.runInvoke。
 //
 // 参数形状校验分两层：
@@ -1067,16 +1113,11 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		// 静默丢掉（§2.1「不静默忽略」，也是「不做能力天花板」的另一面）。
 		if _, declared := eff.props[name]; !declared {
 			if cmd.Flags().Changed(fl) {
-				// message 说"这参数不归我"，hint 说"归谁、我有哪些"：
-				// unknown flag 已经带 hint + expected.flags，同一个错误的另一面
-				// 不该只有一句 message（ADR-118）。
-				f := s.fail("BAD_ARGUMENT",
-					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）")
-				f.WithHint(
-					"--"+fl+" 只有同能力的其他驱动收；本命令的完整 flag 表见 expected.flags，"+
-						"帮助里的 [仅 …] 标记写的是归属",
-					map[string]any{"given": "--" + fl, "flags": cmdFlags(cmd)})
-				envelope.Emit(f)
+				// message 说"这参数不归我"，expected.instance_flags 说"我收哪些"，
+				// expected.flags 说"命令面长什么样、谁收它"（ADR-118/120）。
+				envelope.Emit(argFail(s, cmd, eff,
+					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）",
+					argFailOpts{given: "--" + fl}))
 				return nil
 			}
 			continue
@@ -1102,8 +1143,8 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				// "明确要空数组"（空管道 = 全表，合法）。展开后已无从区分，只能从
 				// 原始参数形态上看（ADR-119）。
 				if explicitEmptyValue(fl) {
-					envelope.Emit(s.fail("BAD_ARGUMENT",
-						"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []"))
+					envelope.Emit(argFail(s, cmd, eff,
+						"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []", argFailOpts{given: "--" + fl}))
 					return nil
 				}
 				var raw []string
@@ -1111,7 +1152,8 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 					raw, _ = cmd.Flags().GetStringArray(fl)
 					expanded, err := expandJSONArrayFlag(raw)
 					if err != nil {
-						envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))
+						envelope.Emit(argFail(s, cmd, eff,
+							"--"+fl+": "+err.Error(), argFailOpts{given: "--" + fl}))
 						return nil
 					}
 					raw = expanded
@@ -1120,7 +1162,8 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				}
 				vs, err := arrayValues(raw, prop)
 				if err != nil {
-					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+": "+err.Error()))
+					envelope.Emit(argFail(s, cmd, eff,
+						"--"+fl+": "+err.Error(), argFailOpts{given: "--" + fl}))
 					return nil
 				}
 				// 空元素是"给了但没内容"，不是"没给"：StringArray 里 `--x ''`
@@ -1128,8 +1171,9 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				// 无关的话（ADR-119）。要表达空数组请写 []，两种"空"分开说。
 				for _, e := range raw {
 					if strings.TrimSpace(e) == "" {
-						envelope.Emit(s.fail("BAD_ARGUMENT",
-							"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []"))
+						envelope.Emit(argFail(s, cmd, eff,
+							"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []",
+							argFailOpts{given: "--" + fl}))
 						return nil
 					}
 				}
@@ -1139,7 +1183,18 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 			if raw, _ := cmd.Flags().GetString(fl); raw != "" {
 				var v any
 				if err := json.Unmarshal([]byte(raw), &v); err != nil {
-					envelope.Emit(s.fail("BAD_ARGUMENT", "--"+fl+" 不是合法 JSON: "+err.Error()))
+					envelope.Emit(argFail(s, cmd, eff,
+						"--"+fl+" 不是合法 JSON: "+err.Error(), argFailOpts{given: "--" + fl}))
+					return nil
+				}
+				// 顶层类型按 schema 判（ADR-120）：声明是 object 的入参，`[]`/`5`/`null`
+				// 都不是它。此前它们被原样交给驱动——filter `[]` 被当"无条件"读出全表，
+				// `5` 由驱动报一句带 BSON 类型名的 GENERIC，等于让"参数错"变成"结果错"
+				// 或"后端错"。null 也拒：无条件过滤请显式写 {}。
+				if _, isObj := v.(map[string]any); !isObj {
+					envelope.Emit(argFail(s, cmd, eff,
+						fmt.Sprintf("--%s 必须是 JSON 对象（schema 声明 type=object）；无条件时请显式写 {}",
+							fl), argFailOpts{given: "--" + fl}))
 					return nil
 				}
 				params[name] = v
@@ -1155,6 +1210,19 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				}
 			}
 		}
+		// 声明为 JSON 文本的字符串入参，语法在宿主先判（ADR-120）：
+		// `--params notjson` 此前要等插件连上库才报（233ms），同一个"参数写坏了"
+		// 在不同驱动上还会被 CONNECT_FAILED 抢先。插件仍自己解析（不改写输入）。
+		if media, _ := prop["contentMediaType"].(string); media == "application/json" {
+			if s2, isStr := params[name].(string); isStr && strings.TrimSpace(s2) != "" {
+				if !json.Valid([]byte(s2)) {
+					envelope.Emit(argFail(s, cmd, eff,
+						fmt.Sprintf("--%s 不是合法 JSON：%s", fl, jsonErrorText(s2)),
+						argFailOpts{given: "--" + fl}))
+					return nil
+				}
+			}
+		}
 	}
 
 	// 入参契约校验（ADR-045 / ADR-074 / ADR-119）：required、enum、minItems、
@@ -1162,12 +1230,8 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 	// （不解释语义、不设默认值）。**必须发生在拉起插件之前**：走到插件里再判，
 	// 后端不可达时同一句"少传了参数"会被 TIMEOUT 抢先，agent 会去调大 --timeout。
 	if msg := paramViolation(eff, params); msg != "" {
-		// 参数错的修法只有一种：按本命令的 flag 表改调用。hint + expected.flags
-		// 与 unknown flag 同一副手段（ADR-119）。
-		f := s.fail("BAD_ARGUMENT", msg)
-		f.WithHint("按本命令的 flag 表改调用：完整 flag 表见 expected.flags，帮助里的 [仅 …] 标记写的是归属",
-			map[string]any{"flags": cmdFlags(cmd)})
-		envelope.Emit(f)
+		// 参数错的修法只有一种：按本实例的 flag 表改调用（ADR-119/120）。
+		envelope.Emit(argFail(s, cmd, eff, msg, argFailOpts{}))
 		return nil
 	}
 

@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.9"
+	version    = "0.1.10"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -492,19 +492,34 @@ func stringParam(params map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-// docParam 取可选的文档参数（JSON 对象）。缺省/空串 → nil，表示"不限"。
+// docParam 取"必须是 JSON 对象"的可选参数（filter / projection / sort）。
+// 缺省/空串 → nil，表示"不限"。
+//
+// 顶层类型在这里也要判（ADR-120）：宿主已按 schema 的 type=object 拦首字符，
+// 但插件是独立可调用的边界，`null`、`[]`、`"5"` 这些"看似有值"的输入一旦放过去，
+// filter 变"无条件"就是**读全表**、sort 变数组就是**排序静默失效**，后果比报错重得多。
 func docParam(params map[string]any, key string) (any, error) {
 	v, ok := params[key]
 	if !ok || v == nil {
 		return nil, nil
 	}
+	var raw any = v
 	if s, isStr := v.(string); isStr {
 		if strings.TrimSpace(s) == "" {
 			return nil, nil
 		}
-		return toBSON(s)
+		raw = s
 	}
-	return toBSON(v)
+	d, err := toBSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	switch d.(type) {
+	case bson.M, bson.D:
+		return d, nil
+	}
+	return nil, types.E(types.ErrBadArgument,
+		"--"+key+" 必须是 JSON 对象（如 {\"a\":1}）；无条件请显式写 {}")
 }
 
 // docsParam 取文档数组参数（pipeline / documents）。

@@ -323,3 +323,42 @@ func TestConnectErrWithCtx(t *testing.T) {
 		t.Fatalf("DNS 失败 → 期望 CONNECT_FAILED，得到 %v", got)
 	}
 }
+
+// docParam 是 filter/projection/sort 的唯一入口：顶层必须是对象。放过去一个 `[]`
+// 等于"无过滤条件"（读全表）、`sort: []` 等于排序静默失效（ADR-120）。
+func TestDocParamRequiresObject(t *testing.T) {
+	cases := []struct {
+		in  any
+		bad bool
+	}{
+		{`{"a":1}`, false},
+		{`{}`, false},
+		{`[]`, true},
+		{`null`, true},
+		{`5`, true},
+		{`"str"`, true},
+		{map[string]any{"a": 1}, false},
+		{[]any{1, 2}, true},
+	}
+	for _, c := range cases {
+		got, err := docParam(map[string]any{"filter": c.in}, "filter")
+		if c.bad {
+			if err == nil {
+				t.Fatalf("in=%v 应被拒，got %v", c.in, got)
+			}
+			if !strings.Contains(err.Error(), "必须是 JSON 对象") {
+				t.Fatalf("in=%v 文案应说明必须是对象，got %q", c.in, err.Error())
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("in=%v 应放行，got err=%v", c.in, err)
+		}
+	}
+	// 缺省/空串仍表示"不限"
+	for _, in := range []any{nil, ``, `   `} {
+		if got, err := docParam(map[string]any{"filter": in}, "filter"); err != nil || got != nil {
+			t.Fatalf("in=%v 应视作不限，got %v err=%v", in, got, err)
+		}
+	}
+}

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.7"
+	version    = "0.1.8"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -471,7 +471,7 @@ func manifestJSON() manifest {
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，Oracle 方言）" },
 						"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
-					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（Oracle 用 :1,:2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（Oracle 用 :1,:2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -480,7 +480,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL/PL-SQL 块（返回 affected 形态：DML/DDL/DCL 均可）" },
-					"params": { "type": "string", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 :1,:2…；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 :1,:2…；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
 			}`),

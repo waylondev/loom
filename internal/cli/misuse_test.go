@@ -265,3 +265,34 @@ func TestExplicitEmptyValue(t *testing.T) {
 		}
 	}
 }
+
+func TestEffFlagListHasPrefix(t *testing.T) {
+	eff := &capabilitySpec{props: map[string]any{
+		"sort":     map[string]any{"type": "object"},
+		"max_rows": map[string]any{"type": "integer"},
+	}}
+	got := effFlagList(eff)
+	// 与 expected.flags 同一口径：带 `--`、按名排序；否则 agent 得为两个字写两套解析（ADR-120）
+	want := []string{"--max-rows", "--sort"}
+	if len(got) != len(want) {
+		t.Fatalf("本实例 flag 表应为 %v，got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("本实例 flag 表应为 %v，got %v", want, got)
+		}
+	}
+}
+
+func TestInvalidFlagValue(t *testing.T) {
+	// pflag 两种形态：取值不合法、缺取值。两种都要把 flag 名摘出来，别把尾引号带出来。
+	if name, ok := invalidFlagValue(`invalid argument "abc" for "--max-rows" flag: strconv.ParseInt: parsing "abc": invalid syntax`); !ok || name != "--max-rows" {
+		t.Fatalf("应摘出 --max-rows，got %q ok=%v", name, ok)
+	}
+	if name, ok := invalidFlagValue("flag needs an argument: --timeout"); !ok || name != "--timeout" {
+		t.Fatalf("应摘出 --timeout，got %q ok=%v", name, ok)
+	}
+	if _, ok := invalidFlagValue("unknown flag: --limit"); ok {
+		t.Fatalf("未知 flag 不是取值错误，不该被这条吞掉")
+	}
+}

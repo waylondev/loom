@@ -561,3 +561,33 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > **覆盖缺口（如实标注）**："字符串数组不被当成 JSON 数组文本展开"这条**只有单测覆盖**
 > （`TestExpandJSONArrayFlag`），端到端造不出入口：全库没有任何"入参是字符串数组"的 flag
 > （`--keys` 只出现在出参 schema 里）。不要把它当成"已验过"。
+> **入参的顶层类型只看 schema，`null` 不是"无条件"（ADR-120）**：`config_schemas` 声明
+> `type: object` 的入参，宿主在起插件前就核对顶层类型——`--filter '[]'`、`--filter 'null'`、
+> `--filter '5'`、`--sort '[]'` 都是 `BAD_ARGUMENT/2`（0–1ms，与后端活不活无关），不再"读到
+> 全表"或"排序静默失效"。无条件请**显式写 `{}`**：`null` 与 `{}` 语义相近，但 `null` 更像
+> "少写了一个字段"，写 `{}` 的人则是明确表态。db-mongo 的 `docParam` 用同一句文案再判一次
+> （插件是独立可调用的边界，`filter: []` 漏进来就等于读全表）。
+
+> **`params` 的个数与内容都在起插件前判（ADR-120）**：四个 SQL 驱动的 `params` schema 带
+> `contentMediaType: application/json`，宿主按它做 JSON 语法校验——`--params notjson` **0ms**
+> 拒（不再等建连的 233ms），message 用 Go 解码器原文。个数不匹配（`missing argument with
+> index N` / `unused argument` / `insufficient arguments` / `expected N arguments, got M`）由
+> `sdk/types.BindCountViolation` 一处判定，四个驱动统一回 `BAD_ARGUMENT/2`（message 是驱动
+> 原文），不再落 `GENERIC/1`（"参数写错了"不再被报成"后端出错"）。
+> **缺口**：SQLite 的**多给**仍静默（`select ? as a` + `--params '[1,2]'` 返回 1）。判它需要
+> SQLite 自己的 bind 参数个数，而 `database/sql` 不暴露、modernc `driver.Stmt.NumInput()` 恒为
+> `-1`；自己数 `?` 会误拒合法语句（`'?'` 字面量、注释），故不做。
+
+> **`expected.flags` 与 `expected.instance_flags` 两个字段（ADR-120）**：
+> - `expected.flags`：本命令的**完整** command 面（本地 + 继承、带 `--`、排序、去重）——
+>   回答"这个 flag 到底存不存在"（未知 flag 与兄弟拒绝都靠它说清）；
+> - `expected.instance_flags`：**本实例真正收**的入参（来自 `config_schemas`，带 `--`）——
+>   回答"照什么重试"。
+> `hint` 一律指向 `instance_flags`：照 `flags` 重试会撞上兄弟 flag 拒绝、再拿到同一张表，形成
+> 循环。两个字段格式一致（都带 `--`），一种解析法吃两张表。`instance_flags` 只在"能定位到
+> 具体能力"的错误里出现（与 `flags` 同现），兄弟 flag 拒绝与 `paramViolation` 都在这一档。
+> pflag 取值错误只给 `flags`——那时候还没解析出能力，本实例表无从谈起。
+
+> **flag 取值解析失败也是同一个信封（ADR-120）**：`--max-rows abc`（非数字）与
+> `--timeout`（缺取值）不再只给 pflag 英文原文 + 空 `instance`：message 保留原文，补 `hint`
+> （"按该 flag 声明的类型改值"）与 `expected.flags`，与 `--max-rows -1`（越界）同一副可修手段。
