@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.10"
+	version    = "0.1.11"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -505,8 +505,11 @@ func docParam(params map[string]any, key string) (any, error) {
 	}
 	var raw any = v
 	if s, isStr := v.(string); isStr {
+		// 显式空串不是"没给"（ADR-122）：读路径上它等于"无条件"（全表），写路径上却被
+		// 别处拒掉——同一种"给了个空的"两副处置。无条件请显式写 {}。
 		if strings.TrimSpace(s) == "" {
-			return nil, nil
+			return nil, types.E(types.ErrBadArgument,
+				"--"+key+": 不能为空；无条件请显式写 {}")
 		}
 		raw = s
 	}

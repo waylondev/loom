@@ -277,8 +277,15 @@ func TestWildcardInstance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connFor after connect: %v", err)
 	}
-	if e.db == nil {
-		t.Fatal("engine db nil")
+	if e.uri == "" {
+		t.Fatal("engine uri empty")
+	}
+	// 惰性打开（ADR-122）：Connect 之后仍未建连，第一次取句柄才建。
+	if e.db != nil {
+		t.Fatal("Connect 不应提前打开文件")
+	}
+	if db, err := e.handle(ctx); err != nil || db == nil {
+		t.Fatalf("handle(): db=%v err=%v", db, err)
 	}
 	if err := i.Close(ctx, "demo"); err != nil {
 		t.Fatalf("Close: %v", err)

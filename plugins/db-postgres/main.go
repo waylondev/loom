@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.14"
+	version    = "0.1.15"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -636,7 +636,7 @@ func manifestJSON() manifest {
 					"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，PostgreSQL 方言）" },
 					"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true，不会静默截断（ADR-087）" },
 					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计，含单元格大小）；缺省 0=不限。大文本/JSON 列会把信封撑到 MB 级，行数上限挡不住，需要它兜底；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
-					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（PostgreSQL 用 $1,$2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（PostgreSQL 用 $1,$2…）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -645,7 +645,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
-					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 $1,$2…；省略=不绑定。只接受标量 string/number/boolean/null。绑定走 extended 协议，而该协议本身只装一条语句——真把多语句塞进来时由服务端原文报错（cannot insert multiple commands into a prepared statement），插件不预判；要一次执行多条语句请省略 params（ADR-082）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 $1,$2…；省略=不绑定。只接受标量 string/number/boolean/null。绑定走 extended 协议，而该协议本身只装一条语句——真把多语句塞进来时由服务端原文报错（cannot insert multiple commands into a prepared statement），插件不预判；要一次执行多条语句请省略 params（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),

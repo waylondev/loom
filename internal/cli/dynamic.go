@@ -1059,6 +1059,34 @@ func argFail(s *session, cmd *cobra.Command, eff *capabilitySpec, msg string, op
 			"帮助里的 [仅 …] 标记写的是归属）", expected)
 }
 
+// jsonTopName 把 x-loom-json-top 的取值翻成可读名（只用于拼错误文案）。
+func jsonTopName(top string) string {
+	switch top {
+	case "array":
+		return "数组"
+	case "object":
+		return "对象"
+	}
+	return top
+}
+
+// jsonTopKind 说清楚"顶层是什么"，让 agent 一眼看到差在哪（数组要的是 `[...]`）。
+func jsonTopKind(v any) string {
+	switch v.(type) {
+	case []any:
+		return "数组"
+	case map[string]any:
+		return "对象"
+	case string:
+		return "字符串"
+	case float64, json.Number:
+		return "数字"
+	case bool:
+		return "布尔"
+	}
+	return "null"
+}
+
 // jsonErrorText 用 Go 的解码器取"哪里不合法"原文，不改写。
 func jsonErrorText(s string) string {
 	var v any
@@ -1180,25 +1208,35 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				params[name] = vs
 			}
 		case "object":
-			if raw, _ := cmd.Flags().GetString(fl); raw != "" {
-				var v any
-				if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			raw, _ := cmd.Flags().GetString(fl)
+			// 显式空值不等于"没给"（ADR-122）：`--filter ''` 此前被当成没传，读路径直接
+			// 返回全表；而 `--filter ' '` 反而被拒——同样是"给了个空的"，两副处置。
+			// 无条件请显式写 {}，这样调用方写下的东西和他想做的事对得上。
+			if strings.TrimSpace(raw) == "" {
+				if cmd.Flags().Changed(fl) {
 					envelope.Emit(argFail(s, cmd, eff,
-						"--"+fl+" 不是合法 JSON: "+err.Error(), argFailOpts{given: "--" + fl}))
+						"--"+fl+": 不能为空；无条件请显式写 {}", argFailOpts{given: "--" + fl}))
 					return nil
 				}
-				// 顶层类型按 schema 判（ADR-120）：声明是 object 的入参，`[]`/`5`/`null`
-				// 都不是它。此前它们被原样交给驱动——filter `[]` 被当"无条件"读出全表，
-				// `5` 由驱动报一句带 BSON 类型名的 GENERIC，等于让"参数错"变成"结果错"
-				// 或"后端错"。null 也拒：无条件过滤请显式写 {}。
-				if _, isObj := v.(map[string]any); !isObj {
-					envelope.Emit(argFail(s, cmd, eff,
-						fmt.Sprintf("--%s 必须是 JSON 对象（schema 声明 type=object）；无条件时请显式写 {}",
-							fl), argFailOpts{given: "--" + fl}))
-					return nil
-				}
-				params[name] = v
+				break
 			}
+			var v any
+			if err := json.Unmarshal([]byte(raw), &v); err != nil {
+				envelope.Emit(argFail(s, cmd, eff,
+					"--"+fl+" 不是合法 JSON: "+err.Error(), argFailOpts{given: "--" + fl}))
+				return nil
+			}
+			// 顶层类型按 schema 判（ADR-120）：声明是 object 的入参，`[]`/`5`/`null`
+			// 都不是它。此前它们被原样交给驱动——filter `[]` 被当"无条件"读出全表，
+			// `5` 由驱动报一句带 BSON 类型名的 GENERIC，等于让"参数错"变成"结果错"
+			// 或"后端错"。null 也拒：无条件过滤请显式写 {}。
+			if _, isObj := v.(map[string]any); !isObj {
+				envelope.Emit(argFail(s, cmd, eff,
+					fmt.Sprintf("--%s 必须是 JSON 对象（schema 声明 type=object）；无条件时请显式写 {}",
+						fl), argFailOpts{given: "--" + fl}))
+				return nil
+			}
+			params[name] = v
 		default:
 			if cmd.Flags().Changed(fl) {
 				v, _ := cmd.Flags().GetString(fl)
@@ -1210,9 +1248,10 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				}
 			}
 		}
-		// 声明为 JSON 文本的字符串入参，语法在宿主先判（ADR-120）：
-		// `--params notjson` 此前要等插件连上库才报（233ms），同一个"参数写坏了"
-		// 在不同驱动上还会被 CONNECT_FAILED 抢先。插件仍自己解析（不改写输入）。
+		// 声明为 JSON 文本的字符串入参，语法与**顶层类型**都在宿主先判（ADR-120/121）：
+		// `--params notjson` 此前要等插件连上库才报（233ms），`--params '{}'` 更晚
+		// （VM 62ms / Windows 184ms），死库还会变成 CONNECT_FAILED——同一个"参数写坏了"
+		// 被后端是否可达左右。插件仍自己解析（不改写输入）。
 		if media, _ := prop["contentMediaType"].(string); media == "application/json" {
 			if s2, isStr := params[name].(string); isStr && strings.TrimSpace(s2) != "" {
 				if !json.Valid([]byte(s2)) {
@@ -1220,6 +1259,27 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 						fmt.Sprintf("--%s 不是合法 JSON：%s", fl, jsonErrorText(s2)),
 						argFailOpts{given: "--" + fl}))
 					return nil
+				}
+				// 顶层类型由插件自述（`x-loom-json-top`），宿主只照声明核对（ADR-122）。
+				// params 在 schema 里是 type=string（承载 JSON 文本），光看 type 判不出
+				// "这段文本该是什么形状"；插件写下来，宿主才敢在拉起插件之前拒。
+				if top, _ := prop["x-loom-json-top"].(string); top != "" {
+					var v any
+					_ = json.Unmarshal([]byte(s2), &v)
+					want := false
+					switch top {
+					case "array":
+						_, want = v.([]any)
+					case "object":
+						_, want = v.(map[string]any)
+					}
+					if !want {
+						envelope.Emit(argFail(s, cmd, eff,
+							fmt.Sprintf("--%s 必须是 JSON %s（插件声明 x-loom-json-top=%s）：收到的顶层是%s",
+								fl, jsonTopName(top), top, jsonTopKind(v)),
+							argFailOpts{given: "--" + fl}))
+						return nil
+					}
 				}
 			}
 		}

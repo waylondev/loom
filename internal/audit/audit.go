@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // EventType 审计事件类型（05 §4）。
@@ -371,13 +372,34 @@ func mustMarshal(r *Record) []byte {
 }
 
 // sanitize 把 detail 脱敏成可落盘的摘要（05 §3.3）：
-// 200 字符截断 + 常见 secret 形态（sk-*、password=、Bearer、JWT、authorization 头）替换为 ***。
+// 200 **字节**上限（按 rune 边界截断，见下）+ 常见 secret 形态（sk-*、password=、Bearer、JWT、
+// authorization 头）替换为 ***。
 // 只作用于审计 detail；错误消息本身（信封 message）不做脱敏（05 §2.4）。
 func sanitize(detail string) string {
-	if len(detail) > 200 {
-		detail = detail[:200]
-	}
+	detail = truncBytes(detail, 200)
+	// 兜底：detail 的**每一个字节**都会进入哈希载荷与写盘内容（见 truncBytes 注释）。
+	// 只要它含非法 UTF-8，两条路径的表达就不一致：写盘侧 json.Marshal 走"转义"分支
+	// （`\ufffd` 六个字节），校验侧解码回来是真正的 U+FFFD 字符、再序列化时按非 ASCII
+	// 原样输出（`\xEF\xBF\xBD` 三个字节）——同一事实两种字节，链必断。所以这里的出口
+	// 必须是合法 UTF-8，且两条路径看到的是同一个字符串。
+	detail = strings.ToValidUTF8(detail, "")
 	// 常见 secret 形态（值侧替换；键名保留以便事后定位）
 	secretRe := regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_-]{6,}|password\s*=\s*\S+|passwd\s*=\s*\S+|Bearer\s+\S+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
 	return secretRe.ReplaceAllString(detail, "***")
+}
+
+// truncBytes 按 UTF-8 rune 边界把 s 截到不超过 max 字节（ADR-121）。
+//
+// 为什么不能直接 `s[:max]`：字节切片会落在多字节字符中间，产生非法 UTF-8。而这个切片
+// 同时是**写盘内容**与**参与哈希的载荷**，一旦两者对同一段字节的理解不一致（写盘走
+// 一次编码、校验走另一次），链就被自己的截断打断——中文 detail 一超 200 字节即自毁，
+// 且写入后不可自愈（audit verify 全线 GENERIC）。所以截断点必须是 rune 起点。
+func truncBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
 }

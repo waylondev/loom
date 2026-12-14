@@ -81,7 +81,7 @@ func BindArgs(v any) ([]any, error) {
 	s, ok := v.(string)
 	if !ok {
 		return nil, E(ErrBadArgument,
-			fmt.Sprintf("params 必须是 JSON 数组文本，收到 %T", v))
+			fmt.Sprintf("--params 必须是 JSON 数组文本，收到 %T", v))
 	}
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
@@ -93,11 +93,11 @@ func BindArgs(v any) ([]any, error) {
 	dec.UseNumber()
 	var raw []any
 	if err := dec.Decode(&raw); err != nil {
-		return nil, E(ErrBadArgument, "params 不是合法 JSON 数组: "+err.Error())
+		return nil, E(ErrBadArgument, "--params 不是合法 JSON 数组: "+err.Error())
 	}
 	// 尾部多余内容（`[1] x`、`[1][2]`）必须报错：只看第一个值就放行等于静默丢输入。
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, E(ErrBadArgument, "params 在 JSON 数组之后还有多余内容")
+		return nil, E(ErrBadArgument, "--params 在 JSON 数组之后还有多余内容")
 	}
 
 	out := make([]any, len(raw))

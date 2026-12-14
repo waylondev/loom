@@ -503,6 +503,11 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 - **没有 `audit.jsonl` = 空链 valid**（ADR-115）：`audit verify` 在文件不存在时返回
   `records:0 / valid:true / pairing 全 0`，与 0 字节文件、`audit list`、`doctor` 一致；
   "还没写过审计"不是"链断了"，真断链仍报 `GENERIC/1`。
+- **审计记录里的 detail 上限 200 字节，按字符边界截断**（ADR-121）：每条记录的 `detail`
+  不超过 200 个 UTF-8 **字节**（信封体积是硬约束），但截断落在字符起点上、且写盘前后
+  字节一致——否则链会自证损坏（`audit verify` 对整份文件报 `GENERIC/1 hash mismatch`，
+  且不可自愈）。`doctor` 的 audit 项把"链能否校验"一并纳入判定：`chain{valid,records,bad_line}`
+  给出读数，`valid:false` 时 `ok:false`。
 - **审计是采样，不是账本**（ADR-114）：锁争用极端时（150 并发实测覆盖率约 48%）审计只保证
   "尽力而为、且缺口可见"。按审计做用量/计费统计会系统性偏低；账本级数字请取目标系统自己的
   计数（`affected`、`total_changes()`、`CommandComplete`）。
@@ -578,6 +583,20 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > SQLite 自己的 bind 参数个数，而 `database/sql` 不暴露、modernc `driver.Stmt.NumInput()` 恒为
 > `-1`；自己数 `?` 会误拒合法语句（`'?'` 字面量、注释），故不做。
 
+> **JSON 文本入参的顶层形状由插件声明（`x-loom-json-top`，ADR-122）**：`params` 在 schema 里是
+> `type: string`（承载一段 JSON 文本），光看 `type` 判不出"这段文本该是数组还是对象"；插件用
+> `"x-loom-json-top": "array" | "object"` 自述，宿主在**起插件之前**只做一件事——比对顶层类型。
+> `--params '{}'`、`'5'`、`'"x"'`、`'null'` 一律 `BAD_ARGUMENT/2`（0ms，与后端活不活无关），
+> message 形如 `--params 必须是 JSON 数组（插件声明 x-loom-json-top=array）：收到的顶层是对象`，
+> 并带 `hint`、`expected.flags`、`expected.instance_flags`、`given`。声明缺席的入参不做形状校验
+> （宿主不猜）。
+
+> **显式空值不等于"没给"（ADR-122）**：`--filter ''`、`--filter ' '`、mongo 的
+> `--documents ''`/`'   '` 都是 `BAD_ARGUMENT/2`（0–1ms），文案 `--<flag>: 不能为空；无条件请显式
+> 写 {}`。"省略 = 不限"不变；变的是"调用方显式写了一个空的"——此前读路径上空串等价于无条件
+> （**返回全表**），写路径上却被拒，同一种写法两副处置。`--params ''` 例外：它排在被绑定的 SQL
+> 之后按位置对应，空串与省略都是"不绑定"，没有放大风险，故不拒。
+
 > **`expected.flags` 与 `expected.instance_flags` 两个字段（ADR-120）**：
 > - `expected.flags`：本命令的**完整** command 面（本地 + 继承、带 `--`、排序、去重）——
 >   回答"这个 flag 到底存不存在"（未知 flag 与兄弟拒绝都靠它说清）；
@@ -589,5 +608,9 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > pflag 取值错误只给 `flags`——那时候还没解析出能力，本实例表无从谈起。
 
 > **flag 取值解析失败也是同一个信封（ADR-120）**：`--max-rows abc`（非数字）与
-> `--timeout`（缺取值）不再只给 pflag 英文原文 + 空 `instance`：message 保留原文，补 `hint`
-> （"按该 flag 声明的类型改值"）与 `expected.flags`，与 `--max-rows -1`（越界）同一副可修手段。
+> `--timeout`（缺取值）的 message 仍是 pflag 英文原文，但补上 `hint`（"按该 flag 声明的类型
+> 改值"）与 `expected.flags`，与 `--max-rows -1`（越界）同一副可修手段。
+> **这两条错误的 `instance` 仍是空串**（ADR-122 更正上一轮的措辞）：flag 解析发生在
+> "知道这个调用属于哪个实例"之前，此时还没有实例可填；`expected.instance_flags` 同理不出现，
+> 只有 `expected.flags`（完整命令面）。这不是缺陷，是阶段顺序——要看实例归属，就先把参数
+> 修对再跑一次。

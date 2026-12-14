@@ -2669,3 +2669,115 @@ unknown flag 的 `expected.flags` 都是带 `--` 的 16 项全集。合法路径
   这类错给 flag 表是噪声。
 - 字符串数组"不展开"仍只有单测；Oracle 无实例；审计采样 44–48%；R-3；`--max-bytes` 默认 0
   ——同前轮，未动。
+
+### ADR-121 审计链因中文 detail 截断自毁：按 rune 边界截断 + doctor 纳入链校验（0.5.21，2026-12-14）
+
+**背景**：0.5.20 的复测（五条修复全通过）在并发回归里撞出一个**自证损坏**：干净 home 上
+一条 64 个汉字的 SQL，`db query` 之后 `audit verify` 就报
+`GENERIC/1 audit chain broken: line 3: hash mismatch`；云主机跑完 100 并发后
+`line 1022` 断在同一处（那条记录的 detail 正是被截到 200 字节的中文错误消息）。Windows
+同样复现。这不是 0.5.20 引入的（`detail = detail[:200]` 是 v0.4 就有的老逻辑），但 0.5.20
+新增的中文错误文案把触发概率拉满：**只要 detail 超过 200 字节且落在多字节字符中间，
+链就必然断，而且断了不能自愈**——`audit verify` 从此对整份文件报 `GENERIC`，
+"审计不可篡改"这个卖点当场作废。
+
+**根因**（Go 标准库行为，非猜测）：
+
+1. `internal/audit/audit.go` 的 `sanitize` 用 `detail[:200]` 按**字节**切；`detail` 是 UTF-8
+   中文，切点落在 3 字节字符中间就产出**非法 UTF-8 前缀**。
+2. 写盘走 `mustMarshal`（`encoding/json`）。`encoding/json` 遇到非法 UTF-8 字节时不报错，
+   而是走**转义分支**，把坏字节输出成 `\ufffd`（6 个 ASCII 字节）。
+3. 校验走 `Verify`：读回文件 → 解码（那里 `\ufffd` 变成**真正的 U+FFFD 字符**）→ 用同一个
+   `compactJSON` 重算哈希。此时再序列化 U+FFFD，`encoding/json` 按"合法非 ASCII"原样输出
+   `EF BF BD`（3 字节）。
+4. 于是**同一份逻辑内容在盘上和参与哈希的字节串不是同一串**——哈希必不匹配。
+   （本地实测：坏行 `lenDetail=202`、尾部 `"一�"`；把旧二进制跑出的行重算一次就复现。）
+
+**决定**：
+
+1. **截断按 rune 边界**：`sanitize` 改为 `truncBytes(detail, 200)`，内部用
+   `utf8.RuneStart` 回退到最近一个字符起点；末尾再兜一层 `strings.ToValidUTF8(detail, "")`。
+   上限仍是 **200 字节**（信封体积是硬约束），变的是"不切开字符"。
+2. **补回归**：`TestLongChineseDetailKeepsChainValid`（64 汉字 + 前缀 → 两条 valid 记录 →
+   重新打开 → `Verify()` 必过；落盘文件 `utf8.Valid`；每条 detail ≤ 200 字节）与
+   `TestTruncBytesRuneBoundary`（6 组边界，含 `{"中",1,0}` 这类字节/字符边界不重合的构造）。
+3. **doctor 把"链能否校验"纳入判定**：`doctor` 的 audit 项此前只看"配对是否平衡"，
+   于是断链 home 上 `audit verify` 全线报错、`doctor` 却是绿的——自检说好、校验说坏，比
+   没有自检更糟。现在在 `checks[audit]` 里调 `st.Verify()`：失败则 `ok:false`、
+   `detail` 写明"审计链损坏"及坏行号、`chain{valid:false,records,bad_line}`；成功则
+   `chain{valid:true,…}`。
+4. **不覆盖更具体的 detail**：若 audit 项已经因为"存储不可写/曾降级"红了，`Verify` 的失败
+   不会把 `detail` 改写成语义更泛的"链损坏"——那种 home 的链确实校验不了，但根因是存储
+   不可用，说清楚根因优先级更高（`TestAuditDegrade_InvokeSurvivesAndDoctorSeesIt` 钉住）。
+
+**被否决的方案**：
+
+- **把上限改成按字符数（200 runes）**：中英混排的实际字节数浮动，信封体积就不再可控
+  （中文 600 字节）。上限的意义是"信封不被一条 detail 撑爆"，所以单位必须是字节；
+  要修的是"别切在字符中间"，不是"换个单位"。
+- **不截断，让 detail 完整落盘**：detail 里可能有整条 SQL 与整段驱动报错，200 字节之外
+  的东西对"事后复核"几乎没有增量信息，却让审计文件随调用量膨胀到不可用。
+- **截断时把非法字节替换成 `\ufffd` 再写入**：那只是把"字节不一致"从写盘挪到哈希前，
+  下次校验仍然算不出同一串；必须**在截断处就不产生非法 UTF-8**。
+- **doctor 保留只看配对、另开一个子检查报链状态**：两条读数分家后，"doctor 全绿但 verify
+  全红"依然成立；一个 home 的健康是合取，不该把最容易坏的子项排除在外。
+
+**后果**：宿主 0.5.21（`internal/audit` + `internal/cli/status.go`）。
+`docs/03` 的审计段补一条"detail 上限 200 字节、按 rune 边界截断"。
+
+### ADR-122 参数先行：显式空值一律拒、JSON 文本入参的顶层由插件声明、连接延迟到第一次真正用到（0.5.21，2026-12-14）
+
+**背景**：0.5.20 让"required / minItems / 顶层 type"在宿主、在起插件之前判（ADR-119/120），
+但复测又挖出三个同类的口子——**同一个"参数写坏了"，读数和后端是否可达仍然有关**：
+
+1. `--params '{}'`（合法 JSON、顶层类型错）仍在**连库之后**才判：活 SQLite 62ms（VM）/
+   184ms（Windows），message 没有 `--params` 前缀、没有 `hint`；**打死库直接变
+   `CONNECT_FAILED`**——agent 会去查数据库，而真正要改的是一个 flag。
+   `contentMediaType` 只校验语法，不校验形状。
+2. `--filter ''`（真空串）：**读路径**被当成"没传"，等价于无条件 → 返回全表
+   （`--filter ' '` 反而 `BAD_ARGUMENT`）；写路径 `''` 被拒。同一种"给了个空的"两副处置，
+   且"少写一个引号"就能读到全库。
+3. db-file 的 `Connect` 里直接 `sql.Open` + `PingContext`：DSN 死掉时，**任何**参数错都会
+   被 `CONNECT_FAILED` 抢先。mongo 在 ADR-119 已改成"Connect 不 Ping"，db-file 当时漏了。
+
+**决定**：
+
+1. **显式空值不等于"没给"**（宿主 + 插件两处判，同一句文案）：
+   - 宿主 `dynamic.go` 的 object 分支：`cmd.Flags().Changed(fl)` 且 trim 后为空 →
+     `--<flag>: 不能为空；无条件请显式写 {}`，不下发；
+   - db-mongo 的 `docParam` 对**显式** `''`/`'   '` 报同一句（此前返回 `nil`，与"缺省"合流）。
+   "缺省 = 不限"仍然成立——差别只在"调用方是否显式写了一个空的"。
+2. **JSON 文本入参的顶层形状由插件声明、宿主核对**：schema 新增声明式键
+   `x-loom-json-top: "array" | "object"`。`params` 在 schema 里是 `type: string`（承载 JSON
+   文本），光看 `type` 判不出"这段文本该是什么形状"；而"该是什么"只有插件知道。
+   宿主只做一手事：按声明的名字比对顶层类型，不一致就 `BAD_ARGUMENT/2`（带 `--params`
+   前缀、`hint`、`expected.flags` + `expected.instance_flags`、`given`），**在起插件之前**。
+   `jsonTopKind` 把"收到的顶层是对象/数组/字符串/数字/布尔/null"写进 message，agent 一眼
+   看到差在哪。声明缺席 → 不做形状校验（不猜）。
+3. **db-file 的 Connect 只记住 URI，不打开**：`engine` 增 `handle(ctx)`，第一次真正用到才
+   `sql.Open` + `Ping`；`Close` 只关已建立的。这样"DSN 打不开"与"参数写错了"不再抢同一个
+   出口，而连接失败的读数（`CONNECT_FAILED`）仍然来自真正执行的那一次调用。
+4. **`--params` 三类错统一带 `--params` 前缀**（`sdk/types/bind.go` 的
+   `--params 必须是 JSON 数组文本，收到 %T` / `--params 不是合法 JSON 数组: …` /
+   `--params 在 JSON 数组之后还有多余内容`）。
+
+**被否决的方案**：
+
+- **让宿主自己判断"这个 flag 应该是数组"**：唯一的线索是 `description` 里的中文（"JSON 数组
+  文本"），靠读描述判调用形状等于把自然语言当契约。声明一个键、插件自己写下来，才是
+  "声明 vs 实现"（I6）的正解。
+- **把 `params` 的 schema 改成 `type: array`**：那会让它变成 `StringArray` flag（`--params`
+  可重复），CLI 面与"一段 JSON 文本"的既有契约同时崩；`contentMediaType` 也没处落脚。
+- **`--params ''` 也拒**：`--params` 是"可选参数列表"，空串与缺省在语义上是同一件事
+  （都不绑定），且它排在 SQL 之后按位置对应——没有"空 = 全表"这种放大风险。
+  与 `--filter ''` 的区别正在这里：后者空串等于**读全表**。
+- **db-file 保持 Connect 建连、只在参数错时特殊处理**：那要在每个能力入口先判参数再
+  看连接，等于把"参数先行"重复实现五遍（DRY）；惰性打开是同一目标的最小实现。
+- **统一在插件里判顶层形状（宿主不判）**：死 DSN 上 `Connect` 之后就轮到连接错误，
+  参数错依旧会被 `CONNECT_FAILED` 抢先——这正是本条要消掉的现象。
+
+**后果**：宿主 0.5.21（`internal/cli/dynamic.go`、`sdk/types/bind.go`）；
+db-file 0.1.8（惰性连接 + `params` 声明 `x-loom-json-top`）、db-mongo 0.1.11
+（`docParam` 显式空值）、db-postgres 0.1.15 / db-mysql 0.1.13 / db-oracle 0.1.9（同一份
+`x-loom-json-top` 声明）。
+`docs/03` 补两条：显式空值一律拒（要"无条件"请写 `{}`）、`x-loom-json-top` 的语义。

@@ -111,3 +111,34 @@ instances:
 		t.Fatalf("detail 泄露了凭据值: %q", d)
 	}
 }
+
+// TestDoctorAuditChainInvalid doctor 必须把"链断了"纳入判定（ADR-121）。
+//
+// 修复前：doctor 的 audit 项只算配对，于是链断、`audit verify` 全线 GENERIC 的 home
+// 在 doctor 里仍是 ok:true——自检说好、校验说坏。
+func TestDoctorAuditChainInvalid(t *testing.T) {
+	home := newTestHome(t)
+	writeConfig(t, home, "version: 1\ninstances:\n")
+	path := filepath.Join(home, "audit.jsonl")
+	// 一条结构合法、hash 对不上的记录：模拟断链 home
+	bad := `{"version":1,"time":"2026-12-14T00:00:00Z","event":"invoke","instance":"a","plugin":"db-file","command":"db.query","detail":"x","hash":"deadbeef","prev_hash":""}` + "\n"
+	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := doctorCheck(t, home, "audit")
+	if m == nil {
+		t.Fatal("doctor 必须给出 audit 检查项")
+	}
+	if ok, _ := m["ok"].(bool); ok {
+		t.Fatalf("断链 home 上 doctor audit 必须 ok:false，got %v", m)
+	}
+	detail, _ := m["detail"].(string)
+	if !strings.Contains(detail, "审计链损坏") {
+		t.Fatalf("detail 应说明链损坏，got %q", detail)
+	}
+	chain, _ := m["chain"].(map[string]any)
+	if chain == nil || chain["valid"] != false {
+		t.Fatalf("chain.valid 应为 false，got %v", chain)
+	}
+}

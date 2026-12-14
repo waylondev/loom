@@ -3365,3 +3365,41 @@ flag 取值解析失败
 | `--filter '{}'` | `TIMEOUT/6`——参数合法，落到连接阶段（合法路径没被参数校验误拦） |
 
 **本轮部署事实**：云主机 `/home/user/loom-056` 已快进到 `a6c5814`，`./loom` 重建为 0.5.20 linux；`/home/user/loom-vm-056/plugins` 重建 `db-mongo 0.1.10`、`db-file 0.1.7`、`db-postgres 0.1.14`、`db-mysql 0.1.12`、`db-oracle 0.1.8`（`./loom version` 确认 `0.5.20`）。复验统一用 `--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`，不靠 `origin`（其指向曾错过，见 §8.83）。
+
+### 8.85 0.5.21：审计链中文截断自毁、doctor 纳入链校验、显式空值、JSON 文本顶层（ADR-121/122，2026-12-14）
+
+**Windows（0.5.21 宿主 + dist2\home\plugins；`lite`=db:file 真库，`dead`=打不开的 DSN，`mg`=`mongodb://127.0.0.1:1`）**
+
+审计链（P0，本轮根因修复）
+
+| 用例 | 读数 |
+|---|---|
+| 旧二进制 `%TEMP%\hC`：`db query --sql ('一'*64)` → `audit verify` | **`GENERIC/1`「audit chain broken: line 1: hash mismatch」**（坏行 `lenDetail=202`、尾部 `"一\ufffd"`）——复现成立，第 1 行就断 |
+| 新二进制 `%TEMP%\hC2`（干净 home）：同一条 64 汉字 SQL → `audit verify` | **`valid:true`、`records:2`、`balanced:true`**、`bad_line:0` |
+| 同一 home：`doctor` 的 audit 项 | `ok:true`、`chain{valid:true,records:2,bad_line:0}`、`pairing.balanced:true` |
+| 断链 home `%TEMP%\hC`：`audit verify` | `GENERIC/1`「audit chain broken: line 1: hash mismatch」（对照） |
+| 同一 home：`doctor` 的 audit 项 | **`ok:false`**、`detail`「审计链损坏：line 1: hash mismatch（`loom audit verify` 会整份失败…）」、`chain{valid:false,records:1,bad_line:1}`——此前这条是 `ok:true`（只算配对） |
+| 审计目录不可写（`TestAuditDegrade…` 真机等价：audit.jsonl 为目录） | `doctor` audit `ok:false`，`detail` 仍是"存储不可写/曾降级"那一句——链校验的失败**不覆盖**更具体的根因 |
+
+参数先行（ADR-122）
+
+| 用例 | 读数 |
+|---|---|
+| `lite query --sql 'select ? as a' --params '{}'` | `BAD_ARGUMENT/2`、**0ms**「--params 必须是 JSON 数组（插件声明 x-loom-json-top=array）：收到的顶层是对象」+ `hint` + `expected.flags`(16) + `expected.instance_flags`(4) + `given`（此前活库 184ms 且无前缀/无 hint） |
+| `dead query … --params '{}'`（DSN 打不开） | **同样的 `BAD_ARGUMENT/2`、0ms**（此前 `CONNECT_FAILED`，agent 会去查库） |
+| `dead query … --params '[1]'`（合法） | `CONNECT_FAILED/5`——宿主没误拦，连接错仍来自真正执行那一次 |
+| `lite query --sql 'select ? as a' --params '[1]'` | `ok`、`rows:[[1]]`（合法路径不变） |
+| `mg query --filter ''` | `BAD_ARGUMENT/2`、1ms「--filter: 不能为空；无条件请显式写 {}」+ `hint` + 两张表 + `given`（此前读路径等于无条件 → 全表） |
+| `mg query --filter ' '` | 与 `''` **同一句文案**（此前 `' '` 被拒、`''` 放行） |
+| `mg query --filter '[]'` | `BAD_ARGUMENT/2`「--filter 必须是 JSON 对象（schema 声明 type=object）…」（0.5.20 判定未破） |
+
+单测与门禁
+
+| 用例 | 读数 |
+|---|---|
+| 新增单测 | `internal/audit`：`TestLongChineseDetailKeepsChainValid`（64 汉字 → 重新打开 → `Verify()` 过、盘上 `utf8.Valid`、detail ≤200 字节）、`TestTruncBytesRuneBoundary`（6 组边界含 `{"中",1,0}`）；`internal/cli`：`TestDoctorAuditChainInvalid`（伪坏行 → audit `ok:false`、`chain.valid=false`）、`TestBadJSONTopLevelRejectedBeforeConnect`（死 DSN 上 `--params '{}'` 仍是 `BAD_ARGUMENT`、`given=--params`、合法 `[1]` 落到 `CONNECT_FAILED`）；`plugins/db-mongo`：`TestDocParamRequiresObject` 改为"缺省为不限、显式空串报空值"；`plugins/db-file`：`TestWildcardInstance` 断言"Connect 之后仍未建连、`handle()` 才建" |
+| 全量门禁 | `go vet ./...` 空；`go test ./...` 全绿（cli 148s）；`db-file`/`db-mongo`/`db-postgres`/`db-mysql`/`db-oracle` 各自 `go test` 全绿；`gofmt -l` 仍是 `internal/cli/plugintool_build.go`、`internal/registry/registry.go` 两份**历史遗留**（CRLF 文件，非本轮引入） |
+
+**本轮部署事实**：Windows `dist2\loom.exe` = 0.5.21；五个插件重建为 `db-mongo 0.1.11`、`db-file 0.1.8`、`db-postgres 0.1.15`、`db-mysql 0.1.13`、`db-oracle 0.1.9`。云主机读数见 §8.86（0.5.21 同步后补）。
+
+**开着的账（如实记为缺口）**：字符串数组"不展开"仍只有单测（全库无入参字符串数组，端到端造不出）——已在 docs/03 的覆盖缺口里留条；SQLite 多给 `--params` 仍静默；MySQL 0 参数交服务端 1064；插件侧语义 `BAD_ARGUMENT` 无 hint；Oracle 无实例；`--max-bytes` 默认 0；审计采样 44–48%；R-3。

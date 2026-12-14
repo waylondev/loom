@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.12"
+	version    = "0.1.13"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -594,7 +594,7 @@ func manifestJSON() manifest {
 					"sql": { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，MySQL 方言）；多条语句需 DSN 显式 multiStatements=true，否则按驱动语义失败" },
 						"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
 					"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。大文本/JSON 列会让信封涨到 MB 级，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
-					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（MySQL 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（MySQL 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 				},
 				"additionalProperties": false
 			}`),
@@ -603,7 +603,7 @@ func manifestJSON() manifest {
 				"required": ["sql"],
 				"properties": {
 					"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）；多条语句需 DSN 显式 multiStatements=true，否则按驱动语义失败" },
-					"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 ?；省略=不绑定。只接受标量 string/number/boolean/null。带参数时按单条语句报 affected（多语句请不带 params）（ADR-082）" }
+					"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应占位符 ?；省略=不绑定。只接受标量 string/number/boolean/null。带参数时按单条语句报 affected（多语句请不带 params）（ADR-082）" }
 				},
 				"additionalProperties": false
 			}`),

@@ -355,10 +355,15 @@ func TestDocParamRequiresObject(t *testing.T) {
 			t.Fatalf("in=%v 应放行，got err=%v", c.in, err)
 		}
 	}
-	// 缺省/空串仍表示"不限"
-	for _, in := range []any{nil, ``, `   `} {
-		if got, err := docParam(map[string]any{"filter": in}, "filter"); err != nil || got != nil {
-			t.Fatalf("in=%v 应视作不限，got %v err=%v", in, got, err)
+	// 缺省仍表示"不限"；但**显式空串**不是"没给"（ADR-122）：
+	// 读路径上空串等于"无条件"（全表），得让调用方显式写 {}。
+	if got, err := docParam(map[string]any{"filter": nil}, "filter"); err != nil || got != nil {
+		t.Fatalf("缺省应视作不限，got %v err=%v", got, err)
+	}
+	for _, in := range []any{"", "   "} {
+		if _, err := docParam(map[string]any{"filter": in}, "filter"); err == nil ||
+			!strings.Contains(err.Error(), "不能为空") {
+			t.Fatalf("in=%q 应报空值，got err=%v", in, err)
 		}
 	}
 }

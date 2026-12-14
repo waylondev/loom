@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestChainVerify 链路完整性：追加记录后可验证；篡改后 Verify 检出。
@@ -302,4 +303,80 @@ func legacyHash(t *testing.T, payload string) string {
 	}
 	sum := sha256.Sum256([]byte(compactJSON(&r)))
 	return hex.EncodeToString(sum[:])
+}
+
+// 中文 detail 超过 200 字节时，截断必须落在 rune 边界（ADR-121）。
+// 按字节切会产生非法 UTF-8：同一段字节"写盘一次、参与哈希一次"，链在自己的截断处断裂，
+// 且写进去就不可自愈（audit verify 全线 GENERIC）。
+func TestLongChineseDetailKeepsChainValid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// 64 个汉字 = 192 字节；再加前缀让它越过 200 字节并停在三字节字符中间
+	long := "第一行中文错误消息，params[0] 是嵌套对象："
+	for i := 0; i < 64; i++ {
+		long += "一"
+	}
+	if err := s.Log(EventBoundaryDeny, "demo", "db-file", "db.query", long); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	if err := s.Log(EventWriteInvoke, "demo", "db-file", "db.write", long); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+
+	s2, err := New(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	count, badLine, err := s2.Verify()
+	if err != nil {
+		t.Fatalf("中文 detail 截断后链必须自洽，got %v（line %d）", err, badLine)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 records, got %d", count)
+	}
+
+	// 落盘内容本身必须是合法 UTF-8，且不超过 200 字节
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if !utf8.Valid(b) {
+		t.Fatal("审计文件必须是合法 UTF-8")
+	}
+	for _, line := range splitLines(string(b)) {
+		var r Record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("unmarshal record: %v", err)
+		}
+		if len(r.Detail) > 200 {
+			t.Fatalf("detail 超过 200 字节：%d", len(r.Detail))
+		}
+	}
+}
+
+func TestTruncBytesRuneBoundary(t *testing.T) {
+	cases := []struct {
+		in   string
+		max  int
+		want int
+	}{
+		{"abcdef", 3, 3},
+		{"中中中", 4, 3}, // 4 落在第二个字符中间 → 回退到 3
+		{"中中中", 5, 3}, // 5 落在第三个字符中间 → 回退到 3
+		{"中中中", 6, 6}, // 正好边界
+		{"a中中", 1, 1}, // ASCII 末尾
+		{"中", 1, 0},   // 一个字符都放不下
+	}
+	for _, c := range cases {
+		got := truncBytes(c.in, c.max)
+		if len(got) != c.want {
+			t.Fatalf("truncBytes(%q,%d) 长度应为 %d，got %d", c.in, c.max, c.want, len(got))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncBytes(%q,%d) 产生了非法 UTF-8", c.in, c.max)
+		}
+	}
 }

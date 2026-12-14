@@ -134,6 +134,21 @@ func newDoctorCmd() *cobra.Command {
 			// 升级后的 doctor 永久红——那会让"当前是否健康"失去信息量。整份文件的总量
 			// 仍作为读数给出（pairing_all），要看更长窗口用 `audit verify --since`。
 			if st, err := audit.New(auditPath); err == nil {
+				// 链本身 valid 吗（ADR-121）：配对统计与链校验是两件事。此前 doctor 只算配对，
+				// 于是"链断了、verify 全线 GENERIC"的 home 在 doctor 里仍是绿——自检说好、
+				// 校验说坏，比没检查更糟。这里把 valid 一并纳入 ok。
+				if count, badLine, verr := st.Verify(); verr != nil {
+					// 已经因为"不可写/曾降级"红了的，别把 detail 盖成泛泛的"链损坏"——
+					// 那种 home 的链确实校验不了，但根因是存储不可用，说清楚更重要。
+					if prevOK, _ := auditCheck["ok"].(bool); prevOK {
+						auditCheck["detail"] = fmt.Sprintf(
+							"审计链损坏：%v（`loom audit verify` 会整份失败；后续记录仍会追加，但校验不可信——换干净 home 或归档该文件后重建）", verr)
+					}
+					auditCheck["ok"] = false
+					auditCheck["chain"] = map[string]any{"valid": false, "records": count, "bad_line": badLine}
+				} else {
+					auditCheck["chain"] = map[string]any{"valid": true, "records": count, "bad_line": 0}
+				}
 				recent, rerr := st.Pairing(time.Now().Add(-doctorAuditWindow))
 				lifetime, lerr := st.Pairing(time.Time{})
 				if rerr == nil {

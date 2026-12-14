@@ -403,8 +403,57 @@ instances:
 	}
 }
 
-// ---- db-redis E2E（真实协议：db-redis 插件 + miniredis 内存后端） ----
+// TestBadJSONTopLevelRejectedBeforeConnect 断言"JSON 文本入参的顶层类型"在宿主就判掉（ADR-122）。
+//
+// 判据不是"报了什么"，而是**后端根本不可达时还报 BAD_ARGUMENT**：DSN 指向一个打不开的
+// 路径，插件惰性打开（ADR-122），如果宿主没拦住，这一次会变成 CONNECT_FAILED。
+// 顺带钉住 message 的 `--params` 前缀与两张 flag 表（agent 拿到就能改对）。
+func TestBadJSONTopLevelRejectedBeforeConnect(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "db-file")
+	badPath := strings.ReplaceAll(filepath.Join(home, "no-such-dir", "x.db"), `\`, `/`)
+	writeConfig(t, home, fmt.Sprintf(`version: 1
+instances:
+  - id: dead
+    plugin: "db:file"
+    config:
+      dsn: '%s'
+`, badPath))
 
+	out, code := runCLI("--home", home, "db", "query", "--instance", "dead",
+		"--sql", "select ? as a", "--params", "{}")
+	if code != 2 {
+		t.Fatalf("exit=%d out=%s", code, out)
+	}
+	m := parseEnv(t, out)
+	errObj, _ := m["error"].(map[string]any)
+	if errObj["code"] != "BAD_ARGUMENT" {
+		t.Fatalf("后端不可达时参数错不应变成连接错: %v", errObj)
+	}
+	msg, _ := errObj["message"].(string)
+	if !strings.HasPrefix(msg, "--params ") || !strings.Contains(msg, "顶层是对象") {
+		t.Errorf("message 未点名 --params 或未说清顶层: %q", msg)
+	}
+	if h, _ := errObj["hint"].(string); h == "" {
+		t.Error("缺 hint")
+	}
+	exp, _ := errObj["expected"].(map[string]any)
+	if _, ok := exp["instance_flags"]; !ok {
+		t.Error("缺 expected.instance_flags")
+	}
+	if exp["given"] != "--params" {
+		t.Errorf("expected.given=%v", exp["given"])
+	}
+
+	// 合法数组照旧放行到插件（这里是死 DSN，所以结局是连接失败——证明确实没被宿主误拦）。
+	out, code = runCLI("--home", home, "db", "query", "--instance", "dead",
+		"--sql", "select ? as a", "--params", "[1]")
+	if code != 5 {
+		t.Errorf("合法 params 不应被宿主拦掉: exit=%d out=%s", code, out)
+	}
+}
+
+// ---- db-redis E2E（真实协议：db-redis 插件 + miniredis 内存后端） ----
 // buildDBRedis 安装 db-redis 插件（共享构建 → home/plugins）。
 func buildDBRedis(t *testing.T, home string) string {
 	t.Helper()

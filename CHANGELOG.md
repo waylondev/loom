@@ -1,3 +1,12 @@
+## 0.5.21 — 2026-12-14
+
+- **审计链不再因中文 detail 截断自毁（ADR-121，宿主 P0）**：`sanitize` 此前用 `detail[:200]` 按**字节**切，切在多字节字符中间产出非法 UTF-8；`encoding/json` 写盘时把坏字节转义成 `\ufffd`（6 字节），校验时解码成真正的 U+FFFD 再输出 `EF BF BD`（3 字节）——同一事实两串字节，**哈希必对不上**。干净 home 上一条 64 汉字 SQL 就能让链第 3 行断掉、`audit verify` 从此对整份文件报 `GENERIC/1`，不可自愈。现在按 rune 边界截断（`truncBytes` + `strings.ToValidUTF8` 兜底），上限仍是 200 字节。
+- **doctor 的 audit 项纳入"链能否校验"（ADR-121，宿主）**：此前只算配对，断链 home 上 `audit verify` 全线报错而 doctor 仍 `ok:true`（自检说好、校验说坏）。现在 `chain{valid,records,bad_line}` 一并给出，`valid:false` → `ok:false` + 说清坏行；若已因"存储不可写/曾降级"红了，不会被泛泛的"链损坏"覆盖根因。
+- **显式空值不等于"没给"（ADR-122，宿主 + mongo）**：`--filter ''` / `' '`、mongo `--documents ''` / `'   '` 一律 `BAD_ARGUMENT/2`「--<flag>: 不能为空；无条件请显式写 {}」。此前 `--filter ''` 在读路径上等价于无条件——**返回全表**，而写路径却被拒；`--filter ' '` 反而报错。`--params ''` 例外（空串与省略同为"不绑定"）。
+- **JSON 文本入参的顶层形状由插件声明（ADR-122，宿主 + 四个 SQL 驱动）**：新增声明式键 `x-loom-json-top: "array"|"object"`，`params` 声明 `array`。`--params '{}'` / `'5'` / `'"x"'` / `'null'` 现在在**起插件之前**就 `BAD_ARGUMENT/2`（0ms，message 以 `--params` 开头、带 `hint` + 两张 flag 表 + `given`）。此前活库 62–184ms、死后端直接变 `CONNECT_FAILED`——agent 会去查库而不是改参数。
+- **db-file 的连接延迟到第一次真正用到（ADR-122，插件）**：`Connect` 只记住 URI，`handle(ctx)` 才 `sql.Open` + `Ping`。此前 DSN 打不开时任何参数错都被 `CONNECT_FAILED` 抢先（mongo 在 ADR-119 已改，db-file 漏了）。
+- 插件版本：db-mongo 0.1.11、db-file 0.1.8、db-postgres 0.1.15、db-mysql 0.1.13、db-oracle 0.1.9。
+- **已知缺口（不假称已修）**：字符串数组"不展开"仍只有单测（全库无入参字符串数组，端到端造不出）；SQLite 多给 `--params` 仍静默；MySQL 0 参数交服务端 1064；插件侧语义 `BAD_ARGUMENT` 仍无 hint。
 ## 0.5.20 — 2026-12-14
 
 - **入参顶层类型按 schema 判，`null` 不是"无条件"（ADR-120，宿主 + mongo）**：`config_schemas` 声明 `type: object` 的入参，宿主在起插件前核对顶层类型——`--filter '[]'` / `'null'` / `'5'`、`--sort '[]'` 都是 `BAD_ARGUMENT/2`（0–1ms，后端活不活都一样）。此前 `[]`/`null` 被当"无条件"**读全表**、`sort '[]'` **排序静默失效**、`'5'` 漏出 BSON 类型名并以 `GENERIC/1` 报错。无条件请显式写 `{}`；db-mongo 的 `docParam` 用同一句文案再判一次（插件是独立边界）。

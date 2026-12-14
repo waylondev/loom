@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.7"
+	version    = "0.1.8"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -58,8 +58,44 @@ type manifestBound struct {
 }
 
 // engine 是每 instance 的连接。
+//
+// 惰性打开（ADR-122）：Connect 只记住 URI，第一次真正用到才 sql.Open + Ping。
+// 这样"参数写错"永远比"文件打不开"先说出口——否则死 DSN 会抢在参数校验之前
+// 把一次 `--params '{}'` 报成 CONNECT_FAILED，agent 会去查库而不是改参数。
 type engine struct {
+	uri string
+
+	mu sync.Mutex
 	db *sql.DB
+}
+
+// handle 惰性建立连接（幂等：打开过就直接返回）。
+func (e *engine) handle(ctx context.Context) (*sql.DB, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.db != nil {
+		return e.db, nil
+	}
+	db, err := sql.Open("sqlite", e.uri)
+	if err != nil {
+		return nil, types.E(types.ErrConnectFailed, err.Error())
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, types.E(types.ErrConnectFailed, err.Error())
+	}
+	e.db = db
+	return db, nil
+}
+
+// close 关掉已建立的连接（没建立过就什么都不做）。
+func (e *engine) close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.db != nil {
+		_ = e.db.Close()
+		e.db = nil
+	}
 }
 
 // impl 是 db 能力实现（通配实例 "*"，ADR-012：单进程服务任意多实例）。
@@ -92,26 +128,19 @@ func dsnURI(path string) string {
 	return "file:" + abs + "?_pragma=busy_timeout(5000)"
 }
 
-// Connect 打开 per-instance 连接（幂等可重入：重复 Connect 先关旧连接）。
+// Connect 记住 per-instance 连接参数（幂等可重入：重复 Connect 先关旧连接）。
+//
+// 只解析 DSN、构造 URI，**不打开**（ADR-122）：探测后端属于调用本身。
 func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnConfig) error {
 	if cfg.DSN == "" {
 		return types.E(types.ErrBadArgument, "dsn (sqlite 文件路径) 必须提供")
 	}
-	uri := dsnURI(cfg.DSN)
-	db, err := sql.Open("sqlite", uri)
-	if err != nil {
-		return types.E(types.ErrConnectFailed, err.Error())
-	}
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return types.E(types.ErrConnectFailed, err.Error())
-	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if old, ok := i.conn[instanceID]; ok {
-		_ = old.db.Close()
+		old.close()
 	}
-	i.conn[instanceID] = &engine{db: db}
+	i.conn[instanceID] = &engine{uri: dsnURI(cfg.DSN)}
 	return nil
 }
 
@@ -324,7 +353,11 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	// 对**多给**它静默忽略（`select ? as a` 给 [1,2] 返回 1）——database/sql 不暴露
 	// bind 参数个数，要判只能自己数问号，而 `'?'` 字面量、注释里的 ? 都会被数错，
 	// 所以这里不猜（覆盖缺口见 docs/09）。
-	rows, err := e.db.QueryContext(ctx, sqlText, args...)
+	db, herr := e.handle(ctx)
+	if herr != nil {
+		return nil, herr
+	}
+	rows, err := db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		if v := types.BindCountViolation(err); v != nil {
 			return nil, v
@@ -401,7 +434,11 @@ func (i *impl) schema(ctx context.Context, instanceID string, params map[string]
 	if err != nil {
 		return nil, err
 	}
-	rows, err := e.db.QueryContext(ctx,
+	db, herr := e.handle(ctx)
+	if herr != nil {
+		return nil, herr
+	}
+	rows, err := db.QueryContext(ctx,
 		`SELECT name, type FROM sqlite_master WHERE type IN ('table','view') ORDER BY name`)
 	if err != nil {
 		return nil, types.E(types.ErrGeneric, err.Error())
@@ -444,7 +481,11 @@ type column struct {
 func tableColumns(ctx context.Context, e *engine, table string) ([]column, error) {
 	// 表名来自 sqlite_master 自身，非用户输入，直接内插是安全的（sqlite 的
 	// PRAGMA 不接受参数占位符）。
-	rows, err := e.db.QueryContext(ctx, `PRAGMA table_info(`+quoteIdent(table)+`)`)
+	db, herr := e.handle(ctx)
+	if herr != nil {
+		return nil, herr
+	}
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+quoteIdent(table)+`)`)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +534,11 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 	// 语句的结果（实测 `INSERT a; INSERT b` → RowsAffected()=1，而 total_changes()=2）。
 	// SQLite 自己知道真实总量，用 total_changes() 的调用前后差值即可，无需切分 SQL。
 	// total_changes() 是**连接级**计数，必须与 Exec 在同一连接上读，否则差值无意义。
-	c, err := e.db.Conn(ctx)
+	db, herr := e.handle(ctx)
+	if herr != nil {
+		return nil, herr
+	}
+	c, err := db.Conn(ctx)
 	if err != nil {
 		return nil, types.E(types.ErrConnectFailed, err.Error())
 	}
@@ -570,7 +615,7 @@ func (i *impl) Close(ctx context.Context, instanceID string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if e, ok := i.conn[instanceID]; ok {
-		_ = e.db.Close()
+		e.close()
 		delete(i.conn, instanceID)
 	}
 	return nil
@@ -628,7 +673,7 @@ func buildManifest() manifest {
 							"sql":   { "type": "string", "description": "SQL 语句（返回 columns+rows 形态，如 SELECT/PRAGMA）" },
 								"max_rows": { "type": "integer", "minimum": 0, "default": 1000, "description": "最多返回的行数；缺省 1000，显式 0=不限；达到上限时 truncated=true（ADR-087）" },
 								"max_bytes": { "type": "integer", "minimum": 0, "default": 0, "description": "结果字节上限（按行累计）；缺省 0=不限。大文本列会撑爆信封，行数上限挡不住；截断时 truncated=true 且 warnings 说明原因（ADR-097）" },
-							"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+							"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),
@@ -637,7 +682,7 @@ func buildManifest() manifest {
 						"required": ["sql"],
 						"properties": {
 							"sql": { "type": "string", "description": "SQL 语句（返回 affected 形态：DML/DDL/DCL/维护语句均可）" },
-							"params": { "type": "string", "contentMediaType": "application/json", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
+							"params": { "type": "string", "contentMediaType": "application/json", "x-loom-json-top": "array", "description": "绑定参数：JSON 数组文本，按顺序对应 SQL 占位符（SQLite 用 ?）；省略=不绑定。只接受标量 string/number/boolean/null，二进制用 {\"$b64\":\"<base64>\"}（ADR-082/084）" }
 						},
 						"additionalProperties": false
 					}`),
