@@ -246,6 +246,13 @@ jobs:
       - name: golden envelope shape
         shell: bash
         run: go test ./internal/cli/... -run 'TestGoldenFiles|TestVersionGoldenShape|TestExemptCommandsNoInstanceNoPlugin' -count=1
+
+      # ADR-124：stdout 污染判定是时序敏感的（插件侧 + 宿主侧各一段异步 copyStream，
+      # Kill 关 mux 会丢掉在途字节）。只跑一次中不了这条竞态——macOS runner 上就这样
+      # 漏判过一次（run 49290299663）。高重复取样才有意义。
+      - name: stdout chaos stress (ADR-006 / ADR-124)
+        shell: bash
+        run: go test ./internal/cli -run 'TestEchoChaos' -count=10
   # 真实后端 E2E（09 §7 #1/#2 的 CI 侧闭环）：services 容器 + 冒烟脚本。
   # 只断言最小闭环（连/读/写/错误原文/协议契约），完整客户端验收仍由 acceptance-db.sh 承担。
   # 生态工具自检：`plugin init` 生成的骨架能不能一路走到"可安装"。

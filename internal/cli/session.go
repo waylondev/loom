@@ -501,8 +501,9 @@ func (s *session) runInvoke(params map[string]any, write bool, detail string) *e
 	if err != nil {
 		return failedFrom(err)
 	}
-	// ADR-006：先回收进程（管道 EOF 排空全部输出）再判 stdout 污染，
-	// 避免"RPC 先返回、污染数据后到"的竞态漏判。
+	// ADR-006 / ADR-124：先等 stdout 转发排空，再回收进程。顺序反了，Kill 关 mux
+	// 会把还在途的污染行一起丢掉（插件侧、宿主侧各有一段异步 copyStream）。
+	cl.DrainStdout()
 	cl.Kill()
 	if ok, why := cl.StdoutOK(); !ok {
 		return failed("PLUGIN_CRASHED", why)

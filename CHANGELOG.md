@@ -3,6 +3,9 @@
 - **"空数组"提示跟该参数自己的声明走（ADR-123，宿主）**：`--documents ''` / `'   '` 此前一律劝「要表达空数组请显式写 []」，可 `documents` 声明了 `minItems: 1`——agent 照这句改成 `--documents '[]'` 会被**同一个宿主**再拒一次（「至少要 1 个元素（minItems 声明），收到 0 个」），提示把人推进死循环。现在文案按 `minItems` 分岔：`minItems ≥ 1` → 「--documents: 不能为空，也不接受空数组（minItems N）；至少给 N 个元素」；没有 `minItems` 的（`pipeline`）才保留「要表达空数组请显式写 []」——那里的 `[]` 确实合法（= 全表）。两处触发点（`--f=`/`--f ''` 与"展开了但元素是空串"）共用 `emptyArrayMsg`。
 - **插件侧元素级错自带 `--params` 前缀（ADR-123，SDK）**：`--params '[{"a":1}]'` 此前只回「params[0] 是嵌套对象……」，没有主语，agent 认不出是哪个 flag。现在五处元素级 message（数值无法解析、嵌套数组、嵌套对象、`$b64` 非法、类型不支持）都以 `--params ` 开头，并把修法写进同一句（二进制用 `{"$b64":"<base64>"}`，文档字面量请自行序列化成字符串）。**仍无 hint**：`types.PluginError` 没有 `Hint` 字段，加字段＝改传输契约，本轮不做（ADR-123 记录取舍）。
 - 测试：`sdk/types/bind_test.go` 的 bad 用例循环新增 `HasPrefix(pe.Message, "--params ")`；`internal/cli` 新增 `TestEmptyArrayAdviceMatchesSchema`（`minItems ≥ 1` 的参数不许出现"写 []"，无 `minItems` 的必须保留）。
+- **stdout 污染判定不再被时序漏判（ADR-124，宿主 P0）**：ADR-071 的"EOF 排空"依赖自研客户端的 `stdoutDone`，随 ADR-085 换官方 go-plugin 一起删掉了——`StdoutOK` 只在 `Count()>0` 时才等，而丢字节的场景恰好是 `Count()==0`。`TestEchoChaos` 因此在 run `49290299663` 的 macos job 拿到 `ok:true` 的正常信封（`duration_ms:42`）。现在 `Kill` **之前**先 `DrainStdout`（第一字节窗口 10ms → 有字节后连续 2ms 静默即排空 → 上限 300ms），顺序固定 `DrainStdout → Kill → StdoutOK`。
+- 测试：`internal/runtime` 新增 `TestDrainWaitsLateBytes` / `TestDrainBoundedWhenNoBytes`；CI 三平台 build/test job 加 `TestEchoChaos -count=10`（单跑一次中不了这条竞态）。
+- 代价（如实记）：每次成功调用多付一个 10ms 常量（排空第一字节窗口）；污染/错误路径不多付。
 - 插件版本不 bump：能力、参数、声明一律未变，变的只是错误文本的**主语**，由 SDK 单点供给、五个驱动共用。
 - **已知缺口（不假称已修）**：插件侧语义 `BAD_ARGUMENT` 仍无 hint；`--documents '[]'` 的 minItems 文案不带 `expected.given`；detail 200 字节截断单位、网络盘审计采样是否加退避重试两条待拍板。
 ## 0.5.21 — 2026-12-14

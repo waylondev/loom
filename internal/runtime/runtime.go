@@ -164,9 +164,8 @@ func (m *pluginStdout) RejectReason() string {
 //
 // 为什么不用"等 EOF"：官方客户端的 stdout 转发是 RPCClient 内部的 copy
 // goroutine，宿主拿不到"流已排空"的信号（旧自研客户端靠 io.Copy 的 EOF，
-// 那段代码已随 ADR-085 删除）。但"RPC 已返回、污染字节还压在流上"的竞态
-// 依然存在（macOS runner 上 TestEchoChaos 曾偶发漏判），所以用"连续 idle
-// 内无新字节"作为排空判据：先 Kill 再判，最多等 max。
+// 那段代码已随 ADR-085 删除）。真正的排空由 DrainStdout 在 Kill **之前**做，
+// 这里的静默窗口只兜"Kill 期间还在到的尾字节"（ADR-124）。
 func (m *pluginStdout) Count() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -191,6 +190,50 @@ func (m *pluginStdout) waitQuiet(idle, max time.Duration) bool {
 		}
 		if time.Now().After(deadline) {
 			return false
+		}
+	}
+}
+
+// stdout 排空的三个窗口（ADR-124）。
+//
+// 字节从插件到校验器要跨**两段异步 copyStream**：插件侧 `io.Copy(muxStream, os.Stdout管道)`
+// 与宿主侧 `io.Copy(SyncStdout, muxStream)`（go-plugin 的两处实现）。RPC 一返回就 Kill，
+// 库会立刻关 mux，流缓冲区里没被读走的字节随流丢弃 —— 同一行污染在 Linux/Windows
+// 上被判成 PLUGIN_CRASHED，在 macOS runner 上却拿到正常信封（ADR-071 的 EOF 排空随
+// ADR-085 换库失效）。
+const (
+	// stdoutDrainFirst 是"等第一字节"的窗口：RPC 返回后给两段转发各一次调度机会。
+	stdoutDrainFirst = 10 * time.Millisecond
+	// stdoutDrainIdle 是"出现过字节后，连续多久无新字节即视为排空"。
+	stdoutDrainIdle = 2 * time.Millisecond
+	// stdoutDrainMax 是排空总上限：插件持续刷屏时不无限等待。
+	stdoutDrainMax = 300 * time.Millisecond
+)
+
+// drain 等到 stdout 转发排空（ADR-006 / ADR-124）：出现字节后连续 idle 无新字节即返回；
+// 始终没有字节则最多等 first，不让正常调用白付一整个静默窗口；整段不超过 max。
+func (m *pluginStdout) drain(first, idle, max time.Duration) {
+	start := time.Now()
+	firstUntil := start.Add(first)
+	deadline := start.Add(max)
+	var seen int64
+	var lastChange time.Time
+	for {
+		time.Sleep(time.Millisecond)
+		m.mu.Lock()
+		n := m.n
+		m.mu.Unlock()
+		if n != seen {
+			seen, lastChange = n, time.Now()
+		}
+		if seen > 0 && time.Since(lastChange) >= idle {
+			return
+		}
+		if seen == 0 && time.Now().After(firstUntil) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
 		}
 	}
 }
@@ -336,6 +379,18 @@ func validateOptions(opt Options) error {
 
 // RPC 返回业务客户端。
 func (c *Client) RPC() *sdkclient.Client { return c.rpc }
+
+// DrainStdout 在回收进程**之前**等 stdout 转发排空（ADR-006 / ADR-124）。
+//
+// 顺序不能反：Kill 会关掉 mux，流上还在途的字节随之丢弃，污染漏判（macOS
+// runner 上 TestEchoChaos 偶发拿到正常信封，run 49290299663）。排空有界
+// （stdoutDrainMax），正常调用只付 stdoutDrainFirst。
+func (c *Client) DrainStdout() {
+	if c.stop == nil {
+		return
+	}
+	c.stop.drain(stdoutDrainFirst, stdoutDrainIdle, stdoutDrainMax)
+}
 
 // StdoutOK 报告插件 stdout 是否纯净（ADR-006；命令完成后宿主检查）。
 //

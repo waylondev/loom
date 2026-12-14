@@ -987,7 +987,7 @@ YAML 出现重复顶层键 → 配置解析失败 → **命令树整体退化成
 | 缺陷 | 现象 | 处理 |
 |---|---|---|
 | 配置非法 → 命令树退化 | 重复键的 config 让所有命令变成 `unknown command "db"`，与"命令不存在"无法区分 | 见 §8.37（新增 `CONFIG_INVALID`） |
-| stdout 污染判定竞态 | `TestEchoChaos` 在 macOS runner 偶发判成"成功"：RPC 已返回、yamux 流 0 上的污染字节还没被读走，`StdoutOK` 就下了结论（`46554799963` 的 mac job） | 已修（`726a9bf`）：`Client` 加 `stdoutDone`，流 0 排空（EOF）后再判定，`StdoutOK` 最多等 2s；本地 `go test ./internal/cli -count=3` 连绿 |
+| stdout 污染判定竞态 | `TestEchoChaos` 在 macOS runner 偶发判成"成功"：RPC 已返回、yamux 流 0 上的污染字节还没被读走，`StdoutOK` 就下了结论（`46554799963` 的 mac job） | 首修 `726a9bf`（自研客户端的 `stdoutDone`/EOF 排空）随 ADR-085 换 go-plugin 失效；0.5.22 二次修见 §8.89 与 ADR-124（Kill 之前有界排空 + 三平台 `-count=10` 门禁） |
 
 **闭环**：run `46556625973` 十一 job 全绿，`e2e-backends` 现在跑两步——真 `redis:7` 的最小闭环 +
 完整 `acceptance-db.sh redis`（18 项断言）。

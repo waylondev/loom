@@ -2825,3 +2825,48 @@ db-file 0.1.8（惰性连接 + `params` 声明 `x-loom-json-top`）、db-mongo 0
 错误文本的**主语**，且它由 SDK 单点供给，五个驱动共用一份。
 `docs/03` 补一条：空值/空数组的提示必须与该参数声明一致（不许给出会被同一宿主再拒的建议）；
 插件侧语义错的 message 必须自带 flag 名。
+
+### ADR-124 ADR-071 的"EOF 排空"随 ADR-085 失效：Kill 之前补一段有界排空（0.5.23，2026-12-14）
+
+**背景**：`TestEchoChaos` 在 run `49290299663` 的 macos-latest job 上再次漏判——插件
+`Invoke` 期间写了一行非 JSON，宿主却拿到 `ok:true` 的正常信封（`duration_ms:42`）。
+不是新 bug，是 **ADR-071 的决策已被 ADR-085 悄悄撤销而没有替代**：ADR-071 说
+「`Control.Quit` 之后、`mux.Close()` 之前先等 `c.stdoutDone`（`io.Copy` EOF）」，
+那套 `stdoutDone` 属于自研客户端；换成官方 go-plugin 后它连同 `io.Copy` 一起删掉了，
+现在的 `StdoutOK` 只在 `Count()>0` 时才等 80ms，而**丢字节的场景恰好是 `Count()==0`**。
+
+字节从插件到校验器跨**两段异步 `io.Copy`**：插件侧 `copyStream(mux流, os.Stdout管道)`
+（`rpc_server.go`）与宿主侧 `copyStream(SyncStdout, mux流)`（`rpc_client.go`）。RPC 一返回
+就 `Kill`，库立即关 mux，流缓冲区里没被读走的字节随流丢弃；插件进程同时退出，它那侧
+管道里没被搬走的字节也一并消失。哪一段先丢取决于调度，于是同一条断言在 Linux/Windows
+稳定判红、在 macOS runner 偶发判绿。
+
+**决策**：在 `Kill` **之前**加一段有界排空（`Client.DrainStdout`，宿主 `internal/runtime`）：
+
+- 等到"第一字节"窗口 `stdoutDrainFirst`（10ms）：给两段转发各一次调度机会；
+- 出现过字节后，连续 `stdoutDrainIdle`（2ms）无新字节即视为排空；
+- 整段不超过 `stdoutDrainMax`（300ms），插件刷屏时不无限等；
+- 顺序固定为 `DrainStdout → Kill → StdoutOK`（`internal/cli/session.go` 的 `runInvoke`），
+  后两步沿用原有语义，`StdoutOK` 保留 `Count()>0` 时的静默窗口兜 Kill 期间的尾字节。
+
+**被否决的方案**：
+
+- *固定 `sleep(20ms)`*：不判有没有字节一律硬等，正常调用白付；且睡眠盖竞态，换机器还要再调。
+- *把判定挪到 Kill 之前、不做排空*：判定时字节仍可能在两段在途，等于换个位置继续赌调度。
+- *让插件侧 `os.Stdout` 换成自研管道再由 SDK 同步 flush*：插件侧"管道→yamux 流"那一段仍归
+  go-plugin，自研一层只是把异步挪个位置，还引入第二份 stdout 路径（§4 Library-First）。
+- *放宽测试断言 / 标记已知缺口*：I1 是硬不变量（Agent-First 的信封纯净），把它降级成
+  "通常能判对"就是给 agent 一个会偶发说谎的契约。
+- *自研客户端拿回 EOF 信号*：ADR-085 已明确撤销自研传输层，不为一条断言回退依赖方向。
+
+**归属**：两段 `io.Copy` 与 mux 生命周期属 go-plugin；"什么时候可以判定"这个产品语义属宿主。
+插件零改动（`LOOM_ECHO_CHAOS` 只是测试钩子）。
+
+**代价**：每次成功调用多付 `stdoutDrainFirst`（10ms，实测 echo 单调用 18ms→28ms 量级）；
+污染/崩溃路径上不多付（有字节时 2ms 即返回）。这是有界常数，不是随负载变化的等待。
+
+**回归**：`internal/runtime` 新增 `TestDrainWaitsLateBytes`（晚到 3ms 的污染行必须被记下）
+与 `TestDrainBoundedWhenNoBytes`（无字节时只付第一字节窗口、不许等到 max）；
+CI 三个平台的 build/test job 加 `go test ./internal/cli -run TestEchoChaos -count=10`
+（这条竞态的高重复取样），macos-latest 必须连绿。
+
