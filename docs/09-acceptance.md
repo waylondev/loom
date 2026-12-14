@@ -3403,3 +3403,37 @@ flag 取值解析失败
 **本轮部署事实**：Windows `dist2\loom.exe` = 0.5.21；五个插件重建为 `db-mongo 0.1.11`、`db-file 0.1.8`、`db-postgres 0.1.15`、`db-mysql 0.1.13`、`db-oracle 0.1.9`。云主机读数见 §8.86（0.5.21 同步后补）。
 
 **开着的账（如实记为缺口）**：字符串数组"不展开"仍只有单测（全库无入参字符串数组，端到端造不出）——已在 docs/03 的覆盖缺口里留条；SQLite 多给 `--params` 仍静默；MySQL 0 参数交服务端 1064；插件侧语义 `BAD_ARGUMENT` 无 hint；Oracle 无实例；`--max-bytes` 默认 0；审计采样 44–48%；R-3。
+
+### 8.86 0.5.21 云主机读数：审计链并发不破、doctor 判红、参数先行（ADR-121/122，2026-12-14）
+
+**云主机（0.5.21 linux，`/home/user/loom-056/loom` + `--home /tmp/hC121 --plugin-dir /home/user/loom-vm-056/plugins`；干净 home，实例 `lite`=db:file、`pg`/`pgdead`(127.0.0.1:1)、`mg`=:27018、`fdead`=打不开的 DSN）**
+
+审计链（P0）
+
+| 用例 | 读数 |
+|---|---|
+| 64 汉字 SQL → `audit verify` | `valid:true`、`records:2`、`balanced:true`、`bad_line:0` |
+| 再跑 60 并发（每次 detail 含 120 汉字）→ `audit verify` | **`valid:true`、`records:122`、`attempt:61/result:61`、`attempt_only:0`、`balanced:true`** |
+| 全部读数之后 `audit verify` | `valid:true`、`records:136`（链一路没断） |
+| 同一 home `doctor` | audit `ok:true`、`chain{valid:true,records:122,bad_line:0}` |
+| 旧坏链 home `/home/user/loom-vm-056`（第 1022 行）`audit verify` | `GENERIC/1`「audit chain broken: line 1022: hash mismatch」 |
+| 同一 home `doctor` | **`ok:false`**、`detail`「审计链损坏：line 1022: hash mismatch…」、`chain{valid:false,records:1022,bad_line:1022}` |
+
+参数先行
+
+| 用例 | 读数 |
+|---|---|
+| `lite query --sql 'select ? as a' --params '{}'` | `BAD_ARGUMENT/2`、**2ms**，`--params 必须是 JSON 数组（插件声明 x-loom-json-top=array）：收到的顶层是对象`，`hint` 有，`flags` 16、`instance_flags` 4、`given=--params` |
+| `pg query --sql 'select $1 as a' --params '{}'`（活库） | `BAD_ARGUMENT/2`、**0ms**（同一句） |
+| `pgdead` 同一条 | `BAD_ARGUMENT/2`、3ms（后端不可达不影响类别） |
+| `fdead`（db:file 死 DSN）`--params '{}'` | `BAD_ARGUMENT/2`、0ms；`--params '[1]'` → `CONNECT_FAILED/5`、35ms（合法参数没被误拦，连接错来自真正执行那次） |
+| `pg` 合法 `--params '[7]'` | `ok`、`rows:[["7"]]` |
+| `lite --params notjson` | `BAD_ARGUMENT/2`、1ms、`--params 不是合法 JSON：…`（0.5.20 判定未破） |
+| `mg query --filter ''` / `' '` | `BAD_ARGUMENT/2`、0ms「--filter: 不能为空；无条件请显式写 {}」（两条同一句） |
+| `mg query --sort ''` / `--projection ''` | 同句、0–2ms |
+| `mg write --documents ''` | `BAD_ARGUMENT/2`、0ms（数组元素不能为空，0.5.18 判定未破） |
+| `mg query --filter '{}' --max-rows 2` | `ok`、`document_count:2` |
+| `mg write --documents '[{"y":1},{"y":2}]'` | `affected:2` |
+| `pgdead query --sql 'select 1' --timeout 2s` | `CONNECT_FAILED/5`、35ms（PG 快速失败，不是超时；0.5.20 的"合法参数不误拦"仍成立） |
+
+**部署事实**：云主机 `/home/user/loom-056` 快进到 `7c12d03`，`./loom` 重建为 0.5.21 linux；`/home/user/loom-vm-056/plugins` 重建 `db-mongo 0.1.11`、`db-file 0.1.8`、`db-postgres 0.1.15`、`db-mysql 0.1.13`、`db-oracle 0.1.9`。PG 本轮重新拉起（`postgres -D /home/user/backends/data/pg -p 5433 -k /tmp`，需 `LD_LIBRARY_PATH=/home/user/backends/lib`）。
