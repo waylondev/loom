@@ -521,6 +521,12 @@ func docsParam(params map[string]any, key string, required, allowEmpty bool) ([]
 	raw, ok := params[key]
 	if !ok || raw == nil {
 		if required {
+			// 允许空数组的键（pipeline）不能说"必须非空"——空管道本就是合法取值
+			// （全表），得告诉调用方"要么给阶段，要么显式写 []"。
+			if allowEmpty {
+				return nil, types.E(types.ErrBadArgument,
+					key+" 必须提供（空管道表示全表，要全表请显式写 []）")
+			}
 			return nil, types.E(types.ErrBadArgument, key+" 必须提供非空数组")
 		}
 		return nil, nil
