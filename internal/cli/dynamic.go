@@ -582,7 +582,19 @@ func (spec *capabilitySpec) annotateProp(name string, prop map[string]any) map[s
 		return prop // 全体声明（或无从判定）→ 无需归属说明
 	}
 	desc, _ := prop["description"].(string)
-	hint := "仅 " + strings.Join(owners, "/") + " 声明；其他驱动会 BAD_ARGUMENT"
+	// 只留驱动名：6 个 db 驱动同屏时，`db:file/db:mongo/...` 前缀会把每条 flag
+	// 撑成两行，跟"归属"要传达的信息无关（ADR-118）。方括号记号的含义在
+	// docs/03 只定义一次，这里不复述"其他驱动会 BAD_ARGUMENT"。
+	short := make([]string, 0, len(owners))
+	for _, ref := range owners {
+		if i := strings.LastIndex(ref, ":"); i >= 0 {
+			short = append(short, ref[i+1:])
+			continue
+		}
+		short = append(short, ref)
+	}
+	sort.Strings(short)
+	hint := "[仅 " + strings.Join(short, "/") + "]"
 	cp := make(map[string]any, len(prop))
 	for k, v := range prop {
 		cp[k] = v
@@ -650,26 +662,55 @@ func addFlag(cmd *cobra.Command, name string, prop map[string]any) {
 // 调用方却认为自己给的就是数组。展开发生在宿主、且只在这类入参上——逗号是元素
 // 内部数据，不能被 flag 层切，也不能让"给了数组文本"变成一条费解的报错。
 // 判定从严：只有**唯一一个**值且以 `[` 开头才按数组解析；解析失败照原文报错。
+// expandJSONArrayFlag 把"整段 JSON 数组文本"展开成逐元素文本（ADR-117/118）。
+//
+// 对象数组入参（`items.type == object`）有两种等价写法：重复 flag 逐元素给，
+// 或一次给 `'[{"a":1},{"a":2}]'`。判定从严，避免把"元素里带方括号"的合法值
+// 当数组改写：
+//   - 所有值都不以 `[` 开头 → 原样返回（逐元素写法）；
+//   - 只有一个值且以 `[` 开头 → 按 JSON 数组展开（允许前导空白）；
+//   - 既有数组文本又有别的值 → 报错，而不是让插件去说"第 0 个元素不是对象"
+//     （两段输入各自合法，错的是混用，这个"错在哪"只有这一层说得清）；
+//   - 空数组 `[]` 展开成**零个元素**并照常下发：是不是合法取决于能力的语义
+//     （insert 没有文档毫无意义，aggregate 的空管道等于全表），那是插件的判断，
+//     宿主不替它编"要清空请别传"这种它并不知道的话（§6.1.1 三层归属）。
 func expandJSONArrayFlag(raw []string) ([]string, error) {
-	if len(raw) != 1 {
+	anyArrayText := false
+	for _, v := range raw {
+		if strings.HasPrefix(strings.TrimSpace(v), "[") {
+			anyArrayText = true
+			break
+		}
+	}
+	if !anyArrayText {
 		return raw, nil
+	}
+	if len(raw) > 1 {
+		return nil, fmt.Errorf("不要混用数组文本与逐元素写法：要么一次传整段 JSON 数组文本，要么每个元素一个 flag")
 	}
 	t := strings.TrimSpace(raw[0])
-	if !strings.HasPrefix(t, "[") {
-		return raw, nil
-	}
 	var items []json.RawMessage
 	if err := json.Unmarshal([]byte(t), &items); err != nil {
 		return nil, fmt.Errorf("数组文本不是合法 JSON: %v", err)
-	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("数组文本为空；要清空请别传这个 flag")
 	}
 	out := make([]string, 0, len(items))
 	for _, it := range items {
 		out = append(out, string(it))
 	}
 	return out, nil
+}
+
+// effFlagList 列出本实例实际声明了哪些入参 flag（kebab-case，按名排序）。
+//
+// 只服务于"给了兄弟插件的参数"这条错误的 expected.flags：agent 拿到这张表
+// 就能就地改调用，不必再跑一次 --help。
+func effFlagList(eff *capabilitySpec) []string {
+	names := make([]string, 0, len(eff.props))
+	for k := range eff.props {
+		names = append(names, flagName(k))
+	}
+	sort.Strings(names)
+	return names
 }
 
 // jsonElementArray 判定数组入参的元素是否是 JSON 对象（`items.type == "object"`）。
@@ -951,8 +992,16 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 		// 静默丢掉（§2.1「不静默忽略」，也是「不做能力天花板」的另一面）。
 		if _, declared := eff.props[name]; !declared {
 			if cmd.Flags().Changed(fl) {
-				envelope.Emit(s.fail("BAD_ARGUMENT",
-					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）"))
+				// message 说"这参数不归我"，hint 说"归谁、我有哪些"：
+				// unknown flag 已经带 hint + expected.flags，同一个错误的另一面
+				// 不该只有一句 message（ADR-118）。
+				f := s.fail("BAD_ARGUMENT",
+					"--"+fl+" 未由插件 "+s.inst.Plugin+" 声明（该参数属于同一能力的兄弟插件）")
+				f.WithHint(
+					"--"+fl+" 只有同能力的其他驱动收；本实例（"+s.inst.Plugin+"）能用的 flag 见 expected.flags，"+
+						"帮助里的 [仅 …] 标记写的就是归属",
+					map[string]any{"given": "--" + fl, "flags": effFlagList(eff)})
+				envelope.Emit(f)
 				return nil
 			}
 			continue

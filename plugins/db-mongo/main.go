@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.7"
+	version    = "0.1.8"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -243,7 +243,7 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 
 // aggregate 把 pipeline 逐段原样交给服务端（插件不解释阶段名、不改写）。
 func (i *impl) aggregate(ctx context.Context, instanceID string, params map[string]any) (any, error) {
-	pipe, err := docsParam(params, "pipeline", true)
+	pipe, err := docsParam(params, "pipeline", true, true)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +342,7 @@ func (i *impl) write(ctx context.Context, instanceID string, params map[string]a
 
 // insert 写一批文档；affected = 服务端确认写入的文档数。
 func (i *impl) insert(ctx context.Context, instanceID string, params map[string]any) (any, error) {
-	docs, err := docsParam(params, "documents", true)
+	docs, err := docsParam(params, "documents", true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +511,13 @@ func docParam(params map[string]any, key string) (any, error) {
 //
 // 宿主对 array 入参的做法是把每个元素原样传下来（`--documents '{"a":1}'` 可重复，
 // 元素是 JSON 文本）。这里逐元素还原成 BSON 文档，并保证结果是文档而不是标量。
-func docsParam(params map[string]any, key string, required bool) ([]any, error) {
+// docsParam 取文档数组参数（pipeline / documents）。
+//
+// required 管"没给"；allowEmpty 管"给了但是空数组"。两者分开是因为空数组的语义
+// 属于驱动：`insert --documents '[]'` 没有可写的文档，而 aggregate 的空管道
+// 在 MongoDB 里就是"全表"（等价于不加阶段），服务端接收。宿主只负责把
+// `'[]'` 原样展开成零个元素，判不判由这里判（ADR-118）。
+func docsParam(params map[string]any, key string, required, allowEmpty bool) ([]any, error) {
 	raw, ok := params[key]
 	if !ok || raw == nil {
 		if required {
@@ -523,7 +529,7 @@ func docsParam(params map[string]any, key string, required bool) ([]any, error) 
 	if !ok {
 		return nil, types.E(types.ErrBadArgument, key+" 必须是数组（每个元素是一段 JSON 对象文本）")
 	}
-	if len(items) == 0 && required {
+	if len(items) == 0 && required && !allowEmpty {
 		return nil, types.E(types.ErrBadArgument, key+" 必须提供非空数组")
 	}
 	out := make([]any, 0, len(items))

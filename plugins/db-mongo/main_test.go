@@ -99,16 +99,24 @@ func TestToBSONRejectsBrokenJSON(t *testing.T) {
 
 // TestDocsParamShape pipeline / documents 的元素必须是对象：
 // 给一个标量数组是形状错，不能当成"合法管道"交给服务端。
+// 空数组的语义按 key 分：pipeline 空 = 全表（MongoDB 接受），documents 空 = 无可写
+// （ADR-118），所以 required 与 allowEmpty 分开判。
 func TestDocsParamShape(t *testing.T) {
-	if _, err := docsParam(map[string]any{"pipeline": []any{}}, "pipeline", true); err == nil {
-		t.Error("空 pipeline 必须报错")
+	if _, err := docsParam(map[string]any{"pipeline": []any{}}, "pipeline", true, true); err != nil {
+		t.Errorf("空 pipeline 在 MongoDB 里等于全表，不该由插件拒绝: %v", err)
 	}
-	if _, err := docsParam(map[string]any{"pipeline": []any{"[1,2]"}}, "pipeline", true); err == nil {
+	if _, err := docsParam(map[string]any{"documents": []any{}}, "documents", true, false); err == nil {
+		t.Error("空 documents 应报错")
+	}
+	if _, err := docsParam(map[string]any{}, "pipeline", true, true); err == nil {
+		t.Error("完全没给 pipeline 仍应报错")
+	}
+	if _, err := docsParam(map[string]any{"pipeline": []any{"[1,2]"}}, "pipeline", true, true); err == nil {
 		t.Error("标量元素必须报错")
 	} else if codeOf(err) != types.ErrBadArgument {
 		t.Errorf("标量元素: code=%v want BAD_ARGUMENT", codeOf(err))
 	}
-	got, err := docsParam(map[string]any{"pipeline": []any{`{"$match":{"a":1}}`, `{"$limit":2}`}}, "pipeline", true)
+	got, err := docsParam(map[string]any{"pipeline": []any{`{"$match":{"a":1}}`, `{"$limit":2}`}}, "pipeline", true, true)
 	if err != nil {
 		t.Fatalf("合法 pipeline: %v", err)
 	}
@@ -116,7 +124,7 @@ func TestDocsParamShape(t *testing.T) {
 		t.Fatalf("pipeline 段数=%d want 2", len(got))
 	}
 	// 宿主对 array 入参传下来的是字符串元素；map 元素（直连场景）也要能接。
-	got, err = docsParam(map[string]any{"documents": []any{map[string]any{"a": 1}}}, "documents", true)
+	got, err = docsParam(map[string]any{"documents": []any{map[string]any{"a": 1}}}, "documents", true, false)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("map 元素: n=%d err=%v", len(got), err)
 	}

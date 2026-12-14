@@ -285,9 +285,15 @@ func TestExpandJSONArrayFlag(t *testing.T) {
 	if _, err := expandJSONArrayFlag([]string{`[{"a":1}`}); err == nil {
 		t.Fatal("残缺数组文本应报错")
 	}
-	// 空数组 → 报错（不把"清空"静默成"不传"）
-	if _, err := expandJSONArrayFlag([]string{`[]`}); err == nil {
-		t.Fatal("空数组文本应报错")
+	// 空数组 → 展开成零元素，交给插件判语义（ADR-118：宿主不替插件编"要清空"）
+	got, err = expandJSONArrayFlag([]string{`[]`})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("空数组应展开成零元素: %#v err=%v", got, err)
+	}
+	// 混用数组文本与逐元素写法 → 单独报"别混用"（两段各自合法，错在混用）
+	if _, err := expandJSONArrayFlag([]string{`[{"a":1}]`, `{"a":2}`}); err == nil ||
+		!strings.Contains(err.Error(), "不要混用") {
+		t.Fatalf("混用应报错且指明混用: %v", err)
 	}
 }
 
@@ -309,8 +315,8 @@ func TestSiblingFlagHelpSaysWhoOwnsIt(t *testing.T) {
 	}
 	cmd := spec.command()
 	for _, c := range []struct{ flag, want string }{
-		{"sql", "仅 db:postgres 声明"},
-		{"collection", "仅 db:mongo 声明"},
+		{"sql", "[仅 postgres]"},
+		{"collection", "[仅 mongo]"},
 	} {
 		d := cmd.Flags().Lookup(c.flag).Usage
 		if !strings.Contains(d, c.want) {

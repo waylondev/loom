@@ -1,4 +1,12 @@
 
+## 0.5.18 — 2026-12-14
+
+- **两种数组写法不许混用（ADR-118，宿主）**：同一次调用里既有整段数组文本又有逐元素值，回 `BAD_ARGUMENT`「不要混用数组文本与逐元素写法」。此前两段各自合法的输入会被打成 `documents[0] 不是 JSON 对象`，把根因指错。
+- **兄弟参数拒绝补 hint + expected.flags（ADR-118，宿主）**：`--sql 未由插件 db:mongo 声明` 这类错误现在带 `hint`（指向 help 的归属标记）与 `expected.flags`（本实例真正能用的 flag 表），与 unknown flag 同一副可修手段，agent 不必再跑一次 `--help`。
+- **空数组的语义还给插件（ADR-118，宿主 + mongo）**：`[]` 展开成零个元素照常下发，`docsParam` 把 `required`（没给）与 `allowEmpty`（给了但为空）拆开。`--documents '[]'` 仍被拒（无可写，由插件说），**`--aggregate --pipeline '[]'` 放行**——MongoDB 接受空管道，等于全表；此前插件把 `required` 当"非空"用，是自造的能力天花板。
+- **归属记号压成短标记（ADR-118，宿主）**：`[仅 mongo]`、`[仅 file/mysql/oracle/postgres]`，去掉 `db:` 前缀与重复的"其他驱动会 BAD_ARGUMENT"，记号含义在 docs/03 定义一次。
+- 插件版本：db-mongo 0.1.8。
+
 ## 0.5.17 — 2026-12-14
 
 - **兄弟插件的 flag 在 help 里说清归属（ADR-117，宿主）**：命令面是能力的并集，所以 mongo 实例下 `db query --help` 也能看到 `--sql`，照抄必吃 `BAD_ARGUMENT`。现在只有**部分**兄弟插件声明的键，会在这条 flag 的描述末尾追加 `仅 db:postgres 声明；其他驱动会 BAD_ARGUMENT`；全体声明的键（`--max-rows`）不加这句。运行期仍是 fail-closed，宿主不替你挑驱动、也不静默丢弃。

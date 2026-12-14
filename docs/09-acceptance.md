@@ -3202,3 +3202,20 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 | `db -i mg aggregate --pipeline '[{...},{...}]'` | `document_count:3`，两种写法等价成立 |
 | `db -i pg write --sql 'select 1' --documents '{...}'` | `BAD_ARGUMENT/2`：兄弟参数仍 fail-closed |
 | `db -i pg query --sql 'select 1 as a'` | `ok`（正常路径未受影响） |
+
+### 8.82 0.5.18：混用报错、兄弟 flag hint、空数组还语义给插件、归属记号压缩（ADR-118，2026-12-14）
+
+**复验路径口径（写死）**：一律 `--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`；
+`/home/user/loom-056/dist2`（0.5.8 快照）已删除，避免"两条路径都能跑"。
+
+**Windows（dist2 + `%TEMP%\loom118`，mongo 后端不可达）**
+
+| 用例 | 读数 |
+|---|---|
+| `db query --help` | 归属记号已压短：`--collection ([仅 mongo])`、`--max-bytes ([仅 file/mongo/mysql/postgres/redis])` |
+| 混用 `'[{"x":1}]'` + `'{"x":2}'` | `BAD_ARGUMENT/2`「不要混用数组文本与逐元素写法：要么一次传整段 JSON 数组文本，要么每个元素一个 flag」，0ms 报出（不落到插件） |
+| mongo 上给 `--sql` | `BAD_ARGUMENT/2`，带 `hint`（指向 `--help` 的归属标记）+ `expected.flags:["collection","database","filter","max-bytes","max-rows","projection","sort"]` |
+| 单测 | `TestExpandJSONArrayFlag`（含空数组→零元素、混用→报错）、`TestSiblingFlagHelpSaysWhoOwnsIt`（短记号）绿 |
+| 全量门禁 | `go vet ./...` 空、`go test ./...` 全绿、`plugins/db-mongo`/`db-file` 各自绿 |
+
+**云主机（0.5.18 linux，mongo 真库 `:27018`）**：待本轮重建后补读数（空管道全表、空 documents 被拒、混用、hint）。
