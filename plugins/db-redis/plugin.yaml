@@ -4,7 +4,7 @@ apiVersion: loom/v1
 kind: db
 driver: redis
 binary: loom-plugin-db-redis
-version: 0.6.5
+version: 0.6.6
 sdkVersion: 0.3.0
 description: Redis（go-redis；命令原样下发 + SCAN + pipeline + TLS/ACL/mTLS + Cluster）
 capabilities:
@@ -13,3 +13,4 @@ capabilities:
   - db.schema
   - db.scan
   - db.pipeline
+

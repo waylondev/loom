@@ -1,6 +1,9 @@
 package types
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValueBytes(t *testing.T) {
 	if ValueBytes(nil) != 4 {
@@ -56,5 +59,26 @@ func TestBudgetRowsDocuments(t *testing.T) {
 	got, _, cut := BudgetRows(docs, 10)
 	if !cut || len(got) != 1 {
 		t.Fatalf("documents 预算裁剪失败: len=%d cut=%v", len(got), cut)
+	}
+}
+
+// TestTruncWarnings 截断自述两份文案：六个 db 驱动共用，措辞里必须带单位、上限与下一步
+// （ADR-116：truncated=true 而 warnings 为空，等于让 agent 猜"是只剩这些，还是还有没给"）。
+func TestTruncWarnings(t *testing.T) {
+	row := TruncRowWarning(1000, "行")
+	for _, want := range []string{"1000 行", "max_rows=1000", "--max-rows 0 表示不限", "更多行未返回"} {
+		if !strings.Contains(row, want) {
+			t.Fatalf("行数截断文案缺少 %q：%s", want, row)
+		}
+	}
+	doc := TruncRowWarning(3, "文档")
+	if !strings.Contains(doc, "3 文档") || !strings.Contains(doc, "更多文档未返回") {
+		t.Fatalf("文档单位文案不对：%s", doc)
+	}
+	by := TruncBytesWarning(1024, 7, 900, "行")
+	for _, want := range []string{"--max-bytes=1024", "7 行", "900 字节", "分页取"} {
+		if !strings.Contains(by, want) {
+			t.Fatalf("字节截断文案缺少 %q：%s", want, by)
+		}
 	}
 }

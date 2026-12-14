@@ -4,12 +4,13 @@ apiVersion: loom/v1
 kind: db
 driver: mysql
 binary: loom-plugin-db-mysql
-version: 0.1.10
+version: 0.1.11
 sdkVersion: 0.3.0
 description: MySQL 数据库（原样下发 SQL，多语句与复合语句由服务端解释）
 capabilities:
   - db.query
   - db.write
   - db.schema
+
 
 

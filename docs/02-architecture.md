@@ -2376,3 +2376,50 @@ docs/03 写的"两条序列互不配对"在实现里并没有两条序列。
 
 **后果**：读写混跑（10+10、40+40）配对 balanced；空 home 的 `audit verify` 与 `doctor` / `audit list`
 口径一致；`--since` 的空值与非法值走同一条路、同一句话；同信封里的两个记录数各有名字。
+
+### ADR-116 六个 db 驱动的截断自述：说了就要说完（0.5.16，2026-12-14）
+
+**背景**：复测第九轮之后仍然挂着 R-1/R-2。逐个驱动核对代码后，事实是：
+
+| 驱动 | 行数上限截断（`truncated=true`） | 字节上限截断 |
+|---|---|---|
+| db-file | 有 warnings，含"下一步" | 有 warnings，但只有数字，没有下一步 |
+| db-postgres | **没有任何 warnings** | 有，含"下一步"（唯一完整的） |
+| db-mysql | **没有任何 warnings** | 只有数字，没有下一步 |
+| db-oracle | **没有任何 warnings**（且本版本不支持 `max_bytes`） | — |
+| db-mongo | **没有任何 warnings** | 只有数字，没有下一步（单位"个文档"） |
+| db-redis | **没有任何 warnings**（`rowCut` 只翻标志） | 只有数字，没有下一步 |
+
+也就是说：五个驱动在"行数到顶"时**只把 `truncated` 翻成 true 而不说话**，agent 只看到
+`row_count: 1000 / truncated: true`，拿不到"还有多少、怎么多取一点"。这正是 ADR-061 与
+ADR-090/091 一直在治的"不声不响地少给"，只是这次少给发生在插件层而不是宿主层。
+
+**决定**：
+
+- 文案只有一份事实，放在 `sdk/types/budget.go`：`TruncRowWarning(maxRows, unit)` 与
+  `TruncBytesWarning(maxBytes, count, used, unit)`。`unit` 由驱动给（"行"/"文档"），
+  其余措辞完全相同——六个驱动共用同一句话，不再各写一套。
+- **不变式**：`db.query` 结果里 `truncated=true` 必然伴随非空 `warnings`，且这条 warnings
+  必须带三样东西：上限的当前值（`max_rows=N` / `--max-bytes=N`）、还能怎么办（调大上限，
+  或 `--max-rows 0` 不限）、以及"下一条放不下就停了"这类结果状态。只翻标志不说话视为缺陷。
+- 六个 `db.query` 的**出参 schema 补声明 `warnings`**（此前除 db-file 外都没声明），
+  让 `loom schema` 与实际 result 一致；描述里写明"仅 truncated=true 时出现"。
+- 字节截断文案统一采用 db-postgres 那句——它是唯一带"下一步"的版本：其他驱动是
+  "已返回 N 行 / 约 M 字节（ADR-097）"就结束，agent 得自己去翻帮助才知道该调哪个参数。
+- 单位按驱动语义给：mongo 说"文档"，其余说"行"。不把 mongo 的 documents 硬说成 rows
+  （那会让 agent 按行去理解游标语义）。
+
+**被否决的方案**：
+
+- **把文案留在各插件里、只保证字面一致**：同一句话六份拷贝，下一次改动必然再次漂移，
+  这次的不一致就是这么来的；`sdk/types` 已经是"常量与共享判定"的唯一事实源，文案属于常量。
+- **把 warnings 交给宿主统一生成**：宿主不知道这次是行还是文档、上限是多少、字节用了多少；
+  它只能复述插件已知的事实，等于让插件先撒谎再让宿主猜。
+- **在 `truncated=true` 时再执行一次 `COUNT(*)` 补"还有多少行"**：代价与副作用不可控
+  （任意 SQL、任意方言、可能触发全表扫描或再执行一次 DML），ADR-061 已否决。
+- **给 Oracle 补 `max_bytes` 一起做**：Oracle 的行读取是逐行扫描，加字节预算要改读取循环；
+  本轮只统一"已有的上限怎么说"，能力缺口单独记（Oracle 至今无实例，加了也验不了）。
+
+**后果**：任一驱动 `max_rows` 到顶，信封 warnings 里都能读到同一句、同一个形状；agent 不必
+按驱动名分支就知道"该调 `--max-rows` 还是 `--max-bytes`"。`sdk/types` 新增两个纯格式化
+函数，不涉及 I/O、不改协议、不 bump `SDKVersion` 握手常量（插件重编即用）。

@@ -36,7 +36,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mongo"
-	version    = "0.1.5"
+	version    = "0.1.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 
 	// 拓扑发现（server selection）的上限。驱动默认 30s，比 agent 的默认 --timeout
@@ -297,10 +297,15 @@ func drain(ctx context.Context, cur *mongo.Cursor, maxRows, maxBytes int) (map[s
 		"truncated":      truncated || byteCut,
 		"row_limit":      maxRows,
 	}
+	warns := []string{}
 	if byteCut {
-		out["warnings"] = []string{fmt.Sprintf(
-			"结果按字节上限截断：--max-bytes=%d，已返回 %d 个文档 / 约 %d 字节（ADR-097）",
-			maxBytes, len(docs), used)}
+		warns = append(warns, types.TruncBytesWarning(maxBytes, len(docs), used, "文档"))
+	}
+	if truncated {
+		warns = append(warns, types.TruncRowWarning(maxRows, "文档"))
+	}
+	if len(warns) > 0 {
+		out["warnings"] = warns
 	}
 	return out, nil
 }
@@ -853,6 +858,7 @@ const docsOut = `{
 		"documents":      { "type": "array", "items": { "type": "object" }, "description": "结果文档（空结果集是 [] 不是 null）" },
 		"document_count": { "type": "integer" },
 		"truncated":      { "type": "boolean", "description": "max_rows 给定且还有后续文档时为 true" },
+		"warnings":       { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述（行数上限或字节上限），宿主会提升到信封 warnings（ADR-090/116）" },
 		"row_limit":      { "type": "integer", "description": "本次生效的行数上限（保守默认，0 = 不限）" }
 	},
 	"required": ["documents", "document_count", "truncated"]

@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.12"
+	version    = "0.1.13"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -220,9 +220,10 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	out["truncated"] = truncated || byteCut
 	out["row_limit"] = maxRows
 	if byteCut {
-		appendWarning(out, fmt.Sprintf(
-			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节；下一行放不下就停了。要更多请调大 --max-bytes，或分页取。",
-			maxBytes, len(data), used))
+		appendWarning(out, types.TruncBytesWarning(maxBytes, len(data), used, "行"))
+	}
+	if truncated {
+		appendWarning(out, types.TruncRowWarning(maxRows, "行"))
 	}
 	// COPY ... TO STDOUT 的字节流不在 db.query 的信封契约内：pgx 会把它读空，
 	// 结果看起来是 columns=[] / rows=[] 的"成功"——这属于静默降级。
@@ -659,7 +660,8 @@ func manifestJSON() manifest {
 					"row_count": { "type": "integer" },
 					"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 					"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
-						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" }
+						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" },
+						"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述（行数上限或字节上限），宿主会提升到信封 warnings（ADR-090/116）" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),

@@ -105,6 +105,14 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 >
 **体积是第二个维度（ADR-097）**：`max_rows` 只管行数，`SELECT *` 撞上一个 500 KB 的 JSONB/日志列时形同无上限（实测信封 500,279 B、`truncated:false`）。所以 db 族（pg/mysql/file/redis/mongo，mongo 含 `db.aggregate`）另有 `max_bytes`：缺省 `0`=不限，>0 时按行/文档累计字节，超预算即停并写 `truncated=true` + `warnings`（写明上限、保留行数、实际字节、下一步）。**单行本身超预算时返回 0 行**——不为"至少给一行"而越界。该值不进 result 字段（避免未声明键噪音），只在 warnings 文本里。
 
+> **`truncated=true` 必须说话（ADR-116）**：六个 db 驱动（file/pg/mysql/oracle/mongo/redis）的 `truncated` 标志
+> 与 `warnings` 是**成对**的——标志为真而 warnings 为空即缺陷。两份文案由 `sdk/types`
+> （`TruncRowWarning` / `TruncBytesWarning`）统一出具，只有单位按驱动语义变（mongo 说"文档"，其余说"行"）：
+> 行数到顶 → 给出 `max_rows=N`、还有更多未返回、`--max-rows 0` 表示不限；
+> 字节到顶 → 给出 `--max-bytes=N`、已返回条数与约用字节、调大上限或分页取。
+> 理由：agent 不该按驱动名分支才知道"该调哪个参数"；五个驱动此前只翻标志不说话，属于"不声不响少给"。
+> Oracle 本版本不支持 `max_bytes`（能力缺口，出参 schema 已如实不声明），但行数截断同样自述。
+
 > **`db.schema` 同一条原则（ADR-102）**：schema 没有 `max_rows` 可言，所以给 `tables` 数组一个 1 MiB 的字节上限，
 > 超限按**整表**从头保留、其余省略，并恒给 `truncated`（未截断为 `false`）+ `warnings`（写明保留数/总数/下一步）。
 > 第一张表无论多大都保留，**不自动降级成摘要模式**，也不注入 `LIMIT`——少给多少，说清多少。

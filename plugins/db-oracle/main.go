@@ -37,7 +37,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.6"
+	version    = "0.1.7"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -254,6 +254,9 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 	out["row_count"] = len(out["rows"].([]any))
 	out["row_limit"] = maxRows
 	out["truncated"] = truncated
+	if truncated {
+		out["warnings"] = []string{types.TruncRowWarning(maxRows, "行")}
+	}
 	return out, rows.Err()
 }
 
@@ -497,7 +500,8 @@ func manifestJSON() manifest {
 					"row_count": { "type": "integer" },
 						"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 						"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
-						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" }
+						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" },
+						"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述（行数上限；Oracle 驱动本版本不支持 max_bytes），宿主会提升到信封 warnings（ADR-090/116）" }
 				},
 				"required": ["columns", "rows", "row_count"]
 			}`),

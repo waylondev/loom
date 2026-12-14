@@ -54,6 +54,22 @@ func BudgetRows(rows []any, maxBytes int) ([]any, int, bool) {
 	return rows, used, false
 }
 
+// TruncRowWarning 是"行数被截断"的自述文案（ADR-116）：六个 db 驱动共用同一句，
+// unit 是结果单位（"行"/"文档"）。口径只有一条：truncated=true 时必须有这条 warnings——
+// 只翻标志不说话，agent 只能猜"是只剩这些，还是还有没给"。
+func TruncRowWarning(maxRows int, unit string) string {
+	return fmt.Sprintf(
+		"结果被截断：只返回前 %d %s（max_rows=%d），还有更多%s未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限。",
+		maxRows, unit, maxRows, unit)
+}
+
+// TruncBytesWarning 是"字节上限被截断"的自述文案（ADR-116），unit 同上。
+func TruncBytesWarning(maxBytes, count, used int, unit string) string {
+	return fmt.Sprintf(
+		"结果按字节上限截断：--max-bytes=%d，已返回 %d %s / 约 %d 字节；下一条放不下就停了。要更多请调大 --max-bytes，或分页取。",
+		maxBytes, count, unit, used)
+}
+
 func rowBytesAny(r any) int {
 	switch x := r.(type) {
 	case []any:

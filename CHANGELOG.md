@@ -1,4 +1,11 @@
 
+## 0.5.16 — 2026-12-14
+
+- **六个 db 驱动的截断自述统一（ADR-116，插件）**：`db.query` 里 `truncated=true` 现在**必然**伴随非空 `warnings`。此前只有 db-file 说"行数到顶"，pg/mysql/oracle/mongo/redis 五个驱动只把标志翻成 true 就不出声，agent 拿到 `row_count:1000 / truncated:true` 无从判断"够没够、怎么多取"。
+- **文案只有一份事实（ADR-116，SDK）**：新增 `types.TruncRowWarning(maxRows, unit)` 与 `types.TruncBytesWarning(maxBytes, count, used, unit)`；单位按驱动语义给（mongo 说"文档"，其余说"行"），两份文案都写明上限值、还有更多未返回、以及 `--max-rows 0` 不限 / 调大 `--max-bytes` 或分页取。
+- **出参 schema 补声明 `warnings`（ADR-116，插件）**：pg/mysql/oracle/mongo/redis 的 `db.query` 出参此前没声明 `warnings`，真实结果却可能带它——现在补上，`loom schema` 与 result 一致。
+- **Oracle 的行数截断同样自述（ADR-116，插件）**：Oracle 仍不支持 `max_bytes`（能力缺口，出参 schema 不声明），但 `max_rows` 到顶不再静默。
+- 插件版本：db-file 0.1.6、db-postgres 0.1.13、db-mysql 0.1.11、db-oracle 0.1.7、db-mongo 0.1.6、db-redis 0.6.6。
 ## 0.5.15 — 2026-12-14
 
 - **读写混跑不再产生假配对缺口（ADR-115，宿主）**：0.5.14 只有一条带 kind 标记的栈，读结果撞上未闭合的写 attempt 时会判 `result_only`，对面 `write_invoke` 又留在栈里成 `attempt_only`——10 写+10 读并发报 5+5，40+40 报 55+55（全部调用 ok）。现在读/写各一条未闭合计数（`invoke_result` 只回填读、`write_result` 只回填写），10+10、40+40 实测均 `balanced`。
@@ -962,6 +969,7 @@
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
+
 
 
 

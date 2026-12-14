@@ -32,7 +32,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "file"
-	version    = "0.1.5"
+	version    = "0.1.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -221,17 +221,13 @@ func readResultSet(rows *sql.Rows, maxRows, maxBytes int) (map[string]any, error
 	out["truncated"] = truncated || byteCut
 	out["row_limit"] = maxRows
 	if byteCut {
-		appendWarning(out, fmt.Sprintf(
-			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
-			maxBytes, out["row_count"], used))
+		appendWarning(out, types.TruncBytesWarning(maxBytes, out["row_count"].(int), used, "行"))
 	}
 	if truncated {
 		// 与 http 插件同一标准（ADR-090/091）：截断必须自己说出来，且说清"下一步怎么办"。
 		// 宿主会把 result.warnings 提升到信封 warnings（ADR-090），agent 只看信封即可。
 		// 这里**不**再补一次 COUNT：那等于对任意 SQL 再执行一次，代价与副作用都不可控。
-		appendWarning(out, fmt.Sprintf(
-			"结果被截断：只返回前 %d 行（max_rows=%d），还有后续行未返回；调大 --max-rows 可提高上限，--max-rows 0 表示不限。",
-			maxRows, maxRows))
+		appendWarning(out, types.TruncRowWarning(maxRows, "行"))
 	}
 	return out, nil
 }

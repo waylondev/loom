@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.5"
+	version    = "0.6.6"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -532,10 +532,15 @@ func (i *impl) query(ctx context.Context, instanceID string, params map[string]a
 		"row_limit": limit,
 		"truncated": rowCut || byteCut,
 	}
-	if byteCut {
-		out["warnings"] = []string{fmt.Sprintf(
-			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
-			maxBytes, len(rows), used)}
+	if byteCut || rowCut {
+		warns := []string{}
+		if byteCut {
+			warns = append(warns, types.TruncBytesWarning(maxBytes, len(rows), used, "行"))
+		}
+		if rowCut {
+			warns = append(warns, types.TruncRowWarning(limit, "行"))
+		}
+		out["warnings"] = warns
 	}
 	// SCAN 家族（ADR-106）：`SCAN` 的回复是 [游标, 键列表]，这里按结构原样映射成两行
 	// （不解释命令语义），于是游标和键长得一样，agent 可能把 "0" 当成键名。
@@ -1082,7 +1087,8 @@ func manifestJSON() manifest {
 					"rows":      { "type": "array", "items": { "type": "array" } },
 					"row_count": { "type": "integer", "description": "本次返回的行数（截断时就是上限）" },
 					"row_limit": { "type": "integer", "description": "生效的行数上限（0=不限）" },
-					"truncated": { "type": "boolean", "description": "数据行多于上限、本次只返回前 row_limit 行时为 true" }
+					"truncated": { "type": "boolean", "description": "数据行多于上限、本次只返回前 row_limit 行时为 true" },
+					"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述（行数上限或字节上限），宿主会提升到信封 warnings（ADR-090/116）" }
 				},
 				"required": ["columns", "rows", "row_count", "row_limit", "truncated"]
 			}`),

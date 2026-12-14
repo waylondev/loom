@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.10"
+	version    = "0.1.11"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -299,9 +299,10 @@ func readResultSet(rows *sql.Rows, maxRows, maxBytes int) (map[string]any, error
 	out["truncated"] = truncated || byteCut
 	out["row_limit"] = maxRows
 	if byteCut {
-		appendWarning(out, fmt.Sprintf(
-			"结果按字节上限截断：--max-bytes=%d，已返回 %d 行 / 约 %d 字节（ADR-097）",
-			maxBytes, out["row_count"], used))
+		appendWarning(out, types.TruncBytesWarning(maxBytes, out["row_count"].(int), used, "行"))
+	}
+	if truncated {
+		appendWarning(out, types.TruncRowWarning(maxRows, "行"))
 	}
 	return out, nil
 }
@@ -618,6 +619,7 @@ func manifestJSON() manifest {
 						"column_types": { "type": "array", "items": { "type": "string" }, "description": "与 columns 同序的驱动自述类型名（如 INT4/TEXT/INTEGER/VARCHAR2）；驱动未给出时是空串，agent 据此决定该列该怎么解析（ADR-083）" },
 						"row_limit": { "type": "integer", "description": "本次生效的行数上限（0=不限）" },
 						"truncated": { "type": "boolean", "description": "还有后续行未返回时为 true" },
+						"warnings": { "type": "array", "items": { "type": "string" }, "description": "仅 truncated=true 时出现：截断自述（行数上限或字节上限），宿主会提升到信封 warnings（ADR-090/116）" },
 						"result_set_count": { "type": "integer", "description": "多语句时结果集总数（≥2 才出现；首组在顶层 columns/rows）（ADR-095）" },
 						"result_sets": { "type": "array", "items": { "type": "object" }, "description": "第 2..n 组结果集（结构同顶层：columns/column_types/rows/row_count/truncated）；单语句时不出现（ADR-095）" }
 				},

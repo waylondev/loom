@@ -70,12 +70,46 @@ func TestQueryMaxRows(t *testing.T) {
 	if res["row_count"] != 2 || res["truncated"] != true {
 		t.Fatalf("max_rows=2 期望 2 行 + truncated=true，实际 %+v", res)
 	}
+	// ADR-116：truncated=true 必须自己说出来（warnings 非空且带下一步），不许只翻标志。
+	ws, _ := res["warnings"].([]string)
+	if len(ws) == 0 || !strings.Contains(ws[0], "--max-rows 0 表示不限") {
+		t.Fatalf("truncated=true 但没有可行的截断自述: %+v", res)
+	}
 	res, err = invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT id FROM t ORDER BY id"})
 	if err != nil {
 		t.Fatalf("query(all): %v", err)
 	}
 	if res["row_count"] != 3 || res["truncated"] != false {
 		t.Fatalf("不限期望 3 行 + truncated=false，实际 %+v", res)
+	}
+	if err := i.Close(ctx, "r"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// TestQueryMaxBytes 字节上限（ADR-097/116）：行数没到上限、但字节预算先耗尽时，
+// 同样必须 truncated=true + 一句说清"下一条放不下"的自述。
+func TestQueryMaxBytes(t *testing.T) {
+	ctx := context.Background()
+	i, dir := newImpl(t)
+	if err := i.Connect(ctx, "r", types.ConnConfig{DSN: filepath.Join(dir, "b.db")}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if _, err := invoke(i, ctx, "r", "db.write", map[string]any{
+		"sql": "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('aaaa'),('bbbb'),('cccc')",
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	res, err := invoke(i, ctx, "r", "db.query", map[string]any{"sql": "SELECT v FROM t ORDER BY v", "max_bytes": 10})
+	if err != nil {
+		t.Fatalf("query(max_bytes): %v", err)
+	}
+	if res["truncated"] != true {
+		t.Fatalf("字节预算耗尽应 truncated=true，实际 %+v", res)
+	}
+	ws, _ := res["warnings"].([]string)
+	if len(ws) != 1 || !strings.Contains(ws[0], "--max-bytes=10") || !strings.Contains(ws[0], "分页取") {
+		t.Fatalf("字节截断自述不对: %+v", res)
 	}
 	if err := i.Close(ctx, "r"); err != nil {
 		t.Fatalf("Close: %v", err)
