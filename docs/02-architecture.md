@@ -2826,7 +2826,7 @@ db-file 0.1.8（惰性连接 + `params` 声明 `x-loom-json-top`）、db-mongo 0
 `docs/03` 补一条：空值/空数组的提示必须与该参数声明一致（不许给出会被同一宿主再拒的建议）；
 插件侧语义错的 message 必须自带 flag 名。
 
-### ADR-124 ADR-071 的"EOF 排空"随 ADR-085 失效：Kill 之前补一段有界排空（0.5.23，2026-12-14）
+### ADR-124 ADR-071 的"EOF 排空"随 ADR-085 失效：Kill 之前补一段有界排空（0.5.22，2026-12-14）
 
 **背景**：`TestEchoChaos` 在 run `49290299663` 的 macos-latest job 上再次漏判——插件
 `Invoke` 期间写了一行非 JSON，宿主却拿到 `ok:true` 的正常信封（`duration_ms:42`）。
@@ -2862,8 +2862,11 @@ db-file 0.1.8（惰性连接 + `params` 声明 `x-loom-json-top`）、db-mongo 0
 **归属**：两段 `io.Copy` 与 mux 生命周期属 go-plugin；"什么时候可以判定"这个产品语义属宿主。
 插件零改动（`LOOM_ECHO_CHAOS` 只是测试钩子）。
 
-**代价**：每次成功调用多付 `stdoutDrainFirst`（10ms，实测 echo 单调用 18ms→28ms 量级）；
-污染/崩溃路径上不多付（有字节时 2ms 即返回）。这是有界常数，不是随负载变化的等待。
+**代价**：每次成功调用多付 `stdoutDrainFirst`（10ms，有界常量：无字节就只付这一格）；
+污染/崩溃路径上不多付（有字节时 2ms 即返回）。端到端读数（`metrics.duration_ms`，
+**未做"去掉排空"的对照跑**，所以下面是加上限后的绝对值，不是实测差）：云主机 echo ×12
+均值 40.9ms（min 39 / max 43，抖动 <5ms）；Windows 本机 ×10 均值 332.5ms（min 268 / max 491，
+该机逐进程回收整体慢）。10ms 是这次改动的**上界**，落在噪声内。
 
 **回归**：`internal/runtime` 新增 `TestDrainWaitsLateBytes`（晚到 3ms 的污染行必须被记下）
 与 `TestDrainBoundedWhenNoBytes`（无字节时只付第一字节窗口、不许等到 max）；

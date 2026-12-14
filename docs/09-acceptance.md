@@ -3503,3 +3503,76 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
   的 `given` 不完全对称，属已知不对称，未改。
 - 两条产品取舍仍待拍板：detail 200 字节（=66 汉字）截断单位；网络盘审计 30–45% 采样是否加
   锁等待退避重试。
+
+### 8.89 0.5.22 复验：stdout 污染判定的时序漏判（ADR-124）+ 发版脚本盘符路径（2026-12-14，Windows + VM + CI 三平台）
+
+**起点**：`main` 的 run `49290299663`（commit `95b6152`）在 macos-latest 的
+`go test ./internal/cli` 里判红一次，`TestEchoChaos` 拿到的是**正常信封**
+（`ok:true exit_code:0 duration_ms:42 result:map[message:echo: hello]`），而同一次
+用例在 Linux/Windows 上稳定判红（`PLUGIN_CRASHED`）。同一 commit、同一条断言两种结论。
+
+**根因（不是新 bug，是 ADR-071 被 ADR-085 悄悄撤销）**：ADR-071 的修复是「`Control.Quit`
+之后、`mux.Close()` 之前等 `c.stdoutDone`（`io.Copy` 的 EOF）」——那套 `stdoutDone` 属于
+**自研客户端**。ADR-085 换成官方 go-plugin 后，这段连同 `io.Copy` 一起删掉，`StdoutOK`
+退化成「`Count()>0` 才等 80ms 静默」。而丢字节的场景恰好是 `Count()==0`：字节还在
+**两段异步 `io.Copy`** 里（插件侧 `copyStream(mux流, os.Stdout管道)`、宿主侧
+`copyStream(SyncStdout, mux流)`），一 `Kill` 就把 mux 关了、插件进程也退了，两段一起丢。
+
+**处置（ADR-124，宿主）**：`runInvoke` 的顺序改成 `DrainStdout → Kill → StdoutOK`。
+`DrainStdout` 有界：等第一字节 10ms → 出现字节后连续 2ms 无新字节即排空 → 上限 300ms。
+代价是**每次成功调用多付一个 10ms 常量**（污染/错误路径不多付），实测读数见下。
+
+**为什么不做「改测试/记缺口」**：I1 是硬不变量（信封纯净是 Agent-First 的前提）。
+插件在请求末尾 `fmt.Println` 一行调试输出而被判成成功，等价于给 agent 一个**偶发说谎的契约**；
+竞态不能靠「这次没中」结案。
+
+**机器读数**
+
+| 环境 | 用例 | 读数 |
+|---|---|---|
+| Windows 本机 | `TestEchoChaos -count=10` | 10/10 PASS，46.4s（≈4.6s/次，Windows 逐进程回收慢，已知） |
+| Windows 本机 | 门禁等价跑（HEAD `4211c48`） | gofmt/vet（宿主+sdk+12 插件）/依赖方向/版本单一源/SDK 外部/examples/scaffold/release dryrun/sqlite 54 PASS/http 13 PASS 全过；被跟踪文件零改动 |
+| Windows 本机 | `echo hello` ×10（信封 `metrics.duration_ms`） | 均值 **332.5ms**，min 268 / max 491（该机整体慢，固定 +10ms 落在噪声内） |
+| 云主机 Linux | `ci-go-test.sh -race ./...` | 10 个 internal 包全 ok，无 DATA RACE |
+| 云主机 Linux | `TestEchoChaos -count=30` | **30/30 PASS**，稳态 0.15–0.17s/次（首跑 5.42s 为编译预热） |
+| 云主机 Linux | `echo hello` ×12 | 均值 **40.9ms**，min 39 / max 43（抖动 <5ms，排空窗口是常量） |
+| 云主机 Linux | 真后端 e2e | PG 25/0/2 SKIP、MySQL 25/0/2 SKIP、Mongo 28/0/3 SKIP（首跑 22 条 FAIL 是我方 DSN 漏写库名，插件判错正确；补库名后全绿）、http 14/0/0、schema-cap 16/0/0（信封 1,045,432 B / 保留 161 表）、`acceptance-db.sh sqlite` 54/0/0 |
+| 云主机 Linux | 干净 home `/tmp/acc-6f55a794` | `loom doctor` + `loom audit verify`：`valid:true`，12 次调用 48 条记录 balanced |
+| CI run `49300642489`（commit `4211c48`） | **17/17 job** | 全 success；三平台 build/test job 的第 25 步 `stdout chaos stress (ADR-006 / ADR-124)`（`TestEchoChaos -count=10`）在 **ubuntu / macos / windows 各 10/10** |
+| CI macos job 重跑 `151716299745` | 同一 job 第二次 | success（macOS 累计 10+10） |
+| CI run `49315547023`（commit `e6360a9`，含脚本补丁） | **17/17 job** | 全 success；第 25 步 chaos stress 三平台各 success（macOS 累计 **30/30**）；`release dryrun (linux/windows)` 在改动脚本后仍 success（相对路径行为不变） |
+
+**第三轮：同一条修复的对抗调度复验 + 跨插件信封纯净扫描（commit `e6360a9`）**
+
+| 项 | 读法 | 读数 |
+|---|---|---|
+| 长跑 | 云主机 `TestEchoChaos -count=100` | **100/100**，稳态 0.150–0.190s/次 |
+| 对抗调度 | `GOMAXPROCS=1` / `GOMAXPROCS=2` 各 `-count=30` | **30/30 · 30/30**，稳态 0.150–0.180s（单 P 上两段 `io.Copy` 更难抢时间片，仍无丢字节） |
+| `-race` 交叉 | `go test -race ./internal/cli -run TestEchoChaos -count=5` | **5/5**，无 DATA RACE |
+| 脚本补丁在 Linux 侧 | 相对 `dist3/rel` 与 POSIX 绝对 `/tmp/loomrel` 各打包 + smoke | 四次全 exit 0；宿主 15,618,210 B、12 插件、哈希逐字相符（两包 sha256 不同=二进制不可复现，非行为差） |
+| 跨插件信封纯净（I1） | 云主机：12 插件 **42 个能力**各调一次 | **42/42 合规**：stdout 恰一行、合法 JSON、`exit_code`==进程码、`error.code` 在枚举内；无第二行 |
+| 同上（Windows 本机） | 干净 home 装 12 插件（sdk 0.3.0 握手）；无参 `loom schema` 的 `result.services` = **25 个不同能力名**（同能力多插件按字典序取主来源、其余进 `plugins` 变体）；逐插件 `schema plugin <ref>` 与磁盘 manifest 对账 **42 = 42**；真实目标调用 10 次 + 无服务端插件的宿主侧拒绝 8 次 | **0 违规**：成功 7 / `SERVICE_NOT_AVAILABLE` 2（cache 演示驱动按设计）/ `UNKNOWN_INSTANCE` 8；stderr 全 0 字节；`schema` 单次 253–833ms、单行、exit 0 |
+| 透传保真 | Windows：sqlite 写入 `你好🔥\` 后取回 | 逐字相等，反斜杠 1 个未丢失未翻倍，stdout 一行 |
+| 未知命令/实例/能力 | Windows：`nosuchcmd` / `db qery` / `echo`（缺参）/ `db query --instance nope` | 单行信封；`BAD_ARGUMENT`×3 + `UNKNOWN_INSTANCE`×1，无新造类目；绑定前的 `instance` 为空串、未知实例带尝试名（与 docs/03 一致） |
+| 审计链串行使用 | Windows 干净 home：20 次混合调用（13 成 / 7 败）后 `audit verify` | `valid:true`，records 72、配对 36/36、`balanced:true`、bad_line 0 |
+| echo 耗时（第三轮） | 云主机 ×20 | 稳态 51–55ms（对第一轮 40.9ms 小幅上移，无数量级漂移；同机两轮之间波动，不归因排空） |
+
+**同轮抓到的第二个真缺陷（工具链，非产品）**：`scripts/release-package.sh` 的 `OUT` 与
+`scripts/release-smoke.sh` 的入参只认相对/POSIX 路径——Git-bash 下传 `D:\…` 时 `mkdir -p`
+建出一个叫 `D:\…` 的字面目录，GNU tar 把 `D:` 读成**远程主机**（`Cannot connect to D:`）。两处
+入口各加一层归一（`D:\x` → `/d/x`），**相对路径与 Git-bash 路径行为不变**（CI 走相对路径）。
+本机实测：`release-package.sh … windows amd64 'D:\…\dist3\pkgtest'` → 产物 + sha256 正常；
+`release-smoke.sh` 同一产物先用 `D:\…` 跑通（`release-smoke ok: … 插件 12 个`），再用相对
+路径复跑一遍同样 ok。
+
+**缺口（如实标注，不假称已修）**：
+- 云主机无 sftp/sshd、无 redis-server、无 Kafka/MQTT、无 Oracle 镜像：`acceptance-file.sh`、
+  `acceptance-db.sh redis`、mq、oracle 这几档**未在本轮本机验**（CI 侧由 `e2e sftp`、
+  `e2e real brokers`、`e2e mq security`、`e2e oracle`、`e2e real backends` 覆盖且全绿）。
+- 云主机缺「低权限/错口令第二账号」与 Mongo failpoint 管理账号：`AUTHORIZATION_FAILED(7)`、
+  认证失败 `(5)`、`TIMEOUT(6)` 这三类格子在 VM 上无证据（CI 里由临时容器建账号后覆盖）。
+- 本机未跑 `govulncheck` 与 fuzz smoke（CI 的 lint / fuzz-smoke job 覆盖且全绿）。
+- 本机 `proxy.golang.org` 不可达（`goproxy.cn` 可达）：`check-sdk-external.sh local`、
+  scaffold 的 `go mod tidy` 在默认代理下受阻，换镜像后全过；CI 不受影响。
+- 本机 `C:\Program Files\Go` 是 1.26.4，低于 sdk 的 1.26.11，靠 toolchain 自动切换（需联网取
+  `1.26.11/1.26.12`）；CI 按 `go.mod` 装工具链，不受影响。
