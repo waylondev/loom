@@ -453,6 +453,24 @@ instances:
 	}
 }
 
+// TestEmptyArrayAdviceMatchesSchema 钉住"空数组建议"与声明一致（ADR-123）。
+//
+// `--documents ”` 此前一律劝"要表达空数组请显式写 []"，可 documents 声明了
+// minItems: 1——agent 照这句改成 `[]` 会被同一个宿主再拒一次，提示把人推进死循环。
+// 判据：minItems≥1 的参数不许出现"写 []"的劝告；没有 minItems 的参数（pipeline）
+// 才保留"要全表请显式写 []"，因为 `[]` 在它那里确实合法。
+func TestEmptyArrayAdviceMatchesSchema(t *testing.T) {
+	documents := map[string]any{"type": "array", "minItems": float64(1)}
+	if msg := emptyArrayMsg("documents", documents); strings.Contains(msg, "显式写 []") ||
+		!strings.Contains(msg, "不接受空数组") {
+		t.Fatalf("minItems=1 的参数不该劝人写 []: %q", msg)
+	}
+	pipeline := map[string]any{"type": "array"}
+	if msg := emptyArrayMsg("pipeline", pipeline); !strings.Contains(msg, "显式写 []") {
+		t.Fatalf("未声明 minItems 的参数应保留 [] 建议: %q", msg)
+	}
+}
+
 // ---- db-redis E2E（真实协议：db-redis 插件 + miniredis 内存后端） ----
 // buildDBRedis 安装 db-redis 插件（共享构建 → home/plugins）。
 func buildDBRedis(t *testing.T, home string) string {

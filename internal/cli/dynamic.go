@@ -672,6 +672,19 @@ func explicitEmptyValue(fl string) bool {
 	return false
 }
 
+// emptyArrayMsg 是"空数组"类报错的文案，必须和该参数**自己的**声明一致（ADR-123）。
+//
+// 此前一律劝"要表达空数组请显式写 []"，可 documents 声明了 minItems: 1——agent
+// 照这句改成 `[]` 会被同一个宿主再拒一次（"至少要 1 个元素…"），提示把人推进
+// 死循环。参数不接受空数组时，就该直说"至少给 N 个元素"。
+func emptyArrayMsg(fl string, prop map[string]any) string {
+	if mi, ok := numberValue(prop["minItems"]); ok && mi >= 1 {
+		return fmt.Sprintf("--%s: 不能为空，也不接受空数组（minItems %d）；至少给 %d 个元素",
+			fl, int(mi), int(mi))
+	}
+	return "--" + fl + ": 数组元素不能为空；要表达空数组请显式写 []"
+}
+
 // expandJSONArrayFlag 让"元素是 JSON 对象的数组入参"同时接受两种写法（ADR-117）：
 //
 //	--documents '{"x":1}' --documents '{"x":2}'   // 重复 flag（逐元素）
@@ -1171,8 +1184,7 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				// "明确要空数组"（空管道 = 全表，合法）。展开后已无从区分，只能从
 				// 原始参数形态上看（ADR-119）。
 				if explicitEmptyValue(fl) {
-					envelope.Emit(argFail(s, cmd, eff,
-						"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []", argFailOpts{given: "--" + fl}))
+					envelope.Emit(argFail(s, cmd, eff, emptyArrayMsg(fl, prop), argFailOpts{given: "--" + fl}))
 					return nil
 				}
 				var raw []string
@@ -1199,8 +1211,7 @@ func (spec *capabilitySpec) run(cmd *cobra.Command) error {
 				// 无关的话（ADR-119）。要表达空数组请写 []，两种"空"分开说。
 				for _, e := range raw {
 					if strings.TrimSpace(e) == "" {
-						envelope.Emit(argFail(s, cmd, eff,
-							"--"+fl+": 数组元素不能为空；要表达空数组请显式写 []",
+						envelope.Emit(argFail(s, cmd, eff, emptyArrayMsg(fl, prop),
 							argFailOpts{given: "--" + fl}))
 						return nil
 					}

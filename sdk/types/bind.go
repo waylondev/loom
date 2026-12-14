@@ -117,12 +117,12 @@ func BindArgs(v any) ([]any, error) {
 			f, err := t.Float64()
 			if err != nil {
 				return nil, E(ErrBadArgument,
-					fmt.Sprintf("params[%d] 的数值 %s 无法解析", i, t.String()))
+					fmt.Sprintf("--params 的 params[%d] 数值 %s 无法解析", i, t.String()))
 			}
 			out[i] = f
 		case []any:
 			return nil, E(ErrBadArgument,
-				fmt.Sprintf("params[%d] 是嵌套数组：只绑定标量（string/number/boolean/null）与"+
+				fmt.Sprintf("--params 的 params[%d] 是嵌套数组：只绑定标量（string/number/boolean/null）与"+
 					"二进制 %q；需要传数组/文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i, B64Key))
 		case map[string]any:
 			// 唯一接受的对象形态是二进制：键集合必须恰好是 {"$b64": string}。
@@ -132,7 +132,7 @@ func BindArgs(v any) ([]any, error) {
 					b, err := base64.StdEncoding.DecodeString(enc)
 					if err != nil {
 						return nil, E(ErrBadArgument,
-							fmt.Sprintf("params[%d][%q] 不是合法 base64（RFC 4648 标准表，带 padding）: %s",
+							fmt.Sprintf("--params 的 params[%d][%q] 不是合法 base64（RFC 4648 标准表，带 padding）: %s",
 								i, B64Key, err.Error()))
 					}
 					out[i] = b
@@ -140,11 +140,11 @@ func BindArgs(v any) ([]any, error) {
 				}
 			}
 			return nil, E(ErrBadArgument,
-				fmt.Sprintf("params[%d] 是嵌套对象：只绑定标量（string/number/boolean/null）；"+
+				fmt.Sprintf("--params 的 params[%d] 是嵌套对象：只绑定标量（string/number/boolean/null）；"+
 					"二进制用 {\"%s\":\"<base64>\"}；需要传文档字面量时，请自行序列化成字符串并让 SQL 侧做转换", i, B64Key))
 		default:
 			return nil, E(ErrBadArgument,
-				fmt.Sprintf("params[%d] 的类型 %T 不受支持", i, el))
+				fmt.Sprintf("--params 的 params[%d] 类型 %T 不受支持", i, el))
 		}
 	}
 	return out, nil

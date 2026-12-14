@@ -559,8 +559,10 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > （约 0ms），**不会**被你设的 `--timeout` 吞成 `TIMEOUT/6`——反过来，看到 `TIMEOUT` 就该调
 > `--timeout`，看到 `BAD_ARGUMENT` 就该改参数，两者不再互相冒充。`required` 项给了空串
 > （`--sql ''`）同样按"没给"处理。数组入参里出现**空元素**（`--documents ''`、`--pipeline ''`）
-> 回「数组元素不能为空；要表达空数组请显式写 []」——"空管道 = 全表"这种语义必须靠显式 `[]`
-> 表达，不靠"传了个空串"。
+> 的文案**跟着该参数自己的声明走（ADR-123）**：声明了 `minItems: 1` 的参数（`documents`）回
+> 「不能为空，也不接受空数组（minItems N）；至少给 N 个元素」——不会再劝你去写 `[]`，因为
+> 那里的 `[]` 会被同一条 `minItems` 再拒一次；没有 `minItems` 的参数（`pipeline`）才回
+> 「要表达空数组请显式写 []」。"空管道 = 全表"这种语义必须靠显式 `[]` 表达，不靠"传了个空串"。
 >
 > **`expected.flags` 只有一个口径（ADR-119）**：无论"给了兄弟插件的参数"还是"未知 flag"，
 > `expected.flags` 都是**本命令的完整 flag 表**——本地 + 继承、带 `--` 前缀、去重、按名排序
@@ -595,11 +597,12 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 > 并带 `hint`、`expected.flags`、`expected.instance_flags`、`given`。声明缺席的入参不做形状校验
 > （宿主不猜）。
 
-> **显式空值不等于"没给"（ADR-122）**：`--filter ''`、`--filter ' '`、mongo 的
-> `--documents ''`/`'   '` 都是 `BAD_ARGUMENT/2`（0–1ms），文案 `--<flag>: 不能为空；无条件请显式
-> 写 {}`。"省略 = 不限"不变；变的是"调用方显式写了一个空的"——此前读路径上空串等价于无条件
-> （**返回全表**），写路径上却被拒，同一种写法两副处置。`--params ''` 例外：它排在被绑定的 SQL
-> 之后按位置对应，空串与省略都是"不绑定"，没有放大风险，故不拒。
+> **显式空值不等于"没给"（ADR-122）**：`--filter ''`、`--filter ' '`、`--sort ''`、
+> `--projection ''` 都是 `BAD_ARGUMENT/2`（0–2ms），文案 `--<flag>: 不能为空；无条件请显式
+> 写 {}`。mongo `--documents ''`/`'   '` 同属"显式空值"，但它是数组且声明了 `minItems: 1`，
+> 文案按那条声明走（ADR-123，见上）。"省略 = 不限"不变；变的是"调用方显式写了一个空的"——
+> 此前读路径上空串等价于无条件（**返回全表**），写路径上却被拒，同一种写法两副处置。`--params ''`
+> 例外：它排在被绑定的 SQL 之后按位置对应，空串与省略都是"不绑定"，没有放大风险，故不拒。
 
 > **`expected.flags` 与 `expected.instance_flags` 两个字段（ADR-120）**：
 > - `expected.flags`：本命令的**完整** command 面（本地 + 继承、带 `--`、排序、去重）——

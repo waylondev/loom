@@ -63,6 +63,11 @@ func TestBindArgs(t *testing.T) {
 		if !strings.Contains(pe.Message, c.want) {
 			t.Fatalf("%s: 文案 %q 不含 %q", c.name, pe.Message, c.want)
 		}
+		// 元素级错的 message 必须以 `--params ` 开头（ADR-123）：这些错来自插件侧、
+		// 宿主不会再包一层，没有前缀的话 agent 只看到 "params[0] …" 认不出是哪个 flag。
+		if !strings.HasPrefix(pe.Message, "--params ") {
+			t.Fatalf("%s: 文案 %q 缺 --params 前缀", c.name, pe.Message)
+		}
 	}
 }
 

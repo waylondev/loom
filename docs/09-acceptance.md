@@ -3462,3 +3462,30 @@ flag 取值解析失败
 解读：审计锁等待有 3s 上限，超时即"跳过本条"（ADR-112，且 `warnings`/`audit.healthy` 可见）。网络挂载上的 `flock`+追加延迟远高于本地盘，所以**同一套宿主逻辑**在网络盘上丢记录、在本地盘上一条不丢。早期"150 并发约 48%"是在网络盘上测的，不能读成"loom 自身丢账"——docs/03 已按此改写，两处数字分开标注。
 
 **结论**：0.5.21 的 P0 与三条残留全部通过复测；第 1022 行那条坏行修不回历史，复验始终用干净 home。
+### 8.88 0.5.22：空数组提示跟声明走 + `--params` 元素错带前缀（2026-12-14，Windows + VM）
+
+**改动**：宿主 `emptyArrayMsg` 让"空数组"文案按该参数自己的 `minItems` 分岔（ADR-123）；
+`sdk/types/bind.go` 元素级 5 处 message 加 `--params ` 前缀；`sdk/types/bind_test.go` 的
+bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/cli/cli_test.go`
+新增 `TestEmptyArrayAdviceMatchesSchema`（`minItems≥1` 不许出现"写 []"，无 `minItems` 必须保留）。
+
+**Windows 读数**（`%TEMP%\hC2`，`dist2\loom.exe` 0.5.22，`dist2\home\plugins`；`metrics.duration_ms`）：
+
+| 用例 | 读数 |
+|---|---|
+| `--documents ''` | `BAD_ARGUMENT/2` **0ms**，「--documents: 不能为空，也不接受空数组（minItems 1）；至少给 1 个元素」，hint + `flags`16 + `instance_flags`7 + `given` |
+| `--documents '   '` | 同上，0ms（两处触发点共用 `emptyArrayMsg`） |
+| `--documents '[]'` | `BAD_ARGUMENT/2` **1ms**，「--documents 至少要 1 个元素（minItems 声明），收到 0 个」——**两条不再互相打脸**：`''` 不再劝人写 `[]` |
+| `--pipeline ''` / `'   '` | `BAD_ARGUMENT/2` 0ms，「--pipeline: 数组元素不能为空；要表达空数组请显式写 []」，hint + `flags`12 + `instance_flags`5（`pipeline` 无 `minItems`，`[]` 确实合法，建议保留） |
+| `--params '[{"a":1}]'` | `BAD_ARGUMENT/2`（插件侧，1.3s 墙钟）「--params 的 params[0] 是嵌套对象：只绑定标量…；二进制用 {"$b64":"<base64>"}；需要传文档字面量时，请自行序列化成字符串…」——前缀到位，**无 hint**（见下"缺口"） |
+| 回归 | mongo/PG 截断 warning、`--filter ''` 同文案、`--pipeline '[]'` 全表、`minItems`/`required` 0ms 拒，均未回退 |
+
+**VM 读数**：见 §8.89（等 VM 侧真机复验后填写，不预填读数）。
+
+**缺口（如实标注，不假称已修）**：
+- 插件侧元素级错**仍无 hint / `expected`**——`types.PluginError` 没有 `Hint` 字段，加字段＝改
+  传输契约；本轮只补 message 前缀，修法写在 message 里（ADR-123 否决方案一节）。
+- `--documents '[]'` 的 minItems 文案不带 `expected.given`（handler 只回文案），与 `''` 那条
+  的 `given` 不完全对称，属已知不对称，未改。
+- 两条产品取舍仍待拍板：detail 200 字节（=66 汉字）截断单位；网络盘审计 30–45% 采样是否加
+  锁等待退避重试。

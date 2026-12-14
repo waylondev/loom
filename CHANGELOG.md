@@ -1,3 +1,10 @@
+## 0.5.22 — 2026-12-14
+
+- **"空数组"提示跟该参数自己的声明走（ADR-123，宿主）**：`--documents ''` / `'   '` 此前一律劝「要表达空数组请显式写 []」，可 `documents` 声明了 `minItems: 1`——agent 照这句改成 `--documents '[]'` 会被**同一个宿主**再拒一次（「至少要 1 个元素（minItems 声明），收到 0 个」），提示把人推进死循环。现在文案按 `minItems` 分岔：`minItems ≥ 1` → 「--documents: 不能为空，也不接受空数组（minItems N）；至少给 N 个元素」；没有 `minItems` 的（`pipeline`）才保留「要表达空数组请显式写 []」——那里的 `[]` 确实合法（= 全表）。两处触发点（`--f=`/`--f ''` 与"展开了但元素是空串"）共用 `emptyArrayMsg`。
+- **插件侧元素级错自带 `--params` 前缀（ADR-123，SDK）**：`--params '[{"a":1}]'` 此前只回「params[0] 是嵌套对象……」，没有主语，agent 认不出是哪个 flag。现在五处元素级 message（数值无法解析、嵌套数组、嵌套对象、`$b64` 非法、类型不支持）都以 `--params ` 开头，并把修法写进同一句（二进制用 `{"$b64":"<base64>"}`，文档字面量请自行序列化成字符串）。**仍无 hint**：`types.PluginError` 没有 `Hint` 字段，加字段＝改传输契约，本轮不做（ADR-123 记录取舍）。
+- 测试：`sdk/types/bind_test.go` 的 bad 用例循环新增 `HasPrefix(pe.Message, "--params ")`；`internal/cli` 新增 `TestEmptyArrayAdviceMatchesSchema`（`minItems ≥ 1` 的参数不许出现"写 []"，无 `minItems` 的必须保留）。
+- 插件版本不 bump：能力、参数、声明一律未变，变的只是错误文本的**主语**，由 SDK 单点供给、五个驱动共用。
+- **已知缺口（不假称已修）**：插件侧语义 `BAD_ARGUMENT` 仍无 hint；`--documents '[]'` 的 minItems 文案不带 `expected.given`；detail 200 字节截断单位、网络盘审计采样是否加退避重试两条待拍板。
 ## 0.5.21 — 2026-12-14
 
 - **审计链不再因中文 detail 截断自毁（ADR-121，宿主 P0）**：`sanitize` 此前用 `detail[:200]` 按**字节**切，切在多字节字符中间产出非法 UTF-8；`encoding/json` 写盘时把坏字节转义成 `\ufffd`（6 字节），校验时解码成真正的 U+FFFD 再输出 `EF BF BD`（3 字节）——同一事实两串字节，**哈希必对不上**。干净 home 上一条 64 汉字 SQL 就能让链第 3 行断掉、`audit verify` 从此对整份文件报 `GENERIC/1`，不可自愈。现在按 rune 边界截断（`truncBytes` + `strings.ToValidUTF8` 兜底），上限仍是 200 字节。
