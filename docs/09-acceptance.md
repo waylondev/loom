@@ -3437,3 +3437,28 @@ flag 取值解析失败
 | `pgdead query --sql 'select 1' --timeout 2s` | `CONNECT_FAILED/5`、35ms（PG 快速失败，不是超时；0.5.20 的"合法参数不误拦"仍成立） |
 
 **部署事实**：云主机 `/home/user/loom-056` 快进到 `7c12d03`，`./loom` 重建为 0.5.21 linux；`/home/user/loom-vm-056/plugins` 重建 `db-mongo 0.1.11`、`db-file 0.1.8`、`db-postgres 0.1.15`、`db-mysql 0.1.13`、`db-oracle 0.1.9`。PG 本轮重新拉起（`postgres -D /home/user/backends/data/pg -p 5433 -k /tmp`，需 `LD_LIBRARY_PATH=/home/user/backends/lib`）。
+
+### 8.87 0.5.21 复测确认 + 审计覆盖率的真实归因：是文件系统，不是宿主（2026-12-14）
+
+**复测读数为用户提供、本轮在 VM 侧复核（0.5.21 linux / Windows）**
+
+| 项 | 读数 |
+|---|---|
+| 截断边界扫描（62/63/64/65/66/67/68/100 个汉字，各一个干净 home） | **8/8 `valid:true`**；短中文、长 ASCII、含 `<>&` 的 detail 同样 `valid:true` |
+| 64 汉字最小复现 | 0.5.20 `line 1/3 hash mismatch`；0.5.21 `valid:true`、`records:2`、detail **199 字节**且合法 UTF-8 |
+| 并发（60 × 120 汉字 detail） | `records:120`、`attempt:60`/`result:60`、`bad_line:0`、`valid:true` |
+| 并发（100 × 短 detail） | `records:200`、`balanced:true`、0 跳过 |
+| doctor 链校验 | 带坏行 home（line 1022）：`ok:false`、`chain{valid:false,records:1022,bad_line:1022}`，detail 含"换干净 home"建议 |
+| 残留三条 | `--params '{}'` 死 DSN 0ms `BAD_ARGUMENT`（前缀 + hint + flags16 + instance_flags4 + given）、`--params '[1]'` 死 DSN → `CONNECT_FAILED/5`（惰性连接成立）、`--filter ''`/`' '`/`--sort ''`/`--projection ''` 同一句（活 mongo 1–3ms / 死 0ms）、`--params ''` 例外放行、`--max-rows abc` 的 `instance:""` 实测确认 |
+| 回归 | 类型错 1ms、`--pipeline ''` 0ms、`minItems` 0ms、`--documents '[{…},{…}]'` → `affected:2`、`--pipeline '[]'` 全表、mongo/PG 截断 warning 全在 |
+
+**新读数：审计覆盖率是文件系统属性（本机独立复现，同一批 100 并发、同一份 config、同一插件目录）**
+
+| home 所在 | `audit verify` | 结论 |
+|---|---|---|
+| `/tmp/hTmpC`（`overlay`，本地盘） | `records:200`、`attempt:100`/`result:100`、`balanced:true`、`valid:true` | **0 跳过** |
+| `/home/user/hNetC`（`fs-…` 型网络挂载） | `records:177`、`attempt:89`/`result:88`、`balanced:false`、`valid:true` | 约 **11 条整对没落**（≈88.5% 覆盖） |
+
+解读：审计锁等待有 3s 上限，超时即"跳过本条"（ADR-112，且 `warnings`/`audit.healthy` 可见）。网络挂载上的 `flock`+追加延迟远高于本地盘，所以**同一套宿主逻辑**在网络盘上丢记录、在本地盘上一条不丢。早期"150 并发约 48%"是在网络盘上测的，不能读成"loom 自身丢账"——docs/03 已按此改写，两处数字分开标注。
+
+**结论**：0.5.21 的 P0 与三条残留全部通过复测；第 1022 行那条坏行修不回历史，复验始终用干净 home。

@@ -508,9 +508,13 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
   字节一致——否则链会自证损坏（`audit verify` 对整份文件报 `GENERIC/1 hash mismatch`，
   且不可自愈）。`doctor` 的 audit 项把"链能否校验"一并纳入判定：`chain{valid,records,bad_line}`
   给出读数，`valid:false` 时 `ok:false`。
-- **审计是采样，不是账本**（ADR-114）：锁争用极端时（150 并发实测覆盖率约 48%）审计只保证
-  "尽力而为、且缺口可见"。按审计做用量/计费统计会系统性偏低；账本级数字请取目标系统自己的
-  计数（`affected`、`total_changes()`、`CommandComplete`）。
+- **审计是采样，不是账本**（ADR-114）：锁争用极端时审计只保证"尽力而为、且缺口可见"。
+  按审计做用量/计费统计会系统性偏低；账本级数字请取目标系统自己的计数（`affected`、
+  `total_changes()`、`CommandComplete`）。
+  **掉多少主要取决于 home 所在的文件系统，不是宿主逻辑**（ADR-121 补充实测）：同一个
+  home、同一批调用，`overlay`（`/tmp` 这类本地盘）上 100 并发 = **200/200 记录、0 跳过**；
+  换成网络型挂载（`fs-…` 型 `/home/user`）同一批 = 177/200 记录（attempt 89 / result 88，
+  约 11 条整对没落）。早期那批"150 并发约 48%"是在网络盘上测的，不能读成"loom 自己丢账"。
 
 - **`--timeout` 是操作时限，不是进程时限**（ADR-113）：审计落盘不占窗口，且单条最多等 3s、
   两条最多 6s，加上 ≤2s 进程回收，**墙钟最多可超 `--timeout` 约 8s**。Agent 侧看门狗的余量要按
