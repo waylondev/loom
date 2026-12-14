@@ -246,7 +246,7 @@ type PairStats struct {
 // Balanced 报告窗口内是否每条记录都配对上了。
 func (p PairStats) Balanced() bool { return p.AttemptOnly == 0 && p.ResultOnly == 0 }
 
-// Pairing 统计"尝试事件 ↔ 结果事件"的配对（ADR-114）。
+// Pairing 统计"尝试事件 ↔ 结果事件"的配对（ADR-114 / ADR-115）。
 //
 // 链校验只证明"没被改过"，不证明"有 invoke 就有 invoke_result"。跳过是**逐条**发生的
 // （ADR-112）：invoke 落盘失败、结果随后也不写，就丢一对；invoke 成功而结果落盘失败，
@@ -264,9 +264,12 @@ func (s *Store) Pairing(since time.Time) (PairStats, error) {
 		return p, err
 	}
 	defer f.Close()
-	// 栈式配对：记录按写入顺序排列，一次调用的 invoke 必在它的 result 之前。
-	// 若出现"先结果后尝试"（跨进程乱序），把它记为 ResultOnly——不猜是哪一次调用的。
-	var open []bool // true = 写事件（写/非写两条序列互不配对）
+	// 栈式配对：记录按写入顺序排列，一次调用的 attempt 必在它的 result 之前。
+	// **读/写各一条独立未闭合计数**（ADR-115）：并发下读结果会紧跟在写 attempt 后面，
+	// 只有一条带标记的栈时"读结果撞上写 attempt"会被判成 ResultOnly，对面那条 write_invoke
+	// 又永远留在栈里变成 AttemptOnly——一次错配在两侧各记一笔（40 写+40 读实测假缺口 55+55）。
+	// 分两条序列后，读结果只回填读 attempt，写结果只回填写 attempt。
+	var openRead, openWrite int
 	dec := json.NewDecoder(f)
 	for {
 		var r Record
@@ -280,29 +283,44 @@ func (s *Store) Pairing(since time.Time) (PairStats, error) {
 			continue
 		}
 		switch r.Event {
-		case EventInvoke, EventWriteInvoke:
+		case EventInvoke:
 			p.Attempt++
-			open = append(open, r.Event == EventWriteInvoke)
-		case EventInvokeResult, EventWriteResult:
+			openRead++
+		case EventWriteInvoke:
+			p.Attempt++
+			openWrite++
+		case EventInvokeResult:
 			p.Result++
-			want := r.Event == EventWriteResult
-			if n := len(open); n > 0 && open[n-1] == want {
-				open = open[:n-1]
+			if openRead > 0 {
+				openRead--
+			} else {
+				p.ResultOnly++
+			}
+		case EventWriteResult:
+			p.Result++
+			if openWrite > 0 {
+				openWrite--
 			} else {
 				p.ResultOnly++
 			}
 		}
 	}
-	p.AttemptOnly = len(open)
+	p.AttemptOnly = openRead + openWrite
 	return p, nil
 }
 
 // Verify 校验整条哈希链；返回 (记录数, 坏记录行号, 错误)。
+//
+// **文件不存在 = 空链 valid**（ADR-115）：新装机 / CI 首跑还没写过审计，不是"链断了"。
+// 0 字节文件本来就是这个口径，两者必须一致。
 func (s *Store) Verify() (int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
 		return 0, 0, err
 	}
 	defer f.Close()

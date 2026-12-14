@@ -482,14 +482,19 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
   SDK 版本与宿主常量真的不一致"。握手 RPC 因 ctx 到期/取消而失败时，错误原样透传为
   `TIMEOUT/6` / `CANCELLED`，信封带 hint 与 `expected.timeout`；message 仍是
   `rpc call SdkVersion cancelled…`，不加 `sdk version handshake failed` 前缀。
-- **审计配对是第二条不变式，逐条算、分方向**（ADR-114）：链 `valid:true` 只表示"记录没被改过"。
-  一次调用应产生 `invoke` + `invoke_result` 一对（写路径是 `write_invoke` + `write_result`，
-  两条序列互不配对）。配对按**记录顺序**做栈式判定，输出
-  `pairing{attempt,result,attempt_only,result_only,balanced}`：`attempt_only` = 调用发生了但结局
-  没记上（下游会少算），`result_only` = 有结局没有尝试（正常路径不应出现）。**不要**用
-  `attempt - result` 之类的净差做方向判断——历史欠账会把新账吃掉。
-  `audit verify --since <2h|RFC3339>` 只统计窗口内的记录（链校验仍覆盖整份文件）；
+- **审计配对是第二条不变式，逐条算、分方向**（ADR-114/115）：链 `valid:true` 只表示"记录没被改过"。
+  一次读调用产生 `invoke` + `invoke_result`，一次写调用产生 `write_invoke` + `write_result`；
+  **读写各一条独立未闭合序列**（读结果只回填读 attempt，写结果只回填写 attempt），因此读写
+  混跑不会互相错配。输出 `pairing{attempt,result,attempt_only,result_only,balanced}`：
+  `attempt_only` = 调用发生了但结局没记上（下游会少算），`result_only` = 有结局没有尝试
+  （正常路径不应出现）。**不要**用 `attempt - result` 之类的净差做方向判断——历史欠账会把新账吃掉。
+  `audit verify --since <2h|RFC3339>` 只统计窗口内的记录（链校验仍覆盖整份文件），此时额外给
+  `records_in_window`（窗口内 attempt+result）；`records` 始终是整份文件的行数。
+  `--since` 后不给值（空串）与 `0s`/`-1h`/自然语言同样回 `BAD_ARGUMENT/2`，文案只有一条。
   `doctor` 的 `audit.pairing` 按最近 24h 判 `ok`，`audit.pairing_all` 只是历史总量读数。
+- **没有 `audit.jsonl` = 空链 valid**（ADR-115）：`audit verify` 在文件不存在时返回
+  `records:0 / valid:true / pairing 全 0`，与 0 字节文件、`audit list`、`doctor` 一致；
+  "还没写过审计"不是"链断了"，真断链仍报 `GENERIC/1`。
 - **审计是采样，不是账本**（ADR-114）：锁争用极端时（150 并发实测覆盖率约 48%）审计只保证
   "尽力而为、且缺口可见"。按审计做用量/计费统计会系统性偏低；账本级数字请取目标系统自己的
   计数（`affected`、`total_changes()`、`CommandComplete`）。
@@ -500,6 +505,7 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 - **stderr 不属于信封契约**（ADR-113）：stdout 只允许一行信封（I1）；stderr 可能含 go-plugin /
   yamux 的内部噪声（高并发下偶发 `broken pipe`、`stream closed`）。消费方**不要**用 `2>&1`
   合并流判断信封合法性，只看 stdout。
+
 
 
 

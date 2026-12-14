@@ -3116,3 +3116,29 @@ stderr 可能含 go-plugin/yamux 噪声，stdout 才是信封契约。
 
 **门禁**：`go vet ./...`、`go test ./...` 全绿；新增 `TestPairingIsPerRecordNotNetDifference`、
 `TestPairingSeparatesWriteAndRead`、`TestPairingSinceWindow`、`TestParseSince`。
+
+### 8.79 复测第九轮：读写混跑配对、空审计口径、--since 边界（ADR-115，0.5.15，2026-12-14）
+
+复测环境：Windows 本地（隔离 home + `db-file` 夹具，写/读真实并发）+ 云主机 hpvs_fs。
+
+| 用例 | 0.5.14 | 0.5.15 |
+| --- | --- | --- |
+| 10 写 + 10 读并发（全部 ok） | `attempt_only:5 / result_only:5 / balanced:false` | `attempt_only:0 / result_only:0 / balanced:true`（21 对，含建表那一次） |
+| 40 写 + 40 读并发 | `55 / 55 / false` | `0 / 0 / true`（81 对，`doctor` 亦 `ok:true`） |
+| 纯读 40 / 纯写 40 / 顺序交替 | balanced | balanced（不回归） |
+| 无 `audit.jsonl` 的 `audit verify` | `GENERIC/1`「chain broken」 | `records:0 / valid:true / pairing 全 0`，与 `doctor`/`audit list`/0 字节一致 |
+| `--since ""` | 静默返回全量 | `BAD_ARGUMENT/2`（与 `0s`/`-1h`/自然语言同码） |
+| 非法 `--since` 文案 | 两套模板（`2H` vs `-1h`） | 一条：`--since 需要一个正值：…` |
+| 带 `--since` 的记录数 | 只有 `records`（全文件） | 额外 `records_in_window`（窗口内 attempt+result） |
+
+**判定口径**：读写两条独立序列，混跑不得产生假缺口；空审计 = 空链 valid（不是断链）；
+`--since` 的"没给值"与"给了非法值"同码同文案；同信封里两个记录数各有名字。
+
+**缺口**：150 并发约 44–48% 的审计缺失仍是已声明的采样特性（ADR-114/115），不是新缺陷。
+Oracle 无实例；PG/MySQL/Mongo/Kafka/MQTT 仍只在云主机验；长稳压测、进程被 kill 后的清理、
+SFTP 配 root 的越界保护未覆盖。R-1/R-2/R-3、`--max-bytes` 默认不限、Oracle `db.query` 缺
+`max_bytes` 且 main.go:280 注释文不对码仍未动。
+
+**门禁**：`go vet ./...`、`go test ./...` 全绿；新增 `TestPairingInterleavedWriteReadIsBalanced`、
+`TestVerifyMissingFileIsEmptyChain`、`TestAuditVerifyEmptyHomeAndEmptySince`，`TestParseSince`
+补 `2H` 与统一文案断言。

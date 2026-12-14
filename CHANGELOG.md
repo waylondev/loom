@@ -1,4 +1,10 @@
 
+## 0.5.15 — 2026-12-14
+
+- **读写混跑不再产生假配对缺口（ADR-115，宿主）**：0.5.14 只有一条带 kind 标记的栈，读结果撞上未闭合的写 attempt 时会判 `result_only`，对面 `write_invoke` 又留在栈里成 `attempt_only`——10 写+10 读并发报 5+5，40+40 报 55+55（全部调用 ok）。现在读/写各一条未闭合计数（`invoke_result` 只回填读、`write_result` 只回填写），10+10、40+40 实测均 `balanced`。
+- **没有 `audit.jsonl` 不再报"链断了"（ADR-115，宿主）**：`audit.Store.Verify()` 对 `os.IsNotExist` 返回空链 valid（`records:0`），与 0 字节文件、`audit list`、`doctor` 口径一致；新装机/CI 首跑不再红。
+- **`--since` 边界收紧（ADR-115，宿主）**：显式传空串与 `0s`/`-1h`/自然语言同样回 `BAD_ARGUMENT/2`（此前空串静默当"无窗口"）；非法值收敛成一条文案模板。
+- **窗口记录数显式化（ADR-115，宿主）**：带 `--since` 时信封额外给 `records_in_window`（窗口内 attempt+result），`records` 保持整份文件行数。
 ## 0.5.14 — 2026-12-13
 
 - **审计配对改成逐条栈式判定（ADR-114，宿主）**：0.5.13 的 `unpaired` 是净差 `|attempt-result|`，历史欠账会把新账吃掉（旧账 result 多 57 条时，新增 25 条"有尝试无结果"反而让读数变小、方向指反）。现在按记录顺序做栈式配对、写/非写两条序列互不配对，输出 `attempt/result/attempt_only/result_only/balanced`。
@@ -956,6 +962,7 @@
 - 审计文件轮转未实现（docs/09 §7 #9）
 - 插件签名（分发完整性目前只到 SHA-256 基线）
 - 宿主与插件不承诺 `go install` 安装路径：对外分发是归档里的二进制；`go get` 只对 SDK 成立
+
 
 
 

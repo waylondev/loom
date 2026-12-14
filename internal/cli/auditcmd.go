@@ -46,12 +46,20 @@ func newAuditCmd() *cobra.Command {
 					"audit chain broken: "+verr.Error(), envelope.ExitGeneric, time.Since(start).Milliseconds()))
 				return nil
 			}
-			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-114）。
-			// --since 让"升级之后是否健康"脱离历史欠账：旧账不会被净差抵消，也不会让方向指反。
+			// 链 valid 只证明"没被改过"；配对数是另一条不变式（ADR-114/115）。
+			// --since 让"升级之后是否健康"脱离历史欠账。
 			var since time.Time
 			var sinceNote string
-			if raw := cmd.Flags().Lookup("since"); raw != nil && raw.Value.String() != "" {
-				s, serr := parseSince(raw.Value.String(), time.Now())
+			if cmd.Flags().Changed("since") {
+				raw := cmd.Flags().Lookup("since").Value.String()
+				// 显式传空串（`--since ""`）与 `--since 0s` 一样是误用：不能静默当"无窗口"。
+				if raw == "" {
+					envelope.Emit(envelope.Fail("audit.verify", "BAD_ARGUMENT",
+						"--since 需要一个值：正时长（如 2h/30m）或 RFC3339 时间（如 2026-12-13T00:00:00Z）",
+						envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+					return nil
+				}
+				s, serr := parseSince(raw, time.Now())
 				if serr != nil {
 					envelope.Emit(envelope.Fail("audit.verify", "BAD_ARGUMENT", serr.Error(),
 						envelope.ExitBadArgs, time.Since(start).Milliseconds()))
@@ -68,16 +76,20 @@ func newAuditCmd() *cobra.Command {
 				"result_only":  ps.ResultOnly,
 				"balanced":     ps.Balanced(),
 			}
-			if sinceNote != "" {
-				pairing["since"] = sinceNote
-			}
-			e := envelope.OK("audit.verify", "", "", map[string]any{
+			result := map[string]any{
 				"path":     auditPath,
-				"records":  count,
+				"records":  count, // 链校验范围：整份文件
 				"valid":    true,
 				"bad_line": badLine,
 				"pairing":  pairing,
-			}, time.Since(start).Milliseconds())
+			}
+			if sinceNote != "" {
+				pairing["since"] = sinceNote
+				// records 是整份文件（链的范围），窗口内的配对是另一个口径；
+				// 同信封里必须显式给出窗口内记录数，避免被读成"窗口内 records 条"。
+				result["records_in_window"] = ps.Attempt + ps.Result
+			}
+			e := envelope.OK("audit.verify", "", "", result, time.Since(start).Milliseconds())
 			if perr != nil {
 				e.Warnings = append(e.Warnings, "audit: pairing scan failed: "+perr.Error())
 			} else if !ps.Balanced() {
@@ -293,13 +305,13 @@ func readAuditTail(path string, limit int) ([]map[string]any, error) {
 func parseSince(v string, now time.Time) (time.Time, error) {
 	if d, err := time.ParseDuration(v); err == nil {
 		if d <= 0 {
-			return time.Time{}, fmt.Errorf("--since 必须是正的相对时长（如 1h/30m）或 RFC3339 时间，收到 %q", v)
+			return time.Time{}, fmt.Errorf("--since 需要一个正值：正时长（如 2h/30m）或 RFC3339 时间（如 2026-12-13T00:00:00Z），收到 %q", v)
 		}
 		return now.Add(-d), nil
 	}
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t, nil
 	}
-	return time.Time{}, fmt.Errorf("--since 不是合法的相对时长（如 1h）或 RFC3339 时间（如 2026-12-13T00:00:00Z），收到 %q", v)
+	// 只有一条文案模板：值不对（2H/昨天）与值不合法（0s/-1h）都由调用方从同一句话读懂。
+	return time.Time{}, fmt.Errorf("--since 需要一个正值：正时长（如 2h/30m）或 RFC3339 时间（如 2026-12-13T00:00:00Z），收到 %q", v)
 }
-

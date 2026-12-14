@@ -2336,3 +2336,43 @@ unpaired:25 / missing:result`——原稿"跳过 attempt 就跳过 result，因�
 
 **后果**：配对读数在任何历史背景下都能指出"新欠了多少、缺在哪个方向"；doctor 的红只代表
 最近 24h；`--timeout` 的算术三处一致；审计的采样性质不再被误读成账本。
+
+### ADR-115 复测第九轮：读写混跑不许假缺口，空审计不是断链（0.5.15，2026-12-14）
+
+**背景**：0.5.14 的栈式配对在**纯读/纯写**下正确，但读写混跑时两侧同时虚增：10 写 + 10 读并发
+（全部 ok）报 `attempt_only:5 / result_only:5`，40+40 报 55+55，`doctor` 直接 `ok:false`。
+根因是只有**一条带 kind 标记的栈**：读结果撞上未闭合的写 attempt 时，栈顶 kind 不匹配 →
+判 `result_only`；对面那条 `write_invoke` 永远留在栈里 → 判 `attempt_only`。一次错配在两侧各记一笔。
+docs/03 写的"两条序列互不配对"在实现里并没有两条序列。
+
+同一轮还有两处口径问题：
+
+- **没有 `audit.jsonl` 时 `audit verify` 报"链断了"**（`GENERIC/1`），而 `doctor` 说 ok、`audit list`
+  说 `records:[]`、0 字节文件也是 `valid`。新装机 / CI 首跑必然撞上。
+- **`--since ""` 静默当"无窗口"**，而 `0s` / `-1h` 都报 `BAD_ARGUMENT`；非法值还有两套文案模板。
+  带 `--since` 时 `records` 是全文件行数，与窗口内 `pairing` 同信封不同口径。
+
+**决定**：
+
+- **读写各一条未闭合计数**：`openRead` / `openWrite` 分开累加，`invoke_result` 只回填读、`write_result`
+  只回填写；`attempt_only = openRead + openWrite`。混跑时不再出现"读结果吞掉写 attempt"的错配。
+- **文件不存在 = 空链 valid**：`audit.Store.Verify()` 对 `os.IsNotExist` 返回 `(0,0,nil)`，与 0 字节文件
+  同口径——"还没写过审计"不是"链断了"。真断链仍按原错误报。
+- **`--since` 只认显式合法值**：只要 flag 出现过就必须给值；传空串 → `BAD_ARGUMENT/2`（与 `0s`/`-1h`/
+  自然语言同一错误码）；非法值**只有一条文案模板**（`--since 需要一个正值：正时长（如 2h/30m）或
+  RFC3339 时间…`）。
+- **窗口口径显式化**：带 `--since` 时额外给 `records_in_window`（= 窗口内 `attempt + result`），
+  `records` 保持"整份文件（链的范围）"，避免被读成"窗口内 records 条"。
+
+**被否决的方案**：
+
+- **按 kind 回填到最早的同类 attempt（FIFO）**：并发写入的落盘顺序不等于调用顺序，FIFO 会给出
+  假的"配对成功"，比"两侧各记一笔"更难发现。
+- **没有审计文件时让 verify 返回 warning + ok**：`ok:false` 会让 CI 首跑红；`ok:true` 假；
+  空链本来就是 `records:0 / valid:true` 的正确语义，不需要新状态。
+- **`--since ""` 当默认值处理**：显式传参却静默改变语义，正是 0.5.10 起在治的"看起来做了"。
+- **把 `records` 直接改成窗口内条数**：那个字段的既有语义是"链校验了多少条"；改语义会破坏
+  已有消费者，加字段比改字段诚实。
+
+**后果**：读写混跑（10+10、40+40）配对 balanced；空 home 的 `audit verify` 与 `doctor` / `audit list`
+口径一致；`--since` 的空值与非法值走同一条路、同一句话；同信封里的两个记录数各有名字。

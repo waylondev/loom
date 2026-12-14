@@ -747,4 +747,3 @@ func validateOutput(cmd *cobra.Command) error {
 	}
 	return fmt.Errorf("--output 本版本仅支持 json，收到 %q", v)
 }
-

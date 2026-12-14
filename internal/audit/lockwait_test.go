@@ -212,3 +212,57 @@ func TestPairingSinceWindow(t *testing.T) {
 		t.Fatalf("窗口内应完全平衡：%+v", recent)
 	}
 }
+
+// ADR-115：读写混合并发时，读结果不能去回填写 attempt——两条独立未闭合序列。
+func TestPairingInterleavedWriteReadIsBalanced(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	st, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 10 写 + 10 读并发后的落盘顺序：写 attempt、读 attempt 交错，
+	// 结果也交错到达（写结果紧跟读 attempt 之后等）。
+	for i := 0; i < 10; i++ {
+		if err := st.Log(EventWriteInvoke, "p", "db", "db.write", "w"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		if err := st.Log(EventInvoke, "p", "db", "db.query", "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 读结果先回来（撞在写 attempt 未闭合时）
+	for i := 0; i < 10; i++ {
+		if err := st.LogOutcome(EventInvokeResult, "p", "db", "db.query", "ok", 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		if err := st.LogOutcome(EventWriteResult, "p", "db", "db.write", "ok", 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps, err := st.Pairing(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.Attempt != 20 || ps.Result != 20 || !ps.Balanced() {
+		t.Fatalf("读写交错不该产生假缺口：%+v", ps)
+	}
+}
+
+// ADR-115：还没写过审计 = 空链 valid，不是"链断了"。
+func TestVerifyMissingFileIsEmptyChain(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "none.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, bad, err := st.Verify()
+	if err != nil {
+		t.Fatalf("文件不存在不该报错：%v", err)
+	}
+	if count != 0 || bad != 0 {
+		t.Fatalf("空链读数应为 0/0，得到 %d/%d", count, bad)
+	}
+}
