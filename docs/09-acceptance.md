@@ -3234,7 +3234,11 @@ Mongo :27018 / Redis 7.2.5 :6390，均为真实实例）。
 
 ### 8.83 0.5.19：参数错的类别与后端脱钩、`expected.flags` 统一、显式空值拒绝（ADR-119，2026-12-14）
 
-**复验路径口径（写死）**：`--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`。
+**复验路径口径（写死）**：`--home /home/user/loom-vm-056 --plugin-dir /home/user/loom-vm-056/plugins`；
+`/home/user/loom-056` 的工作树由本机构建（`./loom` + `plugins/`）。**另有一条同类地雷已排掉**：
+`/home/user/loom-056` 的 `origin` 曾指向 `/home/user/loom-056.bundle`（0.5.6 时代的旧 bundle），
+`git ls-remote origin` 会把 main 读成 `e4d25fb`（"0.5.6"）而不是 GitHub 上真实的 HEAD——已改回
+指向 GitHub 的 token URL；核对发布事实请直接 `git ls-remote <token-url> refs/heads/main`。
 
 **Windows（dist2 0.5.19 + `%TEMP%\loom119`，mongo dsn 写死 `127.0.0.1:1` 即后端不可达）**
 
