@@ -94,9 +94,11 @@ assert "E3 未知 flag 被拒（无 --force 提权路径）" 2 "unknown flag" --
 # ---------- B 完整客户端能力 ----------
 section "B. 完整客户端能力（无策略文件）"
 if [[ "$MODE" == "redis" ]]; then
-  assert "B1 SET → affected:1" 0 '"affected":1' -- L db write --instance app --sql "SET lo:accept v"
+  # ADR-106：affected = 各命令**整数回复**之和（SET 回 OK，没有计数，所以是 0），
+  # commands = 实际执行条数。"写了几条"读 commands，affected 在 SET 上本来就是 0。
+  assert "B1 SET → commands:1（affected 为整数回复之和，SET 无计数）" 0 '"commands":1' -- L db write --instance app --sql "SET lo:accept v"
   assert "B2 GET 读回" 0 '"rows":[["v"]]' -- L db query --instance app --sql "GET lo:accept"
-  assert "B3 多命令批（affected=命令条数）" 0 '"affected":2' -- L db write --instance app --sql "SET lo:a 1
+  assert "B3 多命令批 → commands:2" 0 '"commands":2' -- L db write --instance app --sql "SET lo:a 1
 SET lo:b 2"
   assert "B4 DEL → affected:1" 0 '"affected":1' -- L db write --instance app --sql "DEL lo:accept"
   assert "B5 db.schema 返回键清单" 0 '"tables"' -- L db schema --instance app
