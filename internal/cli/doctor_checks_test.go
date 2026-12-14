@@ -41,9 +41,9 @@ func TestDoctorPluginNotExecutable(t *testing.T) {
 	}
 	writeConfig(t, home, "version: 1\ninstances:\n  a:\n    plugin: \"db:file\"\n")
 
-	m := doctorCheck(t, home, "instance:a")
+	m := doctorCheck(t, home, "instance_binary:a")
 	if m == nil {
-		t.Fatal("doctor 缺 instance:a 检查项")
+		t.Fatal("doctor 缺 instance_binary:a 检查项")
 	}
 	if ok, _ := m["ok"].(bool); ok {
 		t.Fatalf("不可执行的插件被判为 ok: %v", m)
@@ -57,8 +57,8 @@ func TestDoctorPluginNotExecutable(t *testing.T) {
 	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if m = doctorCheck(t, home, "instance:a"); m == nil {
-		t.Fatal("chmod 后 doctor 缺 instance:a 检查项")
+	if m = doctorCheck(t, home, "instance_binary:a"); m == nil {
+		t.Fatal("chmod 后 doctor 缺 instance_binary:a 检查项")
 	} else if ok, _ := m["ok"].(bool); !ok {
 		t.Fatalf("可执行插件应 ok:true: %v", m)
 	}

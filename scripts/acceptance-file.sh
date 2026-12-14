@@ -130,8 +130,8 @@ assert "3.1 file.mkdir 建目录" 0 '' -- \
   L file mkdir --instance app --path box
 assert "3.2 stat 该目录 is_dir=true" 0 '"is_dir":true' -- \
   L file stat --instance app --path box
-assert "3.3 file.chmod 0644（十进制 420）" 0 '' -- \
-  L file chmod --instance app --path sub/hello.txt --mode 420
+assert "3.3 file.chmod 644（八进制自然写法 = 十进制 420）" 0 '' -- \
+  L file chmod --instance app --path sub/hello.txt --mode 644
 assert "3.4 stat 权限位真的变了" 0 '"mode":420' -- \
   L file stat --instance app --path sub/hello.txt
 assert "3.5 file.rename → 旧名换新名" 0 '' -- \

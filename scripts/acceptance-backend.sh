@@ -133,8 +133,11 @@ fi
 # ---------- 3. 写 ----------
 section "3. 写通道（affected 真实变更行数）"
 if [[ "$DRIVER" == "redis" ]]; then
-  assert "3.1 SET → affected:1" 0 '"affected":1' -- L db write --instance app --sql "SET lo:a 1"
-  assert "3.2 多命令批 → affected:2" 0 '"affected":2' -- L db write --instance app --sql "SET lo:x 1
+  # ADR-106 把两个量分开了：affected = 各命令**整数回复**之和（SET 回 OK，没有计数），
+  # commands = 实际执行条数。要核对"写了几条"读 commands；affected 在 SET 上本来就是 0。
+  assert "3.1 SET → commands:1（affected 为整数回复之和，SET 无计数）" 0 '"commands":1' -- \
+    L db write --instance app --sql "SET lo:a 1"
+  assert "3.2 多命令批 → commands:2" 0 '"commands":2' -- L db write --instance app --sql "SET lo:x 1
 SET lo:y 2"
 elif [[ "$DRIVER" == "oracle" ]]; then
   # Oracle 没有 DROP TABLE IF EXISTS：残余表清理失败即忽略（幂等准备，不是断言）
@@ -351,9 +354,16 @@ if [[ "$DRIVER" != "redis" ]]; then
     bad "7.1 绑定标量（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 400)"
   fi
   out="$(L db query --instance app --sql "$SELECT_BIND" --params '[1]' 2>/dev/null)"; code=$?
-  # 0.5.20 起个数不符是 BAD_ARGUMENT/2（由 sdk/types.BindCountViolation 一处判定），
-  # message 仍是驱动原文（"insufficient arguments" / "unused argument" / …）。
-  if [[ "$code" == "2" && "$out" == *'"code":"BAD_ARGUMENT"'* && "$out" == *"argument"* ]]; then
+  # 0.5.20 起个数不符由 sdk/types.BindCountViolation 一处判定 → BAD_ARGUMENT/2，message 仍是驱动原文。
+  # Oracle 是例外：go-ora 的占位符个数不在 NumInput 语义里（它只会回 ORA-01008），
+  # 所以那条走"驱动原文 + GENERIC/1"，与本轮其它驱动不同，这里显式区分而不是放宽断言。
+  if [[ "$DRIVER" == "oracle" ]]; then
+    if [[ "$code" == "1" && "$out" == *'"code":"GENERIC"'* && "$out" == *"ORA-01008"* ]]; then
+      ok "7.2 参数个数不符（oracle 走驱动原文）→ exit 1 GENERIC + ORA-01008" "$(printf '%s' "$out" | head -c 120)"
+    else
+      bad "7.2 参数个数不符（oracle）" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+    fi
+  elif [[ "$code" == "2" && "$out" == *'"code":"BAD_ARGUMENT"'* && "$out" == *"argument"* ]]; then
     ok "7.2 参数个数不符 → BAD_ARGUMENT(2) + 驱动原文（不预检、不改写）" "$(printf '%s' "$out" | head -c 120)"
   else
     bad "7.2 参数个数不符" "exit=$code | $(printf '%s' "$out" | head -c 400)"
