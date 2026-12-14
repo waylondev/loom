@@ -3480,7 +3480,21 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
 | `--params '[{"a":1}]'` | `BAD_ARGUMENT/2`（插件侧，1.3s 墙钟）「--params 的 params[0] 是嵌套对象：只绑定标量…；二进制用 {"$b64":"<base64>"}；需要传文档字面量时，请自行序列化成字符串…」——前缀到位，**无 hint**（见下"缺口"） |
 | 回归 | mongo/PG 截断 warning、`--filter ''` 同文案、`--pipeline '[]'` 全表、`minItems`/`required` 0ms 拒，均未回退 |
 
-**VM 读数**：见 §8.89（等 VM 侧真机复验后填写，不预填读数）。
+**VM 读数**（干净 home `/tmp/hC121`，linux `./loom` 0.5.22，`--plugin-dir /home/user/loom-vm-056/plugins`，真后端 mongo 27018 / PG 5433 在线）：
+
+| 用例 | 读数 |
+|---|---|
+| `--documents ''` | `BAD_ARGUMENT/2` **0ms**，同一句「不能为空，也不接受空数组（minItems 1）」，hint + `flags`16 + `instance_flags`7 + `given` |
+| `--documents '   '` | 同上 0ms |
+| `--documents '[]'` | `BAD_ARGUMENT/2` 0ms，minItems 文案（`given` 为空，已知不对称） |
+| `--pipeline ''` | `BAD_ARGUMENT/2` 0ms，「要表达空数组请显式写 []」，hint + `flags`12 + `instance_flags`5 |
+| `--params '[{"a":1}]'`（活 sqlite） | `BAD_ARGUMENT/2` 插件侧 29ms，`--params 的 params[0] 是嵌套对象…`，**无 hint**（缺口见下） |
+| `--params '{}'`（死 DSN `fdead`） | `BAD_ARGUMENT/2` 0ms，「--params 必须是 JSON 数组（插件声明 x-loom-json-top=array）…」，前缀 + hint + `given`（ADR-122 未回退） |
+| 回归：`--filter ''` | 0ms，同一句「不能为空；无条件请显式写 {}」 |
+| 回归：`--max-rows abc` | 0ms，pflag 原文 + hint + `flags`16 + `given`（`instance` 仍空，见 ADR-123 记录） |
+| 回归：`--pipeline '[]'`（活 mongo） | `exit 0`，78ms，全表（未被宿主拦） |
+| 回归：mongo 单/双文档写 | `exit 0`，128ms / 40ms |
+| 回归：PG `--params '[7,8]'` / `'[7]'` | `BAD_ARGUMENT/2` `unused argument: 1` 92ms / `exit 0` 70ms（个数判定仍在插件侧，ADR-120 口径未变） |
 
 **缺口（如实标注，不假称已修）**：
 - 插件侧元素级错**仍无 hint / `expected`**——`types.PluginError` 没有 `Hint` 字段，加字段＝改
