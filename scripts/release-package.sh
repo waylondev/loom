@@ -21,6 +21,17 @@ GOOS="${2:-auto}"
 GOARCH="${3:-auto}"
 OUT="${4:-dist/release}"
 
+# OUT 的三种写法都接受：相对路径（CI/默认）、POSIX 绝对路径（Git-bash 的 /c/…）、
+# Windows 盘符（D:\… 或 D:/…）。盘符写法必须归一成 POSIX：`mkdir -p` 会把它当成
+# 字面目录名（建出一个叫 `D:\…` 的目录），GNU tar 更会把 `D:` 读成**远程主机**，
+# 于是打包静默写到别处或直接失败（本机 Windows 发版时实测）。
+case "$OUT" in
+  [A-Za-z]:[\\/]*)
+    drive="$(printf '%s' "${OUT%%:*}" | tr 'A-Z' 'a-z')"
+    OUT="/$drive$(printf '%s' "${OUT#??}" | tr '\\' '/')"
+    ;;
+esac
+
 if [ "$ARG_VERSION" = "auto" ]; then
   # 版本唯一事实源：宿主自身的内联常量（`loom version` 读的就是它）。
   VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' internal/cli/misc.go | head -1)"

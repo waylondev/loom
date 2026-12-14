@@ -6,6 +6,7 @@
 - **stdout 污染判定不再被时序漏判（ADR-124，宿主 P0）**：ADR-071 的"EOF 排空"依赖自研客户端的 `stdoutDone`，随 ADR-085 换官方 go-plugin 一起删掉了——`StdoutOK` 只在 `Count()>0` 时才等，而丢字节的场景恰好是 `Count()==0`。`TestEchoChaos` 因此在 run `49290299663` 的 macos job 拿到 `ok:true` 的正常信封（`duration_ms:42`）。现在 `Kill` **之前**先 `DrainStdout`（第一字节窗口 10ms → 有字节后连续 2ms 静默即排空 → 上限 300ms），顺序固定 `DrainStdout → Kill → StdoutOK`。
 - 测试：`internal/runtime` 新增 `TestDrainWaitsLateBytes` / `TestDrainBoundedWhenNoBytes`；CI 三平台 build/test job 加 `TestEchoChaos -count=10`（单跑一次中不了这条竞态）。
 - 代价（如实记）：每次成功调用多付一个 10ms 常量（排空第一字节窗口）；污染/错误路径不多付。
+- **发版脚本接受 Windows 盘符路径（工具链）**：`scripts/release-package.sh` 与 `release-smoke.sh` 此前只认相对/POSIX 路径；Git-bash 下传 `D:\…` 时 `mkdir -p` 会建出一个叫 `D:\…` 的字面目录、GNU tar 把 `D:` 读成**远程主机**（`Cannot connect to D:`），产物写不到预期位置或直接失败。现在两处入口把盘符归一成 POSIX（`D:\x` → `/d/x`），相对路径与 Git-bash 路径不变；CI 的 release-dryrun 走相对路径，行为不变。
 - 插件版本不 bump：能力、参数、声明一律未变，变的只是错误文本的**主语**，由 SDK 单点供给、五个驱动共用。
 - **已知缺口（不假称已修）**：插件侧语义 `BAD_ARGUMENT` 仍无 hint；`--documents '[]'` 的 minItems 文案不带 `expected.given`；detail 200 字节截断单位、网络盘审计采样是否加退避重试两条待拍板。
 ## 0.5.21 — 2026-12-14

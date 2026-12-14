@@ -21,6 +21,14 @@ cd "$ROOT" || exit 1
 
 tar_file="${1:-}"
 [ -n "$tar_file" ] || { echo "用法：bash scripts/release-smoke.sh <tarball>" >&2; exit 2; }
+# 与 release-package.sh 同一口径：Git-bash 下传 Windows 盘符（D:\… 或 D:/…）时归一成
+# POSIX 路径，否则 GNU tar 会把 `D:` 当成远程主机（实测 "Cannot connect to D: "）。
+case "$tar_file" in
+  [A-Za-z]:[\\/]*)
+    drive="$(printf '%s' "${tar_file%%:*}" | tr 'A-Z' 'a-z')"
+    tar_file="/$drive$(printf '%s' "${tar_file#??}" | tr '\\' '/')"
+    ;;
+esac
 [ -f "$tar_file" ] || { echo "找不到产物：$tar_file" >&2; exit 2; }
 
 die() { echo "release-smoke: $*" >&2; exit 1; }
