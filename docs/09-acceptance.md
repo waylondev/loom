@@ -2621,7 +2621,7 @@ if 分支；`scripts/acceptance-mongo.sh` 用同一套 PASS/FAIL/SKIP 与同一�
 
 | 项 | 值 |
 |---|---|
-| commit | `7e08b9e`（`main`，parent `78b660f`）；**没有**打 tag、**没有**发 release——本轮除宿主版本常量外无二进制行为变化，是否发版留待决定 |
+| commit | `7e08b9e`（`main`，parent `78b660f`）；**没有**打 tag、**没有**发 release——本轮除宿主版本常量外无二进制行为变化；后以 tag `v0.4.7` 正式发布，该问已闭 |
 | CI | run `47594191675`：十三 job 全绿 |
 | 新断言首次进 CI | `PASS [E0:http] 2.5 http.send POST → exit 0 / 服务端收到 POST`，以及 2.6（body 逐字）/ 2.7（PUT 不被改写）/ 2.8（写方向 404 是数据）；http job 仍是 `PASS 14 / FAIL 0 / SKIP 1`（SKIP 是 5.2 的设计性空缺） |
 | `mq groups` 首次进 CI | `PASS [E0:kafka] 4.4 groups 列组可达（ListGroups）`，在 `e2e real brokers` 与 `e2e mq security`（sasl_ssl）两个 job 里各跑一次都 PASS |
@@ -3085,7 +3085,8 @@ stderr 可能含 go-plugin/yamux 噪声，stdout 才是信封契约。
 
 **缺口**：Oracle 无实例；PG/MySQL/Mongo/Kafka/MQTT 仍只在云主机验；长稳压测、进程被 kill 后的
 清理、SFTP 配 root 的越界保护本轮未覆盖。R-1/R-2/R-3（六驱动截断自述、`config:` 自检）与
-`--max-bytes` 默认不限仍在插件层/待拍板，本轮未动。
+`--max-bytes` 默认不限本轮未动；其中 `--max-bytes` 默认 0（不限）**已决维持现状**（§1.1 零号原则，
+见 §8.90 → D4）。
 
 **门禁**：`go vet ./...`、`go test ./...`（`internal/cli` 159.2s）全绿；新增
 `TestSdkVersionErrPassesTimeoutThrough`、`TestPairingBalancedAndOrphan`、`TestPairingMissingFileIsZero`。
@@ -3580,7 +3581,8 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
 
 ### 8.90 三条口径取舍的裁定：维持现状（2026-12-15，无对外可见行为改变）
 
-此前这三条以"待拍板/待裁定"记在 §8.88 尾部与 CHANGELOG 0.5.22 段。现在**全部裁定不改**：
+此前这几条以"待拍板/待裁定"记在 §8.88 尾部、`docs/02` 的 ADR-113 后果段与 CHANGELOG 0.5.22 段。
+现在**全部裁定不改**：
 没有任何对外可见行为改变，按 §8 变更治理**不需要 ADR**，本节即决策记录。三条的共同点——
 都不是缺陷，而是**有界采样副本 / 声明行为 / 目标系统语义**；改动它们等于换一条规格，
 不是修一个 bug。第三条（`db-mongo` DSN）是本轮复核插件时的顺手发现，一并在此定案。
@@ -3621,5 +3623,18 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
 - **退出条件**：只有在**驱动库本身提供 DSN 结构化解析器、能由它给出"缺库名"这一结构化判定**时，
   才允许把该判定前移到声明层（那属"读驱动的判定"，不是"自己写正则"）。
 
-**同时被这三条否掉的做法**：把"已知取舍"继续写成"待定"挂着。悬案会被下一轮当成新缺陷重开；
+**D4 `db.query --max-bytes` 默认 0（不限）：维持 0，不设默认上限**
+
+- **结论**：不改。默认仍是 `0` = 不限；传了就按 agent 给的字节数截断并给 `warnings`（ADR-116 的
+  `TruncBytesWarning`），不传就全量。
+- **依据**：**§1.1 零号原则「不制造能力天花板」**——给默认上限等于由 loom 替 agent 决定"一次
+  能拿多少"，而真实约束在目标系统（数据库结果集大小、驱动的分页能力）。§6.1.1 的第三问同一侧：
+  "这个上限来自目标系统允许什么"→ 归目标系统与驱动；"agent 一次能拿多少"应由 agent 显式提，
+  不是我们猜一个数。现状已是 fail-closed 之外的正确形态：省略 = 全量、显式给数 = 按数截断且
+  截断可观测（`truncated` 必伴随 `warnings`，ADR-116），没有静默截断。
+- **退出条件**：当默认全量导致**可复现的宿主内存/信封体积事故**（例如超大结果集把宿主 OOM，
+  或信封超出 agent 的读取上限）时，才考虑设默认值，且**必须同时**提供 `--max-bytes 0` 显式不限
+  的逃生口，并按 §8 写一条 ADR——否则就是拿一个猜出来的数换成能力天花板。
+
+**同时被这四条否掉的做法**：把"已知取舍"继续写成"待定"挂着。悬案会被下一轮当成新缺陷重开；
 一旦裁定，就必须带**退出条件**落纸，否则下一个人只能凭直觉再拍一次。

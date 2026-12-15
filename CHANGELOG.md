@@ -9,7 +9,7 @@
 - **发版脚本接受 Windows 盘符路径（工具链）**：`scripts/release-package.sh` 与 `release-smoke.sh` 此前只认相对/POSIX 路径；Git-bash 下传 `D:\…` 时 `mkdir -p` 会建出一个叫 `D:\…` 的字面目录、GNU tar 把 `D:` 读成**远程主机**（`Cannot connect to D:`），产物写不到预期位置或直接失败。现在两处入口把盘符归一成 POSIX（`D:\x` → `/d/x`），相对路径与 Git-bash 路径不变；CI 的 release-dryrun 走相对路径，行为不变。
 - 插件版本不 bump：能力、参数、声明一律未变，变的只是错误文本的**主语**，由 SDK 单点供给、五个驱动共用。
 - **已知缺口（不假称已修）**：插件侧语义 `BAD_ARGUMENT` 仍无 hint；`--documents '[]'` 的 minItems 文案不带 `expected.given`。
-- **三条口径取舍已决、全部维持现状（2026-12-15，无对外可见行为改变，故不新增 ADR）**：审计 detail 上限维持 200 **字节**（不换 rune、不分档）；网络盘上审计丢 30–45% 不加锁等待/退避重试（那是文件系统属性，采样是声明行为）；`db-mongo` DSN 缺库名不在 `config_schemas` 标 required/加 pattern（自写正则表达"必须带库名"＝ §1.1 禁止的自造分类器）。三条的依据与**翻案条件**见 `docs/09` §8.90。
+- **四条口径取舍已决、全部维持现状（2026-12-15，无对外可见行为改变，故不新增 ADR）**：审计 detail 上限维持 200 **字节**（不换 rune、不分档）；网络盘上审计丢 30–45% 不加锁等待/退避重试（那是文件系统属性，采样是声明行为）；`db-mongo` DSN 缺库名不在 `config_schemas` 标 required/加 pattern（自写正则表达"必须带库名"＝ §1.1 禁止的自造分类器）；`db.query --max-bytes` 默认保持 `0` 不限、不设默认上限（§1.1 不制造能力天花板，该由 agent 显式提）。四条的依据与**翻案条件**见 `docs/09` §8.90。
 ## 0.5.21 — 2026-12-14
 
 - **审计链不再因中文 detail 截断自毁（ADR-121，宿主 P0）**：`sanitize` 此前用 `detail[:200]` 按**字节**切，切在多字节字符中间产出非法 UTF-8；`encoding/json` 写盘时把坏字节转义成 `\ufffd`（6 字节），校验时解码成真正的 U+FFFD 再输出 `EF BF BD`（3 字节）——同一事实两串字节，**哈希必对不上**。干净 home 上一条 64 汉字 SQL 就能让链第 3 行断掉、`audit verify` 从此对整份文件报 `GENERIC/1`，不可自愈。现在按 rune 边界截断（`truncBytes` + `strings.ToValidUTF8` 兜底），上限仍是 200 字节。
