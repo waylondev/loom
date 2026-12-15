@@ -515,6 +515,9 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
   home、同一批调用，`overlay`（`/tmp` 这类本地盘）上 100 并发 = **200/200 记录、0 跳过**；
   换成网络型挂载（`fs-…` 型 `/home/user`）同一批 = 177/200 记录（attempt 89 / result 88，
   约 11 条整对没落）。早期那批"150 并发约 48%"是在网络盘上测的，不能读成"loom 自己丢账"。
+  上两条（`detail` 上限 200 字节、网络盘采样丢行）的**口径裁定与退出条件**见 `09-acceptance.md`
+  §8.90：两条都维持现状，且都是**声明行为 / 有界副本**，不是待定项——`error.message` 才是
+  I4 的保真对象，审计 `detail` 是有界采样。
 
 - **`--timeout` 是操作时限，不是进程时限**（ADR-113）：审计落盘不占窗口，且单条最多等 3s、
   两条最多 6s，加上 ≤2s 进程回收，**墙钟最多可超 `--timeout` 约 8s**。Agent 侧看门狗的余量要按
