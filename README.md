@@ -1,5 +1,9 @@
 # loom
 
+[![ci](https://github.com/waylondev/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/waylondev/loom/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![go](https://img.shields.io/badge/go-1.26%2B-00ADD8.svg)
+
 **Agent-First、插件化的协议 CLI** —— 一个薄 Go 宿主 + 子进程插件，把 DB / MQ / 文件 / HTTP 等异构协议
 编织成 agent 可直接消费的**单一 JSON 信封**。
 
