@@ -25,10 +25,10 @@ func TestLoadSpecPetstore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSpec: %v", err)
 	}
-	if len(idx.Ops) != 4 {
-		t.Fatalf("应有 4 个 operation，实际 %d: %v", len(idx.Ops), idx.Order)
+	if len(idx.Ops) != 5 {
+		t.Fatalf("应有 5 个 operation，实际 %d: %v", len(idx.Ops), idx.Order)
 	}
-	for _, leaf := range []string{"list_pets", "create_pet", "get_pets_by_pet_id", "delete_pet"} {
+	for _, leaf := range []string{"list_pets", "create_pet", "get_pets_by_pet_id", "delete_pet", "get_label"} {
 		if idx.Ops[leaf] == nil {
 			t.Fatalf("缺 operation %q: %v", leaf, idx.Order)
 		}
@@ -71,8 +71,11 @@ func TestDeclareShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := idx.declare()
-	if len(d.Capabilities) != 4 {
+	d, derr := idx.declare()
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if len(d.Capabilities) != 5 {
 		t.Fatalf("声明条数不对: %d", len(d.Capabilities))
 	}
 	if d.InstanceConfig["spec"] != idx.File || d.InstanceConfig["spec_sha256"] != idx.SHA256 {
@@ -325,5 +328,199 @@ func TestRunSpecExitCodes(t *testing.T) {
 	}
 	if code := runSpec([]string{"--file", "testdata/petstore.yaml"}); code != 0 {
 		t.Fatalf("正常 spec 应退 0，实际 %d", code)
+	}
+}
+
+// TestPathParamNotDoubleEscaped（ADR-126）：路径参数的值必须原样交给传输层。
+//
+// 回归对象：此前在插件里先 url.PathEscape 一次，传输层把值写进 url.URL.Path
+// （**已解码**形态）再编码一次 → `/pets/a b` 实际发成 `/pets/a%2520b`，
+// 服务端解码得到字面量 `a%20b`：请求落到另一个资源上，而且看起来一切正常。
+// 纯构造层能验的就是"值没被二次转义"，字节级由 end-to-end 脚本钉住。
+func TestPathParamNotDoubleEscaped(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /pets/{petId}:
+    get:
+      operationId: showPet
+      parameters:
+        - {name: petId, in: path, required: true, schema: {type: string}}
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &instance{spec: idx}
+	req, err := in.buildSpecRequest(idx.Ops["show_pet"], map[string]any{"pet_id": "a b"})
+	if err != nil {
+		t.Fatalf("构造请求失败: %v", err)
+	}
+	if req["path"] != "/pets/a b" {
+		t.Fatalf("路径参数不该被预先转义（双重编码），实际 %q", req["path"])
+	}
+	if req, _ = in.buildSpecRequest(idx.Ops["show_pet"], map[string]any{"pet_id": "100%"}); req["path"] != "/pets/100%" {
+		t.Fatalf("百分号应原样交给传输层编码，实际 %q", req["path"])
+	}
+}
+
+// TestPathParamStructuralCharsRejected（ADR-126）：会改变 URL 结构的字符必须拒绝。
+//
+// `/` 多切一段、`?` 被当成查询串起点、`#` 从不发给服务端——转义它们等于让
+// agent 以为发出去的是 A，实际落到 B。拒绝比"猜一个编码"诚实。
+func TestPathParamStructuralCharsRejected(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /pets/{petId}:
+    get:
+      operationId: showPet
+      parameters:
+        - {name: petId, in: path, required: true, schema: {type: string}}
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &instance{spec: idx}
+	for _, v := range []string{"a/b", "x?y=1", "x#frag", "a\nb"} {
+		if _, err := in.buildSpecRequest(idx.Ops["show_pet"], map[string]any{"pet_id": v}); err == nil {
+			t.Fatalf("值 %q 含结构字符应报错", v)
+		}
+	}
+}
+
+// TestDeclareRejectsBuiltinCapName（ADR-126）：operationId 不得顶替内建能力。
+//
+// 实测后果：`operationId: get` 让宿主把声明当成 http.get 的"另一个变体"，
+// `--path` 被划给"兄弟插件"，`loom http get --path /x` 当场失效，错误信息
+// 读起来像调用方写错了 flag。声明面必须在生成期就拒绝。
+func TestDeclareRejectsBuiltinCapName(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /a:
+    get:
+      operationId: get
+  /b:
+    post:
+      operationId: send
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, derr := idx.declare(); derr == nil || !strings.Contains(derr.Error(), "内建能力同名") {
+		t.Fatalf("与内建能力同名应报错，实际 %v", derr)
+	}
+}
+
+// TestDeclareRejectsFlagCollision（ADR-126）：归一后同名的参数只能有一个 flag。
+//
+// 回归对象：query 的 `id` 与 header 的 `id` 都归一成 flag `id`，此前后者直接
+// 覆盖前者——命令面上少一个参数，agent 会以为"这个 API 不需要它"。
+func TestDeclareRejectsFlagCollision(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /d/{id}:
+    get:
+      operationId: dualId
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: query, schema: {type: string}}
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, derr := idx.declare(); derr == nil || !strings.Contains(derr.Error(), "归一后都叫") {
+		t.Fatalf("同名参数应报错，实际 %v", derr)
+	}
+}
+
+// TestDeclareRejectsGenericPropCollision（ADR-126）：spec 参数不得占用通用修饰名。
+//
+// `query` / `headers` / `body` / `content_type` / `max_bytes` 是每条派生能力都带的
+// 旋钮；spec 里一个同名参数此前会被它**静默盖掉**（声明里那个参数消失）。
+func TestDeclareRejectsGenericPropCollision(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /e:
+    get:
+      operationId: reservedNames
+      parameters:
+        - {name: query, in: query, schema: {type: string}}
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, derr := idx.declare(); derr == nil || !strings.Contains(derr.Error(), "通用请求修饰") {
+		t.Fatalf("占用通用修饰名应报错，实际 %v", derr)
+	}
+}
+
+// TestSwagger2BasePath（ADR-126）：Swagger 2.0 的 basePath 是路径的一部分。
+//
+// 不拼上去，整份 spec 的请求都会少一层前缀（打到 404 上还以为是权限问题）。
+// OAS3 的 servers 不在此列：base_url 归实例配置。
+func TestSwagger2BasePath(t *testing.T) {
+	p := writeSpec(t, `{
+  "swagger": "2.0",
+  "info": {"title": "sw2", "version": "1"},
+  "basePath": "/api/v1",
+  "paths": {"/things/{id}": {"get": {"operationId": "getThing",
+    "parameters": [{"name": "id", "in": "path", "required": true, "type": "string"}]}}}
+}`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op := idx.Ops["get_thing"]; op == nil || op.Path != "/api/v1/things/{id}" {
+		t.Fatalf("basePath 未拼进路径: %+v", op)
+	}
+}
+
+// TestPathItemRefResolved（ADR-126）：path item 也可以是 $ref，不跟进去整条路径静默消失。
+func TestPathItemRefResolved(t *testing.T) {
+	p := writeSpec(t, `{
+  "swagger": "2.0", "info": {"title": "x", "version": "1"},
+  "paths": {"/things": {"$ref": "#/x-shared/thing"}},
+  "x-shared": {"thing": {"get": {"operationId": "listThings"}}}
+}`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.Ops["list_things"] == nil {
+		t.Fatalf("path item 的 $ref 未展开: %v", idx.Order)
+	}
+}
+
+// TestSpecFileIsAbsolute（ADR-126）：声明里的 spec 路径必须是绝对路径。
+//
+// 它会被原样抄进 instance.config.spec，而那个路径按进程 cwd 解析——
+// 相对路径意味着"换个目录敲命令就找不到 spec"。
+func TestSpecFileIsAbsolute(t *testing.T) {
+	idx, err := loadSpec("testdata/petstore.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(idx.File) {
+		t.Fatalf("spec_file 应是绝对路径，实际 %q", idx.File)
+	}
+	d, derr := idx.declare()
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if d.InstanceConfig["spec"] != idx.File {
+		t.Fatalf("instance_config.spec 应与 spec_file 同源: %v", d.InstanceConfig)
 	}
 }

@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/waylondev/loom/internal/config"
@@ -135,3 +137,87 @@ func TestSessionBindAcceptsDeclaredCapability(t *testing.T) {
 // 但"恰好一个点"的规则会让 `a.b.c` 失效，结果与 config 侧 `[a-z0-9_-]` 判定一致；
 // 两处各写一份是为了依赖方向（config 在 registry 下层），由 config 包内的
 // TestCapabilityDeclLeafCharset 盯住可接受/不可接受的边界。
+
+// TestDeclaredCapDuplicatingManifestIsError（ADR-126）：声明不得重复表达插件自己的能力。
+//
+// 实测过的后果：`operationId: get` 生成的 `http.get` 声明与 manifest 的 http.get 合并成
+// 同一能力，flag 归属按变体切分——`loom http get --path /x` 报
+// "`--path` 未由插件 http:raw 声明（该参数属于同一能力的兄弟插件）"，
+// 内建能力当场失效，而错误读起来像调用方拼错了 flag。
+func TestDeclaredCapDuplicatingManifestIsError(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, "plugins")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := env{home: home, pluginDir: pluginDir, cfgPath: filepath.Join(home, "config.yaml")}
+	cfg := declInstance(map[string]config.CapabilityDecl{"http.get": {Input: objInput("id")}})
+
+	// 预置 manifest 缓存（格式见 registry.manifest_cache.go），避免在测试里执行插件进程：
+	// 身份是 (规范化绝对路径, size, mtime_ns)，三者必须与磁盘上的文件一致。
+	bin := filepath.Join(pluginDir, "loom-plugin-http-raw")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs, aerr := filepath.Abs(bin)
+	if aerr != nil {
+		t.Fatal(aerr)
+	}
+	raw, merr := json.Marshal(&registry.Manifest{
+		Kind: "http", Driver: "raw", Version: "9.9.9", SDKVersion: "0.3.0",
+		Capabilities: []string{"http.get", "http.send"},
+	})
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	cachePath := registry.ManifestCachePath(e.home, abs)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload, pr := json.Marshal(map[string]any{
+		"path": filepath.Clean(abs), "size": st.Size(), "mtime_ns": st.ModTime().UnixNano(),
+		"manifest": json.RawMessage(raw),
+	})
+	if pr != nil {
+		t.Fatal(pr)
+	}
+	if err := os.WriteFile(cachePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := buildCatalog(cfg, e)
+	if cat.err == nil {
+		t.Fatal("声明与 manifest 撞名必须记成硬错误（CONFIG_INVALID），否则内建能力会被静默削弱")
+	}
+	if !strings.Contains(cat.err.Error(), "不得重复表达同一能力") {
+		t.Fatalf("错误信息应点名原因，实际 %v", cat.err)
+	}
+}
+
+// TestCommandNameCollisionIsError（ADR-126）：两个能力名归一成同一条命令必须报错。
+//
+// `http.list_pets` 与 `http.list-pets` 都合法，但命令名把 `_` 换成 `-` 之后同形；
+// cobra 只会留下一个——"少了一条能力但没人知道"。
+func TestCommandNameCollisionIsError(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, "plugins")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := env{home: home, pluginDir: pluginDir, cfgPath: filepath.Join(home, "config.yaml")}
+	cfg := declInstance(map[string]config.CapabilityDecl{
+		"http.list_pets": {Input: objInput("a")},
+		"http.list-pets": {Input: objInput("b")},
+	})
+	cat := buildCatalog(cfg, e)
+	if cat.err == nil {
+		t.Fatal("命令名撞车必须报错")
+	}
+	if !strings.Contains(cat.err.Error(), "归一成同一条命令") {
+		t.Fatalf("错误信息应说明归一，实际 %v", cat.err)
+	}
+}

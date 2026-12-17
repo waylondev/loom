@@ -116,7 +116,7 @@ else
   bad "2.1 spec 子命令幂等" "exit=$d1 | $(head -c 200 "$WORK/decl.err")"
 fi
 
-for cap in http.list_pets http.create_pet http.get_pets_by_pet_id http.delete_pet; do
+for cap in http.list_pets http.create_pet http.get_pets_by_pet_id http.delete_pet http.get_label; do
   if grep -q "\"$cap\"" "$WORK/decl1.json"; then
     ok "2.2 声明含 $cap" ""
   else
@@ -197,6 +197,13 @@ assert_body "4.6 create-pet：body 原文透传（未被重新编码）" 'b["pay
   LP http create-pet --body '{"name":"milo"}'
 assert_body "4.7 create-pet：content-type 缺省按 spec" 'b["ctype"] == "application/json"' -- \
   LP http create-pet --body '{"name":"milo"}'
+# ADR-126 回归：路径参数曾被插件先转义一次、传输层再编码一次（双重编码）。
+# 对端回显的是**原始 request-target**（`self.path` 不解码），所以这里断的是线上形态：
+# 空格只能是 %20（双重编码会是 %2520）、% 只能是 %25（双重编码会是 %2525）。
+assert_body "4.8 路径参数带空格只编码一次（%20 而非 %2520）" 'b["path"] == "/labels/a%20b"' -- \
+  LP http get-label --label-id "a b"
+assert_body "4.9 路径参数带 % 只编码一次（%25 而非 %2525）" 'b["path"] == "/labels/100%25"' -- \
+  LP http get-label --label-id "100%"
 
 # ---------- 5. 参数错：立刻、可分类、不静默 ----------
 section "5. 参数面（全部 BAD_ARGUMENT/2，且不碰网络）"
@@ -207,6 +214,86 @@ assert "5.2 具名 query 与 --query 冲突" 2 '只写一处' -- \
 assert "5.3 读 operation 没有 --body 这个 flag" 2 'unknown flag: --body' -- \
   LP http list-pets --body x
 assert "5.4 未声明的能力不虚增命令" 2 'unknown command' -- LP http nope
+# 会改变 URL 结构的字符必须拒绝，而不是"猜一个编码"（ADR-126）：转义等于让调用方
+# 以为发出去的是 A、实际落到 B。
+assert "5.5 路径参数含 / 被拒（会多切一段）" 2 '不能包含' -- \
+  LP http get-label --label-id "a/b"
+assert "5.6 路径参数含 ? 被拒（会被当成查询串）" 2 '不能包含' -- \
+  LP http get-label --label-id "x?y=1"
+assert "5.7 cookie 参数含 ; 被拒（会切开另一条 cookie）" 2 '不能包含' -- \
+  LP http delete-pet --pet-id 7 --session "a;b=c"
+
+# ---------- 5b. 声明生成期的硬边界（不许静默） ----------
+section "5b. 声明生成期（顶替内建 / 丢参 / basePath）"
+# operationId 顶替内建能力：实测会让 `loom http get --path` 失效（--path 被划给"兄弟插件"）。
+cat > "$WORK/shadow.yaml" <<'SHADOW'
+openapi: 3.0.3
+info: {title: shadow, version: "1"}
+paths:
+  /a:
+    get:
+      operationId: get
+SHADOW
+out=$("$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" spec --file "$WORK/shadow.yaml" 2>&1); code=$?
+if [[ "$code" == "2" ]] && printf '%s' "$out" | grep -q '内建能力同名'; then
+  ok "5b.1 operationId 顶替内建能力被拒" "exit=2"
+else
+  bad "5b.1 operationId 顶替内建能力被拒" "exit=$code | $(printf '%s' "$out" | head -c 200)"
+fi
+
+# 两个参数归一后同名：此前后者静默覆盖前者，命令面上少一个 flag。
+cat > "$WORK/dup.yaml" <<'DUP'
+openapi: 3.0.3
+info: {title: dup, version: "1"}
+paths:
+  /d/{id}:
+    get:
+      operationId: dualId
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: query, schema: {type: string}}
+DUP
+out=$("$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" spec --file "$WORK/dup.yaml" 2>&1); code=$?
+if [[ "$code" == "2" ]] && printf '%s' "$out" | grep -q '归一后都叫'; then
+  ok "5b.2 参数归一后同名被拒" "exit=2"
+else
+  bad "5b.2 参数归一后同名被拒" "exit=$code | $(printf '%s' "$out" | head -c 200)"
+fi
+
+# Swagger 2.0 的 basePath 是路径的一部分：不拼上去，整份 spec 少一层前缀，
+# 请求打到 404 上还以为是权限问题。这里用同一份回显对端断"服务端收到的路径"。
+cat > "$WORK/sw2.json" <<'SW2'
+{"swagger":"2.0","info":{"title":"sw2","version":"1"},"basePath":"/api/v1",
+ "paths":{"/things/{id}":{"get":{"operationId":"getThing",
+   "parameters":[{"name":"id","in":"path","required":true,"type":"string"}]}}}}
+SW2
+SW2SHA="$("$PY" -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WORK/sw2.json")"
+"$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" spec --file "$WORK/sw2.json" > "$WORK/sw2.decl.json" 2>/dev/null
+# capabilities 文件只认 `capabilities:` 段：由生成物转写一份，保证两条事实同源。
+"$PY" - "$WORK/sw2.decl.json" "$WORK/sw2.caps.yaml" <<'TOYAML'
+import json, sys, yaml
+d = json.load(open(sys.argv[1]))["capabilities"]
+out = {}
+for name, cap in d.items():
+    item = {"input": cap["input"]}
+    if cap.get("write"):
+        item["write"] = True
+    out[name] = item
+open(sys.argv[2], "w").write(yaml.safe_dump({"capabilities": out}, sort_keys=True, allow_unicode=True))
+TOYAML
+cat > "$WORK/config-sw2.yaml" <<EOF
+version: 1
+instances:
+  sw:
+    plugin: http:raw
+    config:
+      base_url: http://127.0.0.1:$OPENAPI_PORT
+      spec: "$WORK/sw2.json"
+      spec_sha256: "$SW2SHA"
+    capabilities_file: "$WORK/sw2.caps.yaml"
+EOF
+assert_body "5b.3 Swagger2 basePath 拼进真实请求" 'b["path"] == "/api/v1/things/7"' -- \
+  "$BIN" --home "$WORK" --config "$WORK/config-sw2.yaml" http get-thing --id 7 --instance sw
 
 # ---------- 6. 声明与 spec 漂移 → 连接期 fail-closed ----------
 section "6. 漂移检测（spec 换了、声明没换）"

@@ -3642,7 +3642,7 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
 ### 8.91 0.5.24：一份 spec 长出一棵命令树（ADR-125，2026-12-17，云主机 + 真 HTTP 对端）
 
 **验的是什么**：这条链路跨三层（spec 文本 → 插件生成的声明 → 宿主命令树 → 真实请求字节），
-单测各自只能证一段，所以既有单测（22 条）也有端到端脚本（`scripts/acceptance-http-openapi.sh`，23 条断言，
+单测各自只能证一段，所以既有单测（22 条）也有端到端脚本（`scripts/acceptance-http-openapi.sh`，23 条断言，ADR-126 扩到 32 条，
 已进 CI 的 `e2e-http-openapi` job）。
 
 **夹具**：`plugins/http/testdata/petstore.yaml`（OpenAPI 3.0.3，刻意覆盖 `$ref` 参数、路径/查询/头/cookie
@@ -3684,3 +3684,39 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
   触发条件是"有人真的接一个 gRPC 系统"，避免为假设需求先写插件。
 - **`--yaml` 的落盘文件名由用户决定**：脚本建议 `<spec 同名>.capabilities.yaml` 但只写 stderr，
   不自作主张写文件（生成物落在哪属于用户的地盘）。
+
+### 8.92 0.5.25：声明面的五处边界（ADR-126，2026-12-18，云主机 + 真 HTTP 对端）
+
+**验的是什么**：ADR-125 的能力面在"敌对 spec"下是否仍然只表达事实。五处边界都不是解析失败，
+而是解析成功但结果与调用方想的不一样——命令能跑、响应 200，唯独打到了另一个资源、或少了一个参数。
+这类缺陷靠"能跑通"的验收永远抓不到，必须按"我发出去的到底是什么"来断言。
+
+| # | 边界 | 修前实测 | 修后 | 断言 |
+|---|---|---|---|---|
+| 1 | 路径参数 `a b` | request-target `/labels/a%2520b`（双重编码，服务端解码得 `a%20b`） | `/labels/a%20b` | 4.8 |
+| 2 | 路径参数 `100%` | `/labels/100%2525` | `/labels/100%25` | 4.9 |
+| 3 | 路径参数 `a/b`、`x?y=1` | 分别发成 `%2F` 与 `%3F`（指向别的资源/退化成查询串） | `BAD_ARGUMENT` 点名字符 | 5.5 / 5.6 |
+| 4 | `operationId: get` | 宿主当成 `http.get` 的变体，`loom http get --path` 失效并报"属于兄弟插件" | 生成期即拒（`spec` exit 2） | 5b.1 |
+| 5 | query `id` + header `id` | 后者静默覆盖前者，命令面少一个 flag | 生成期即拒 | 5b.2 |
+| 6 | Swagger 2.0 `basePath: /api/v1` | 请求少一层前缀（404 是数据，看起来"正常空响应"） | `/api/v1/things/7` | 5b.3 |
+| 7 | cookie 值含 `;` | 会切开另一条 cookie | `BAD_ARGUMENT` | 5.7 |
+
+**读数（云主机，`STRICT=1 bash scripts/acceptance-http-openapi.sh`）**：**PASS 32 / FAIL 0 / SKIP 0 / N/A 0**，
+末行"验收通过：一份 spec → 命令树 → 真实请求闭环"。对端回显的是**原始 request-target**
+（`self.path` 不解码），所以 4.8/4.9 断的是线上形态：只编码一次时是 `%20`/`%25`，双重编码才会出现
+`%2520`/`%2525`——这条断言是本次回归的直接探针。
+
+**单测增量**：`plugins/http` +8（不双重编码、结构字符拒绝、顶替内建名、同名参数、通用修饰名、
+basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明与 manifest 撞名 →
+`CONFIG_INVALID`、`list_pets` 与 `list-pets` 归一撞车）。宿主"配置与声明面冲突"的失败形态另有一条
+行为约定：命令树照建（元命令仍可用），**能力命令一律不执行**——实测 `loom version` 正常、
+`loom http get` 报 `CONFIG_INVALID` 并给出"改名或删掉这条声明"。
+
+**已知缺口（不假称已修）**：
+
+- 宿主侧 `PreRun` 守卫只作用于带 `loom.kind` annotation 的能力子树；若将来有第三方在根上注册
+  自己的 kind 子树而没带这个 annotation，冲突对它无效——目前只有 `dynamicKindCmds` 造 kind 子树，
+  这一条由代码结构而不是测试保证。
+- OAS3 的 `servers` 仍然完全忽略（`base_url` 归实例配置，ADR-125 已定），所以"spec 自带的 host"
+  与实例配置不一致时，只有摘要一致、host 不一致这类组合不会被发现。
+- `--body ""`（显式空 body）与"没给 body"在 flag 层不可区分，仍按"不发 body"处理。

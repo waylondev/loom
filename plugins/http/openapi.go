@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -76,7 +77,13 @@ func loadSpec(path string) (*specIndex, error) {
 		return nil, types.E(types.ErrGeneric, "spec 是空的: "+path)
 	}
 	sum := sha256.Sum256(b)
-	idx := &specIndex{File: path, SHA256: hex.EncodeToString(sum[:]), Ops: map[string]*specOp{}}
+	// 声明里带**绝对**路径：它会被原样抄进 instance.config.spec，而那个路径是相对
+	// 进程 cwd 解析的——从别的目录敲命令就找不到 spec 了（ADR-126）。
+	declPath := path
+	if abs, aerr := filepath.Abs(path); aerr == nil {
+		declPath = abs
+	}
+	idx := &specIndex{File: declPath, SHA256: hex.EncodeToString(sum[:]), Ops: map[string]*specOp{}}
 	if err := idx.build(doc); err != nil {
 		return nil, err
 	}
@@ -103,12 +110,22 @@ func (si *specIndex) build(doc map[string]any) error {
 	sort.Strings(keys)
 
 	docConsumes := firstString(doc["consumes"]) // Swagger 2.0 根级 consumes（operation 级可覆盖）
-	usedLeaf := map[string]string{}             // leaf → 来源（"GET /pet/{petId}"），冲突时报错
-	for _, rawPath := range keys {
-		item, _ := paths[rawPath].(map[string]any)
+	// Swagger 2.0 的 basePath 是**路径的一部分**（OAS3 用 servers，那个归 base_url）：
+	// 不拼上去，整份 spec 的请求都会少一层前缀，打到 404 上还以为是权限问题（ADR-126）。
+	basePath := ""
+	if str(doc["swagger"]) != "" {
+		basePath = strings.TrimSuffix(strings.TrimSpace(str(doc["basePath"])), "/")
+	}
+	usedLeaf := map[string]string{} // leaf → 来源（"GET /pet/{petId}"），冲突时报错
+	for _, key := range keys {
+		rawPath := basePath + key
+		item, _ := paths[key].(map[string]any)
 		if item == nil {
 			continue
 		}
+		// path item 也可以是 $ref（OAS3 的 pathItems 复用、Swagger 的公共路径）：
+		// 不跟进去等于整条路径静默消失。
+		item = si.deref(doc, item)
 		pathParams, err := si.params(doc, item["parameters"])
 		if err != nil {
 			return err

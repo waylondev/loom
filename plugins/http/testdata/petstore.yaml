@@ -73,6 +73,16 @@ paths:
       responses:
         "204":
           description: deleted
+  /labels/{labelId}:
+    get:
+      operationId: getLabel
+      summary: 按字符串标签取（路径参数是字符串，用来验证编码边界）
+      parameters:
+        - name: labelId
+          in: path
+          required: true
+          schema: {type: string}
+
 components:
   parameters:
     PetId:

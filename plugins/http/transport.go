@@ -43,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.4.0"
+	version = "0.4.1"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -188,7 +188,14 @@ func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		if op, ok := in.specOp(capability); ok {
 			return in.invokeOp(ctx, op, params)
 		}
-		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
+		if in.spec == nil {
+			// 声明面说这个实例有该能力，但实例没配 config.spec：请求根本无从还原
+			// （没有 method/path）。把"缺哪个键"说出来，比 not implemented 有用得多。
+			return nil, types.E(types.ErrServiceNotAvailable, capability+
+				" 需要实例配置 config.spec（spec 派生能力的请求参数只能来自 spec）")
+		}
+		return nil, types.E(types.ErrServiceNotAvailable,
+			capability+" 不在 config.spec 的 operation 索引里（声明与 spec 可能不是同一份；重跑 spec 并同步 spec_sha256）")
 	}
 }
 

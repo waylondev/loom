@@ -1,3 +1,29 @@
+## 0.5.25 — 2026-12-18
+
+对 0.5.24 的声明面做了一轮"用敌对 spec 打自己"的复核（ADR-126）。五处都不是解析失败，而是**解析成功、
+结果与调用方想的不一样**——命令能跑、响应 200，唯独打到了另一个资源、或少了一个参数。
+
+- **路径参数不再双重编码（`http:raw` 0.4.0 → 0.4.1，P0）**：插件曾先 `url.PathEscape`、传输层写入
+  `url.URL.Path`（已解码形态）再编码一次，`a b` 实际发成 `/x/a%2520b`（服务端解码得字面量 `a%20b`），
+  `100%` → `%2525`。现在值原样交给 `net/url` 编码；`/` `?` `#` 与 CR/LF/NUL 会改变 URL 结构，
+  一律 `BAD_ARGUMENT` 并点名字符。
+- **capability 名不得顶替内建能力（宿主 + 插件，P1）**：`operationId: get` 生成 `http.get` 声明后，
+  宿主把它当成内建 `http.get` 的"另一个变体"，`--path` 被划给"兄弟插件"，`loom http get --path /x`
+  当场失效且报错读起来像调用方拼错 flag。现在插件 `spec` 生成期即拒（exit 2），宿主对"声明重复表达
+  同一插件已声明的能力"报 `CONFIG_INVALID`，命令树照建但**能力命令一律不执行**（元命令不受影响）。
+- **声明不再静默丢参（插件）**：同一 operation 内两个参数归一后同名（query `id` + header `id`）、
+  或参数名与通用修饰（`query`/`headers`/`body`/`content_type`/`max_bytes`）撞名 → 生成期报错。
+  此前是后者静默覆盖前者：命令面少一个 flag，agent 会得出"这个 API 不需要它"。
+- **Swagger 2.0 的 `basePath` 拼进路径**：此前整份 spec 少一层前缀，请求落到 404；而 404 在 loom 里
+  是数据（ADR-059），于是它表现为一份"正常的空响应"。path item 的 `$ref` 同时展开（此前整条路径静默消失）。
+- **诊断与路径**：声明的 `spec_file`/`instance_config.spec` 改为绝对路径（它会被抄进
+  `instance.config.spec`，按 cwd 解析）；实例声明了能力但 `config.spec` 缺失/索引里没有该 operation 时，
+  给出两句可执行的诊断而不是 `not implemented`；命令名归一撞车（`http.list_pets` 与 `http.list-pets`）
+  报 `CONFIG_INVALID`。
+- 测试：`plugins/http` +8、`internal/cli` +2；端到端脚本 23 → **32 条断言**（新增线上 request-target
+  只编码一次、结构字符与 cookie 分隔符拒绝、生成期错误、Swagger2 basePath 真实请求）。CI 的
+  `e2e-http-openapi` job 直接覆盖。
+
 ## 0.5.24 — 2026-12-17
 
 - **一份 spec 长出一棵命令树（ADR-125，宿主 + http 插件）**：新增**实例级能力声明**——`config.yaml` 的

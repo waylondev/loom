@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -233,6 +234,11 @@ func boundariesOf(m *registry.Manifest, capName string) []registry.Boundary {
 // （内建兜底能力出现在命令树里、却不在 schema 里，即先前的真实症状）。
 func serviceCatalog(cfg *config.File, env env) map[string]any {
 	cat := buildCatalog(cfg, env)
+	if cat.err != nil {
+		// 自省视图与命令树同源：声明面自相矛盾时，把"缺了什么"如实说出来，
+		// 而不是给出一份看起来完整、实际少了能力的目录（ADR-126）。
+		fmt.Fprintf(os.Stderr, "schema: %v\n", cat.err)
+	}
 	svc := map[string]any{}
 	for _, kind := range cat.kinds {
 		for name, spec := range cat.specs[kind] {

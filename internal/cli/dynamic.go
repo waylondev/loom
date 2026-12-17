@@ -217,6 +217,9 @@ func (spec *capabilitySpec) finalizeVariants() {
 }
 
 // catalog 是「配置实例 + manifest」扫描出的能力目录。
+// annoKind 标记"这条命令属于某个 kind 的动态能力子树"（root 的 PreRun 守卫用）。
+const annoKind = "loom.kind"
+
 type catalog struct {
 	// kind → 能力名 → spec（同一能力多插件声明时取首个）
 	specs map[string]map[string]*capabilitySpec
@@ -224,6 +227,19 @@ type catalog struct {
 	kinds []string
 	// 能力名 → 可用实例列表（id + plugin），供自省视图（ADR-046）
 	capInstances map[string][]map[string]any
+	// err 是"配置与声明面自相矛盾"时的第一处硬错误（ADR-126）。
+	//
+	// 为什么在这里而不在 config.Validate：这些冲突只有读过 manifest 才知道
+	// （config 不能反向依赖插件），而这里是唯一"配置 + manifest 同时在手"的地方。
+	// 记录第一处即返回，避免同一个错误被后面 11 个实例重印一遍。
+	err error
+}
+
+// noteErr 记下第一处硬错误（后续冲突不再覆盖：先到的那处离用户最近）。
+func (c *catalog) noteErr(err error) {
+	if c.err == nil {
+		c.err = err
+	}
 }
 
 // buildCatalog 扫描 config 全部实例，读各自插件的 manifest，聚合能力目录。
@@ -291,6 +307,21 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 		// 命令就该在树上——调用时由 L3 给出 PLUGIN_UNAVAILABLE（"装插件"），
 		// 而不是 unknown command（"这个能力不存在"，与声明自相矛盾）。
 		if len(p.inst.Capabilities) > 0 {
+			// 实例声明与同一插件的 manifest 撞名：宿主会把它当成"同一能力的另一个
+			// 变体"合并，flag 归属按变体切分——于是 manifest 那份的 `--path` 被划给
+			// "兄弟插件"，内建能力当场不可用，而报错看起来像调用方写错了 flag
+			// （实测：operationId=get 能让 `loom http get --path` 失效）。声明面
+			// 重复表达同一件事只有一种正确结果：解析期就拒绝（ADR-126）。
+			if p.m != nil {
+				for capName := range p.inst.Capabilities {
+					if hasCapability(p.m.Capabilities, capName) {
+						c.noteErr(fmt.Errorf(
+							"instance %q: 能力 %q 已由插件 %s 的 manifest 声明，实例声明不得重复表达同一能力（会给同一命令造出互斥的 flag 表）；请改名或删掉这条声明",
+							p.inst.ID, capName, p.inst.Plugin))
+						break
+					}
+				}
+			}
 			if _, ok := c.specs[p.kind]; !ok {
 				c.specs[p.kind] = map[string]*capabilitySpec{}
 			}
@@ -346,9 +377,46 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 	// 这里把插件目录里每个可解析的二进制读一遍 manifest（走缓存，命中时零进程），
 	// 把它的能力挂进 specs：命令存在、schema 可见、执行时由 bind 报 UNKNOWN_INSTANCE。
 	addInstalledPlugins(c, env)
+	c.checkCommandNames()
 
 	sort.Strings(c.kinds)
 	return c
+}
+
+// checkCommandNames 拒绝"两个能力名归一成同一条命令"（ADR-126）。
+//
+// 能力名允许 `_` 与 `-`，命令名把 `_` 换成 `-`：于是 `http.list_pets` 与
+// `http.list-pets` 是两个合法但同形的能力。同一条命令不可能同时是两件事，
+// cobra 会静默留一个——正是"少了一条能力但没人知道"的形态。
+func (c *catalog) checkCommandNames() {
+	for _, kind := range c.kinds {
+		seen := map[string]string{}
+		names := make([]string, 0, len(c.specs[kind]))
+		for capName := range c.specs[kind] {
+			names = append(names, capName)
+		}
+		sort.Strings(names)
+		for _, capName := range names {
+			cmd := flagName(capName[len(kind)+1:])
+			if prev, dup := seen[cmd]; dup {
+				c.noteErr(fmt.Errorf(
+					"能力 %q 与 %q 归一成同一条命令 %q（`_` 与 `-` 在命令名上是同一个字符）；请改名，否则总有一条能力从命令面上消失",
+					prev, capName, cmd))
+				continue
+			}
+			seen[cmd] = capName
+		}
+	}
+}
+
+// hasCapability 判断 manifest 的能力列表里是否已有该能力名。
+func hasCapability(caps []string, name string) bool {
+	for _, c := range caps {
+		if c == name {
+			return true
+		}
+	}
+	return false
 }
 
 // addInstalledPlugins 把插件目录里已安装的能力并进命令目录（ADR-105）。
@@ -599,7 +667,10 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 		}
 		sort.Strings(names)
 
-		group := &cobra.Command{Use: kind, Short: kind + " 能力"}
+		// annotation 是"这是能力命令"的唯一标记：root 的 PreRun 守卫据此把
+		// 配置冲突归因成 CONFIG_INVALID，而不会误伤 audit/plugin/config 这类
+		// 嵌套的元命令（它们与能力面无关，配置坏了也该照常工作，ADR-126）。
+		group := &cobra.Command{Use: kind, Short: kind + " 能力", Annotations: map[string]string{annoKind: kind}}
 		// 群组命令必须可运行：cobra 对「不可运行的父命令 + 不认识的子命令」走
 		// ErrHelp（打印用法、退出 0、**不发信封**）——对 agent 来说，一次拼错的
 		// 能力名就等于"成功且无输出"（ADR-074/ADR-110）。提示文案与静态分组共用

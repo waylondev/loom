@@ -399,6 +399,11 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 - **生成器**：`loom-plugin-http-raw spec --file <spec>`（JSON，含 `spec_sha256` 与建议的
   `instance_config`）；`--yaml` 只输出 `capabilities:` 段，stdout 是可直接落盘的数据，用法提示走 stderr。
   退出码：0 成功、2 参数/解析错误（与 `BAD_ARGUMENT` 对齐）。
+- **声明不得与别处重复表达同一件事**（ADR-126，解析期硬错，`CONFIG_INVALID`）：① 同一插件 manifest
+  已声明的能力名（如 `http.get`）不能再由实例声明一次——合并后 `--path` 会被划给"兄弟插件"，内建能力
+  当场失效；② 两个能力名归一成同一条命令（`http.list_pets` 与 `http.list-pets`）——命令名只有一个，
+  总有一条会消失。此时命令树照建（元命令仍可用），**能力命令一律不执行**（`PreRun` 守卫），
+  错误信息点名实例、能力与处置动作。
 
 ### 4.3 自省必须真实
 

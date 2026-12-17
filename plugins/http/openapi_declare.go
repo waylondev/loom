@@ -4,7 +4,26 @@
 // schema，永远不知道 method/path 的存在（ADR-125）。
 package main
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/waylondev/loom/sdk/types"
+)
+
+// reservedCap 是"不能由 spec 顶替"的内建能力名：它们的审计分类（read/write）
+// 写死在 ADR-059 的能力面上，顶替等于让审计分类与真实方法脱钩（ADR-126）。
+var reservedCap = map[string]bool{"http.get": true, "http.send": true}
+
+// genericProps 是每条 spec 派生能力都会挂上的通用请求修饰（同名的 spec 参数
+// 会被它盖掉，只留一个 flag——那是静默丢参，必须拒绝）。
+var genericProps = map[string]string{
+	"query":        "--query（附加查询参数）",
+	"headers":      "--headers（附加请求头）",
+	"body":         "--body（请求体原文）",
+	"content_type": "--content-type（请求 Content-Type）",
+	"max_bytes":    "--max-bytes（响应读取上限）",
+}
 
 // declaration 是 `spec` 子命令的输出（宿主与用户都只读这一份）。
 type declaration struct {
@@ -27,7 +46,7 @@ type capabilityDecl struct {
 // 出参 schema 复用 http.get/send 那一份（`httpOutputSchema`）：spec 派生的能力与手写
 // 能力走**同一条**传输与同一个信封，出参形状当然只能是同一个——响应原文 + status +
 // headers + size。这不是"懒得想"，是 ADR-088 的直接后果。
-func (si *specIndex) declare() declaration {
+func (si *specIndex) declare() (declaration, error) {
 	var outSchema map[string]any
 	_ = json.Unmarshal(httpOutputSchema, &outSchema)
 
@@ -39,9 +58,32 @@ func (si *specIndex) declare() declaration {
 	}
 	for _, leaf := range si.Order {
 		op := si.Ops[leaf]
+		// 与插件自己的声明面撞名：`http.get` / `http.send` 是写审计分类锚定的两个
+		// 内建能力（ADR-043/059）。同名声明不会被"合并"成更强的东西——宿主会把它当
+		// 同一能力的另一个变体，于是 `--path` 被划给"兄弟插件"，内建能力当场失效，
+		// 而错误信息读起来像调用方写错了 flag（ADR-126）。
+		if reservedCap[op.Cap] {
+			return d, types.E(types.ErrBadArgument, fmt.Sprintf(
+				"operationId 派生出 %q，与 http 插件的内建能力同名；请给该 operation 一个别的 operationId（内建能力名不能由 spec 顶替）",
+				op.Cap))
+		}
 		props := map[string]any{}
 		required := []string{}
 		for _, p := range op.Params {
+			// 两个参数归一后同名（query 的 id + header 的 id）：flag 只有一个，
+			// 无论保留哪一个，另一个都会在命令面上消失——而"少了一个参数"在
+			// agent 眼里等于"这个 API 不需要它"（ADR-126）。拒绝，让它改名。
+			if prev, dup := props[p.Flag]; dup {
+				_ = prev
+				return d, types.E(types.ErrBadArgument, fmt.Sprintf(
+					"%s: 两个参数归一后都叫 %q（%s 里 %s 与另一处同名）；命令行 flag 只有一个，请用 operation 级 parameters 覆盖或改 spec",
+					op.Cap, p.Flag, op.Method+" "+op.Path, p.In))
+			}
+			if genericProps[p.Flag] != "" {
+				return d, types.E(types.ErrBadArgument, fmt.Sprintf(
+					"%s: 参数名 %q 与通用请求修饰 %s 冲突（那是每个 spec 派生能力都带的旋钮）；请换一个参数名",
+					op.Cap, p.Flag, genericProps[p.Flag]))
+			}
 			props[p.Flag] = p.Schema
 			if p.Required {
 				required = append(required, p.Flag)
@@ -80,5 +122,5 @@ func (si *specIndex) declare() declaration {
 			Write: op.Method != "GET" && op.Method != "HEAD" && op.Method != "OPTIONS",
 		}
 	}
-	return d
+	return d, nil
 }

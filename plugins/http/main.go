@@ -134,7 +134,11 @@ func runSpec(args []string) int {
 		fmt.Fprintln(os.Stderr, "spec: "+err.Error())
 		return 2
 	}
-	decl := idx.declare()
+	decl, derr := idx.declare()
+	if derr != nil {
+		fmt.Fprintln(os.Stderr, "spec: "+derr.Error())
+		return 2
+	}
 
 	if *asYAML {
 		// 只输出 `capabilities:` 这一段：它就是 capabilities 文件的内容，也可以直接

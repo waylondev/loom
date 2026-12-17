@@ -2994,5 +2994,81 @@ wire 仍由驱动库执行。**
 `internal/cli` 3 条（声明进命令树、manifest 与声明不重复记实例、`bind` 放行）、
 `plugins/http` 11 条（夹具四 operation、声明形状、撞名、外链参数引用、空 paths、派生名、
 请求还原四类冲突、查表、schema 裁剪、Swagger 2 body、spec 子命令退出码）；
-端到端 `scripts/acceptance-http-openapi.sh` 23 条断言（真起 HTTP 对端，逐项核对 method/path/header/
+端到端 `scripts/acceptance-http-openapi.sh` 23 条断言（ADR-126 扩到 32 条）（真起 HTTP 对端，逐项核对 method/path/header/
 cookie/body），已进 CI。
+
+---
+
+### ADR-126 0.5.24 复核：声明面五处"看起来对、实际错"的边界（0.5.25，2026-12-18）
+
+**背景**：ADR-125 落地后按"用敌对 spec 打自己"的方式复核了一遍（`operationId` 取内建名、同名参数
+跨位置、参数名撞通用修饰、Swagger 2.0 的 `basePath`、path item 的 `$ref`、路径参数带空格/百分号/
+斜杠）。五处都**不是解析失败**，而是解析成功但结果与调用方想的不一样——这类错误最贵：命令能跑、
+响应 200，唯独打到了另一个资源、或少了那一个参数。
+
+**决定性事实（实测，非推理）**：
+
+1. 路径参数 `a b` 发出的 request-target 是 `/pets/a%2520b`。原因链：插件先 `url.PathEscape`
+   一次，传输层把它写进 `url.URL.Path`（**已解码**形态）再由 `net/url` 编码一次。服务端解码得到
+   字面量 `a%20b`——一条完全合法、指向另一个资源的请求。`100%` → `%2525`、`a/b` → `%252F`（同上）。
+2. `operationId: get` 的 spec 生成 `http.get` 声明，宿主把它当作 http 插件 `http.get` 的**另一个
+   变体**合并。于是 `--path` 被划给"兄弟插件"，`loom http get --path /x` 报
+   `--path 未由插件 http:raw 声明（该参数属于同一能力的兄弟插件）`——**内建能力当场失效**，
+   而报错读起来像调用方拼错了 flag。
+3. spec 里 query 的 `id` 与 header 的 `id` 归一后都是 flag `id`：声明里后者静默覆盖前者，
+   命令面上少一个参数，agent 会得出"这个 API 不需要它"。参数名撞 `query` / `headers` /
+   `body` / `content_type` / `max_bytes` 时同样被通用修饰静默盖掉。
+4. Swagger 2.0 的 `basePath` 没有拼进路径：整份 spec 的请求少一层前缀，落到 404 上，
+   而 404 在 loom 里是**数据**（ADR-059）——于是它不是错误，是一份看起来正常的空响应。
+5. path item 本身可以是 `$ref`：不跟进去，整条路径**静默消失**，声明的条数与 spec 的 operation
+   数不一致，而没人对账。
+
+**决策 1 —— 路径参数不预先转义，结构字符 fail-closed（插件）**
+
+值原样代入，编码只发生在 `net/url` 一处。代价是 `/` `?` `#` 与 CR/LF/NUL 必须拒绝：它们改变的是
+URL 的**结构**而不是值的内容，转义它们等于让调用方以为发出去的是 A、实际落到 B。
+错误码 `BAD_ARGUMENT`，message 点名 flag 与那个字符。
+
+被否：把 `/` 编码成 `%2F` 保留（Go 的 `URL.Path` 表达不了"段内斜杠"，要引入 `RawPath` 双写——
+为一个少见入参把传输层改成两套路径表示，收益与风险不成比例）；自动把值塞进 `RawPath`。
+
+**决策 2 —— 声明不得顶替插件自身的能力（插件生成期拒 + 宿主解析期拒）**
+
+- 插件侧：`spec` 生成声明时，`http.get` / `http.send` 这两个内建名字直接报错，message 要求换
+  `operationId`。它们是审计分类（read/write）的锚点（ADR-043/059），顶替等于让分类与真实方法脱钩。
+- 宿主侧：实例声明里出现"同一插件 manifest 已声明的能力名" → `CONFIG_INVALID`，命令树照建但
+  **能力命令一律不执行**（`root` 的 `PreRun` 守卫，靠 `loom.kind` annotation 只作用于能力子树；
+  `version` / `audit` / `plugin` 这些元命令不受影响——配置坏了排障工具反而更该能用）。
+- 为什么必须硬失败而不是 warning：合并后的命令是"两种 flag 表取并集、归属按变体切分"，
+  它不只是少了能力，而是**多出一个会误报参数错的假象**。半棵命令树的结果不可信。
+
+被否：宿主给冲突的声明自动改名（`--header-id`）；把冲突降级成 `warnings` 继续跑；
+"只保留 manifest 的、丢掉声明的"（都是静默取舍，只是换个地方静默）。
+
+**决策 3 —— 声明不得静默丢参（插件生成期拒）**
+
+同一 operation 内两个参数归一后同名 → 报错并说明是哪个位置撞了哪个位置；参数名与通用修饰
+（`query`/`headers`/`body`/`content_type`/`max_bytes`）同名 → 报错。理由与决策 2 同一条：
+少一个 flag 在 agent 眼里等价于"这个 API 不需要它"，那是把缺陷伪装成事实。
+
+**决策 4 —— Swagger 2.0 的 `basePath` 拼进路径；path item 的 `$ref` 展开**
+
+`basePath` 是路径的一部分（OAS3 用 `servers`，那是 `base_url` 的事，归实例配置，插件不碰）。
+path item 的 `$ref` 与参数 `$ref` 一样按本地指针展开，外链仍 fail-closed。
+
+**决策 5 —— 声明里的 `spec` 路径写绝对路径；"能力不在索引里"要说清楚**
+
+声明产物里的 `spec_file` / `instance_config.spec` 是绝对路径：它们会被原样抄进
+`instance.config.spec`，而那个路径按进程 cwd 解析——相对路径意味着"换个目录敲命令就找不到 spec"。
+另外，实例声明了能力但 `config.spec` 缺失时，原来的 `http.x not implemented` 换成两句可执行的诊断
+（缺 `config.spec` / 索引里没有该 operation，提示重跑 `spec` 并同步摘要）。
+
+**影响面**：插件 `spec` 输出形状不变（仍 `spec_file`/`spec_sha256`/`capabilities`/`instance_config`），
+只是值从相对变绝对、并新增两类生成期错误；宿主新增 `catalog.err` 与能力命令的 `PreRun` 守卫，
+元命令行为不变；`bind` 不变。**唯一行为变化向"更早报错"方向移动**，没有新增静默路径。
+
+**回归**：`plugins/http` 新增 8 条（不双重编码、结构字符拒绝、顶替内建名、同名参数、
+通用修饰名、basePath、path item `$ref`、spec 绝对路径），`internal/cli` 新增 2 条
+（声明与 manifest 撞名、命令名归一撞车）；端到端脚本从 23 条扩到 **32 条**，新增
+`4.8/4.9`（线上 request-target 只编码一次）、`5.5/5.6/5.7`（结构字符与 cookie 注入拒绝）、
+`5b.1/5b.2/5b.3`（生成期错误与 Swagger2 basePath 真实请求）。

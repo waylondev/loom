@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"errors"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/waylondev/loom/internal/config"
@@ -97,7 +99,26 @@ func RunWith(ctx context.Context, args []string, out, errOut io.Writer) int {
 // 但 config 坏掉不该掩盖与它无关的错误（ADR-074）：`--output yaml`、`--timeout 999s`
 // 这类契约 flag 的错误在命令树为空时同样会先炸，它们的真实原因就是调用方传错了，
 // 必须如实报 BAD_ARGUMENT。故只有"未知命令"这一类才归因到 config。
+// errConfigTree 是"配置与声明面自相矛盾"的哨兵（ADR-126）：能力命令在 PreRun 就
+// 停下，由 execFailure 归因成 CONFIG_INVALID——半棵命令树跑出来的结果不可信
+// （某些能力被合成了互斥的 flag 表），不能让它照常执行。
+var errConfigTree = errors.New("配置文件与声明面冲突（命令树不完整）")
+
+// isAbilityCmd 判断该命令是否属于"动态能力树"（loom <kind> <capability>）。
+func isAbilityCmd(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if _, ok := c.Annotations[annoKind]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func execFailure(root *cobra.Command, args []string, treeErr, execErr error) *envelope.Envelope {
+	if treeErr != nil && errors.Is(execErr, errConfigTree) {
+		return envelope.Fail(commandForArgs(root, args), "CONFIG_INVALID",
+			treeErr.Error(), envelope.ExitBadArgs, 0)
+	}
 	if treeErr != nil && isUnknownCommandErr(execErr) {
 		return envelope.Fail(commandForArgs(root, args), "CONFIG_INVALID",
 			"配置文件无法解析（命令树为空，任何能力命令都会表现为未知命令）: "+treeErr.Error(),
@@ -662,6 +683,10 @@ func defaultHome() string {
 // （version/init/config/doctor/status/schema/plugin/audit/echo）仍是静态的——
 // 它们是宿主自身的操作面，不是能力面。
 func newRootCmd(args []string) (*cobra.Command, error) {
+	// 先读 config + manifest：命令树与树是否可信必须同源（ADR-126 的 PreRun 守卫
+	// 要在闭包里看到这份结论，故提前到建树之前）。
+	cmds, treeErr := dynamicCommands(args)
+
 	root := &cobra.Command{
 		Use:   "loom",
 		Short: "loom: Agent-First 插件化协议 CLI",
@@ -677,7 +702,16 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 		// 放在 PreRun 而不是各 RunE 里，是为了元命令（version/status/schema…）与
 		// 能力命令共用同一条规则——一份事实只有一处表达。
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			return validateOutput(cmd)
+			if err := validateOutput(cmd); err != nil {
+				return err
+			}
+			// 只有**能力命令**（动态树标记过的 kind 子树）在命令树不完整时停手
+			// （ADR-126）：audit/plugin/config 这些嵌套元命令与能力面无关，
+			// 配置坏了也该照常工作（否则一个坏 config 会让排障工具全部失效）。
+			if treeErr != nil && isAbilityCmd(cmd) {
+				return errConfigTree
+			}
+			return nil
 		},
 	}
 
@@ -704,11 +738,10 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 	// 动态能力命令：读 config + manifest 生成 loom <kind> <capability>。
 	// 读不到 config 时返回空树 + 错误：错误留给 Run 归因（CONFIG_INVALID，
 	// 09 §7 #13），在这里吞掉会让调用方看到误导性的 unknown command。
-	cmds, cfgErr := dynamicCommands(args)
 	for _, c := range cmds {
 		root.AddCommand(c)
 	}
-	return root, cfgErr
+	return root, treeErr
 }
 
 // dynamicCommands 预解析 args 里的 --config/--home/--plugin-dir，读 config，
@@ -721,6 +754,11 @@ func dynamicCommands(args []string) ([]*cobra.Command, error) {
 		return nil, err
 	}
 	cat := buildCatalog(cfg, e)
+	if cat.err != nil {
+		// 配置与声明面自相矛盾（ADR-126）：命令树照常返回（元命令仍可用），
+		// 但错误必须归因成 CONFIG_INVALID——静默留一半命令树才是真正的问题。
+		return cat.dynamicKindCmds(), cat.err
+	}
 	return cat.dynamicKindCmds(), nil
 }
 

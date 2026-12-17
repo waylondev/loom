@@ -20,7 +20,12 @@ class H(BaseHTTPRequestHandler):
     def _echo(self, body: bytes):
         payload = json.dumps({
             "ok": True,
+            "method": self.command,
             "path": self.path,
+            "trace": self.headers.get("X-Trace", ""),
+            "cookie": self.headers.get("Cookie", ""),
+            "ctype": self.headers.get("Content-Type", ""),
+            "payload": body.decode("utf-8", "replace"),
             "body": body.decode("utf-8", "replace"),
         }, ensure_ascii=False).encode()
         self.send_response(200)

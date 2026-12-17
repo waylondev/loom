@@ -23,7 +23,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,7 +74,17 @@ func (in *instance) buildSpecRequest(op *specOp, params map[string]any) (map[str
 			if serr != nil {
 				return nil, types.E(types.ErrBadArgument, "参数 "+p.Flag+": "+serr.Error())
 			}
-			path = strings.ReplaceAll(path, "{"+p.Wire+"}", pathEscape(s))
+			// 值原样代入，**不预先转义**：传输层写的是 url.URL.Path（已解码形态），
+			// 由 net/url 统一编码。这里再 PathEscape 一次会变成双重编码——
+			// `a b` 会发成 `/pets/a%2520b`，服务端解码得到字面量 `a%20b`，
+			// 请求落到另一个资源上，而且看起来一切正常（ADR-126）。
+			// 代价是这三个字符必须拒绝：它们会改变 URL 的结构，而不是值的内容。
+			if bad := pathSepChar(s); bad != 0 {
+				return nil, types.E(types.ErrBadArgument, fmt.Sprintf(
+					"参数 %s 的值不能包含 %q（它会被拼进路径，%q 会改变请求指向的资源）: %s",
+					p.Flag, string(bad), string(bad), s))
+			}
+			path = strings.ReplaceAll(path, "{"+p.Wire+"}", s)
 		case "query":
 			if _, dup := extraQuery[p.Wire]; dup {
 				return nil, types.E(types.ErrBadArgument,
@@ -92,6 +101,12 @@ func (in *instance) buildSpecRequest(op *specOp, params map[string]any) (map[str
 			s, serr := scalarString(v)
 			if serr != nil {
 				return nil, types.E(types.ErrBadArgument, "参数 "+p.Flag+": "+serr.Error())
+			}
+			// Cookie 是 `; ` 分隔的多条 KV：值里带分隔符等于悄悄多发一条 cookie，
+			// 控制字符则会被传输层拒绝（但报错点离调用方很远）。在这里说清楚。
+			if bad := cookieBadChar(s); bad != 0 {
+				return nil, types.E(types.ErrBadArgument, fmt.Sprintf(
+					"参数 %s 的值不能包含 %q（cookie 值里它会切开另一条 cookie）", p.Flag, string(bad)))
 			}
 			cookies = append(cookies, p.Wire+"="+s)
 		}
@@ -185,11 +200,29 @@ func scalarString(v any) (string, error) {
 	return "", fmt.Errorf("不接受 %T（该位置只接受标量）", v)
 }
 
-// pathEscape 转义一个路径段。
+// pathSepChar 返回第一个会改变 URL **结构**的字符（0 = 安全）。
 //
-// url.PathEscape 会把 "/" 编码成 %2F——路径参数本就该是单段，编码掉才是对的
-// （否则一个带 / 的参数能把请求打到另一个资源上）。
-func pathEscape(s string) string { return url.PathEscape(s) }
+// 路径参数的值只需要"是值"，不需要"带结构"：`/` 会多切一段、`?` 会被传输层当成
+// 查询串起点、`#` 从不发给服务端。转义它们等于让调用方以为发出去的是 A、实际落到 B，
+// 所以拒绝并说清楚（ADR-126）。
+func pathSepChar(s string) rune {
+	for _, r := range s {
+		if r == '/' || r == '?' || r == '#' || r == 0 || r == '\r' || r == '\n' {
+			return r
+		}
+	}
+	return 0
+}
+
+// cookieBadChar 返回 cookie 值里的非法字符（`;` 切分 cookie、控制字符无线上语义）。
+func cookieBadChar(s string) rune {
+	for _, r := range s {
+		if r == ';' || r == ',' || r == 0 || r == '\r' || r == '\n' {
+			return r
+		}
+	}
+	return 0
+}
 
 // ---- 小工具 ----
 
