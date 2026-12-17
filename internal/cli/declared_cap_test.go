@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -155,7 +156,13 @@ func TestDeclaredCapDuplicatingManifestIsError(t *testing.T) {
 
 	// 预置 manifest 缓存（格式见 registry.manifest_cache.go），避免在测试里执行插件进程：
 	// 身份是 (规范化绝对路径, size, mtime_ns)，三者必须与磁盘上的文件一致。
-	bin := filepath.Join(pluginDir, "loom-plugin-http-raw")
+	// Windows 的插件发现要求 `.exe` 后缀（internal/registry/reconcile.go 的 platformExtPattern），
+	// 少了它这棵树根本没有插件、撞名也就无从发生——测试必须按平台造文件名。
+	binName := "loom-plugin-http-raw"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bin := filepath.Join(pluginDir, binName)
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
