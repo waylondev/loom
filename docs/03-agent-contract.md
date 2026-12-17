@@ -377,6 +377,29 @@ loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configS
 - `instances` = 配置中声明了该能力的实例（`id` + `plugin` 引用）；内建兜底能力（如 `file.*`）在无对应实例时为 `[]`——命令存在、插件/实例缺失，调用会得到 `PLUGIN_UNAVAILABLE`。
 - **没有** `readonly` / `writable` / `policy`：授权归目标系统（ADR-027）。Agent 想知道"能不能写"，答案是"能不能由目标系统决定"——直接调用，用 `error.code`/`error.message` 判读结果。
 
+### 4.4 实例级能力声明（ADR-125）
+
+能力的**声明来源有两处**，对 agent 是同一件事，不许出现"schema 里有、命令树里没有"：
+
+| 来源 | 谁写 | 用于 |
+|---|---|---|
+| 插件 manifest `capabilities` | 插件作者 | 手写能力（`http.get` / `db.query` …） |
+| `config.yaml` 的 `instance.capabilities` / `capabilities_file` | 用户或生成器（一份 OpenAPI 展开成 N 个 operation） | spec 派生的能力（`http.list_pets` …） |
+
+- **命令面**：声明了就有命令。插件未安装也长在树上——调用时是 `PLUGIN_UNAVAILABLE`（"去装插件"），
+  不是 `unknown command`（"这个能力不存在"），后者与声明自相矛盾。
+- **能力名 vs 命令名**：能力名是声明键，全小写 snake（`http.list_pets`）；命令名由同一条替换规则
+  `_ → -` 得到（`loom http list-pets`）。`schema` 里出现的是能力名，`--help` 里出现的是命令名。
+- **调用期二分**（§2.6 的三层归因不变）：manifest 声明 **或** 实例声明 → 放行到插件；插件没实现 →
+  `SERVICE_NOT_AVAILABLE`。声明不说"一定能做"，只说"这个实例自称能做"。
+- **入参**：`required` 由宿主在起插件之前判（`BAD_ARGUMENT`，0ms）；读 operation 的入参声明里没有
+  `body` → 宿主连 `--body` 这个 flag 都不生成（报 `unknown flag`，比"运行时再拒"更早）。
+- **一致性**：spec 是事实源、声明是生成物。`instance.config.spec_sha256` 由插件在 `Connect` 期核对，
+  不符即 `CONNECT_FAILED`，message 给出重新生成命令。这是唯一的"要先修配置再跑"的失败形态。
+- **生成器**：`loom-plugin-http-raw spec --file <spec>`（JSON，含 `spec_sha256` 与建议的
+  `instance_config`）；`--yaml` 只输出 `capabilities:` 段，stdout 是可直接落盘的数据，用法提示走 stderr。
+  退出码：0 成功、2 参数/解析错误（与 `BAD_ARGUMENT` 对齐）。
+
 ### 4.3 自省必须真实
 
 `loom schema` 必须由**宿主读 manifest + 配置实例实时合成**，不得硬编码能力清单；任何插件新增能力 → `loom schema` 立即反映（无需改宿主）。

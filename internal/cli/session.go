@@ -161,12 +161,24 @@ func (s *session) bind() *envelope.Envelope {
 	if s.manifest, err = registry.ReadManifestCached(s.env.home, s.bin, nil); err != nil {
 		return s.fail("PLUGIN_UNAVAILABLE", err.Error())
 	}
-	// 能力声明二分（05 §2）：未声明 → SERVICE_NOT_AVAILABLE(4)
-	if !hasCap(s.manifest.Capabilities, s.capability) {
+	// 能力声明二分（05 §2）：未声明 → SERVICE_NOT_AVAILABLE(4)。
+	// 两条声明来源都算数：插件 manifest（I10 插件自述）+ 实例级声明（ADR-125，
+	// 通常由一份 spec 生成）。后者是"这个实例自称能做什么"，插件是否实现由调用
+	// 结果说话（I6），所以这里放行、不预判。
+	if !hasCap(s.manifest.Capabilities, s.capability) && !s.declaresCapability() {
 		return s.fail("SERVICE_NOT_AVAILABLE",
-			"capability "+s.capability+" 未由插件 "+s.inst.Plugin+" 声明")
+			"capability "+s.capability+" 未由插件 "+s.inst.Plugin+" 或实例 "+s.instance+" 声明")
 	}
 	return nil
+}
+
+// declaresCapability 判断本实例是否在 config 里声明了当前能力（ADR-125）。
+func (s *session) declaresCapability() bool {
+	if s.inst == nil || len(s.inst.Capabilities) == 0 {
+		return false
+	}
+	_, ok := s.inst.Capabilities[s.capability]
+	return ok
 }
 
 // verifyInstalledIntegrity 校验已登记插件的二进制完整性（06 §3）。

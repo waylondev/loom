@@ -99,8 +99,61 @@ func (spec *capabilitySpec) forInstance(pluginRef string) *capabilitySpec {
 	return spec
 }
 
-// newCapSpec 从单个 manifest 摘出某能力的声明（名字/入参/出参/写标记/边界）。
-// 一处构造，命令面与自省/校验三条路径共用。
+// addDeclaredCap 登记一条**实例级**能力声明（ADR-125）。
+//
+// 与 addCap 的区别只在声明来源：addCap 读插件 manifest，这里读 config 里该实例的
+// `capabilities:`（通常是生成物，例如一份 OpenAPI 文档展开出的 N 个 operation）。
+// 聚合规则（siblings/并集/finalizeVariants）完全复用——实例级声明就是"同一个
+// capability 的又一个声明者"，宿主不需要第二套合并逻辑。
+func (c *catalog) addDeclaredCap(kind, capName, pluginRef string, decl config.CapabilityDecl) {
+	c.mergeCap(kind, capName, pluginRef, func() *capabilitySpec {
+		return newCapSpecFromDecl(kind, capName, pluginRef, decl)
+	})
+}
+
+// noteCapInstance 记"该实例提供该能力"。
+//
+// 同一 (capability, id, plugin) 只记一次：一条能力可能同时由 manifest 与实例级声明
+// 表达（ADR-125 允许），自省视图不该把同一个实例列两遍。
+func (c *catalog) noteCapInstance(capName, id, plugin string) {
+	for _, e := range c.capInstances[capName] {
+		if e["id"] == id && e["plugin"] == plugin {
+			return
+		}
+	}
+	c.capInstances[capName] = append(c.capInstances[capName], map[string]any{
+		"id":     id,
+		"plugin": plugin,
+	})
+}
+
+// newCapSpecFromDecl 把实例级声明翻成 capabilitySpec（不做任何协议解释）。
+func newCapSpecFromDecl(kind, capName, pluginRef string, decl config.CapabilityDecl) *capabilitySpec {
+	name := capName
+	if len(name) > len(kind)+1 && name[:len(kind)+1] == kind+"." {
+		name = name[len(kind)+1:]
+	}
+	spec := &capabilitySpec{capability: capName, name: name, kind: kind, plugin: pluginRef}
+	if decl.Input != nil {
+		if raw, err := json.Marshal(decl.Input); err == nil {
+			spec.props, spec.required = parseParamSchema(raw)
+		}
+	}
+	if decl.Output != nil {
+		if raw, err := json.Marshal(decl.Output); err == nil {
+			spec.output = raw
+		}
+	}
+	// 声明了 write 就是显式分类（writeKnown=true）；没声明则沿用后缀启发式（ADR-043）。
+	// 注意：这里**不能**把"没写 write: true"当成 writeKnown——那会让一个只声明了
+	// 部分能力的实例把兄弟插件的写分类一起改成"已知且非写"。
+	if decl.Write {
+		spec.writeKnown = true
+		spec.write = true
+	}
+	return spec
+}
+
 func newCapSpec(kind, capName, pluginRef string, m *registry.Manifest) *capabilitySpec {
 	name := capName
 	if len(name) > len(kind)+1 && name[:len(kind)+1] == kind+"." {
@@ -233,6 +286,28 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 		if p.kind == "" {
 			continue
 		}
+		// 实例级能力声明（ADR-125）：先记，与插件是否安装无关。
+		// 为什么在"找不到插件就 continue"之前：声明面已经说了这个实例能做什么，
+		// 命令就该在树上——调用时由 L3 给出 PLUGIN_UNAVAILABLE（"装插件"），
+		// 而不是 unknown command（"这个能力不存在"，与声明自相矛盾）。
+		if len(p.inst.Capabilities) > 0 {
+			if _, ok := c.specs[p.kind]; !ok {
+				c.specs[p.kind] = map[string]*capabilitySpec{}
+			}
+			names := make([]string, 0, len(p.inst.Capabilities))
+			for capName := range p.inst.Capabilities {
+				names = append(names, capName)
+			}
+			sort.Strings(names) // 命令树/自省输出必须确定
+			for _, capName := range names {
+				c.noteCapInstance(capName, p.inst.ID, p.inst.Plugin)
+				c.addDeclaredCap(p.kind, capName, canonicalRef(p.inst.Plugin), p.inst.Capabilities[capName])
+			}
+			if !seenKind[p.kind] {
+				seenKind[p.kind] = true
+				c.kinds = append(c.kinds, p.kind)
+			}
+		}
 		// 插件未安装 / manifest 不可读：仅 file 类保留协议边界兜底，其余跳过。
 		if !p.found || p.m == nil {
 			if _, ok := c.specs[p.kind]; !ok {
@@ -246,10 +321,7 @@ func buildCatalog(cfg *config.File, env env) *catalog {
 		}
 		for _, capName := range p.m.Capabilities {
 			// 实例归属先记：同能力多插件时，"哪些实例能用"仍要完整（自省视图用）。
-			c.capInstances[capName] = append(c.capInstances[capName], map[string]any{
-				"id":     p.inst.ID,
-				"plugin": p.inst.Plugin,
-			})
+			c.noteCapInstance(capName, p.inst.ID, p.inst.Plugin)
 			c.addCap(p.kind, capName, canonicalRef(p.inst.Plugin), p.m)
 		}
 		if !seenKind[p.kind] {
@@ -434,13 +506,26 @@ var builtinFallbacks = map[string]map[string]*capabilitySpec{
 // （首个声明者），那次覆盖会污染该插件的精确声明——自省会变成"两个变体都写着
 // primary"。故聚合对象单独构造、props 单独拷贝。
 func (c *catalog) addCap(kind, capName, pluginRef string, m *registry.Manifest) {
+	c.mergeCap(kind, capName, pluginRef, func() *capabilitySpec {
+		return newCapSpec(kind, capName, pluginRef, m)
+	})
+}
+
+// mergeCap 是能力聚合（siblings / 入参并集 / 变体收尾，ADR-041）的**唯一**实现。
+// 声明来源有两处——插件 manifest（addCap）与实例级声明（addDeclaredCap）——但
+// "同一个 capability 被多个声明者表达"这件事只允许有一种合并规则，否则两处一漂移，
+// help 里的 flag 表就与 `schema` 对不上。
+//
+// build 每次产出一个**新的** spec：聚合体（cur）与各声明者（siblings）必须是不同对象，
+// 否则合并第二个声明者的入参时会就地改掉第一个变体的入参（自省视图串味）。
+func (c *catalog) mergeCap(kind, capName, pluginRef string, build func() *capabilitySpec) {
 	if c.specs[kind] == nil {
 		c.specs[kind] = map[string]*capabilitySpec{}
 	}
-	sub := newCapSpec(kind, capName, pluginRef, m)
+	sub := build()
 	cur, exists := c.specs[kind][capName]
 	if !exists {
-		cur = newCapSpec(kind, capName, pluginRef, m)
+		cur = build()
 		cur.props = mergeProps(nil, sub.props)
 		cur.siblings = map[string]*capabilitySpec{pluginRef: sub}
 		cur.propOwners = map[string][]string{}
@@ -547,7 +632,10 @@ func (c *catalog) dynamicKindCmds() []*cobra.Command {
 // 填入 params（见 run 的 flagToParam）。
 func (spec *capabilitySpec) command() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   spec.name,
+		// 命令名 = 能力名去掉 kind 前缀后的 kebab 形态（`http.list_pets` → `loom http list-pets`）。
+		// 能力名是**声明键**（保持 snake，与 config/manifest 同一写法），命令名是**人按的**，
+		// 两者用同一条替换规则（_ → -）关联，不再有第二套命名约定。
+		Use:   flagName(spec.name),
 		Short: spec.capability,
 		// 能力命令的入参全部是 flag（ADR-041 由 schema 推导）。多余的位置参数
 		// 一律拒绝，且必须说清"这是多给的位置参数"——用 cobra.NoArgs 会报成
@@ -849,7 +937,8 @@ func paramViolation(eff *capabilitySpec, params map[string]any) string {
 //
 // 为什么由宿主判：插件的 required 检查发生在 Connect 之后，后端不可达时
 // "少传了参数"会被 TIMEOUT 抢先（实测：少给 --documents，回来的是"本次生效
-// 超时 2s…"）。required 是插件自述的事实，宿主按声明判一遍不改写语义，
+// 超时 2s…"）。required 是**声明**里的事实（插件 manifest 或实例级声明，ADR-125），
+// 宿主按声明判一遍不改写语义，
 // 且参数错永远是 BAD_ARGUMENT、不依赖后端是否活着。
 func missingRequired(eff *capabilitySpec, params map[string]any) string {
 	keys := append([]string(nil), eff.required...)

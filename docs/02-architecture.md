@@ -1785,7 +1785,7 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 | 新增 mq 驱动（kafka/mqtt 之外，如 RabbitMQ/Redis Stream） | `mq.consume/publish` 契约已定，offset 是不透明游标（ADR-035） | 仅新插件 |
 | 新增 file 驱动（sftp 之外，如 S3/GCS/本地） | `file.list/open/write/delete` 契约完整，root 边界宿主声明式判定 | 仅新插件 |
 | **db:redis 的第二个 kind** | 同一份 db-redis 实现，`kind` 字段换 `cache` 即可挂成 `cache:redis`（能力名前缀校验不拦） | 仅新插件 |
-| **http 协议族（`http:raw`）** | ADR-059：传输用标准库、认证按五维拆解、`status` 是数据；OpenAPI 只做**构建期** codegen，不进运行期 | 仅新插件 |
+| **http 协议族（`http:raw`）** | ADR-059：传输用标准库、认证按五维拆解、`status` 是数据；ADR-125：OpenAPI/Swagger **在插件运行期**读成能力声明（`spec` 子命令 → instance 的 `capabilities`），宿主仍只认"能力名 + 声明" | 仅新插件 + 一行配置（`capabilities_file`） |
 
 ### 7.2 新增 kind/能力：零宿主改动（ADR-041 元驱动）
 
@@ -1796,6 +1796,7 @@ DBHub 把"工具定义本身占多少上下文"当成一等设计目标（2 个�
 | 方向 | 依据 | 改动面 |
 |---|---|---|
 | embedded 插件（离线分发） | ADR-004「未来：embedded 插件用于离线分发」 | 编译期打包，不阻塞主线 |
+| gRPC 能力派生（`grpc:generic`） | ADR-125 的判据：有外部契约文档（`.proto` / server reflection）就能派生能力面，声明形状与 HTTP 完全一致 | 新插件 + 一个 proto 读取器；宿主与 SDK 零改动 |
 
 ### 7.4 明确不做（会破坏优势，越界）
 
@@ -2873,3 +2874,125 @@ db-file 0.1.8（惰性连接 + `params` 声明 `x-loom-json-top`）、db-mongo 0
 CI 三个平台的 build/test job 加 `go test ./internal/cli -run TestEchoChaos -count=10`
 （这条竞态的高重复取样），macos-latest 必须连绿。
 
+
+### ADR-125 一份 spec 长出一棵命令树：能力声明下沉到实例，协议语义仍留在驱动（0.5.24，2026-12-17）
+
+**背景**：外部评审给了两条批评与一个愿景，需要逐条判、而不是照抄：
+
+1. 「loom 的定位是协议层，却把宿主↔插件的进程间通讯做成了 RPC（gRPC），应该用 stdin/stdout」；
+2. 「应该以 HTTP 为核心，凭一份 OpenAPI/Swagger 文档就能生成 CLI 命令接入别的系统」；
+3. 「其他协议不要每套都手写代码，找一种更优雅的、声明式的扩展方式」。
+
+**先纠正一个事实**：loom 从来没有 gRPC。`internal/runtime` 的 `AllowedProtocols` 只开 `netrpc`
+（gob over yamux，官方 go-plugin 的默认协议）；`go.mod` 里出现的 `google.golang.org/grpc` /
+`protobuf` / `yamux` 是 go-plugin 自己 `require` 进来的**间接依赖**，loom 一行都没调用。
+所以批评 1 有一半是想象出来的对象——但它的另一半（"是不是该换成管道上的纯文本问答"）是真问题，
+见下面第 3 节。
+
+**决策 1：能力是数据，spec 派生的声明落在 instance 上（不是插件二进制，也不是宿主）。**
+
+数据流（一条命令的真实路径，宿主全程不知道 OpenAPI 是什么）：
+
+```
+  petstore.yaml ──(插件 `spec` 子命令)──▶ 能力声明（input/output schema + write）
+                                             │  用户/脚本贴进 config.yaml 或独立声明文件
+                                             ▼
+   config.yaml: instances.pets.capabilities{http.list_pets: {...}}   ← 宿主读它，原样聚合进命令树
+                                             │
+                                             ▼
+   loom http list-pets --pi-d… ──▶ 宿主（只认"能力名 + 声明"）──▶ 插件 Connect：读 spec、核对摘要
+                                                                    Invoke：参数 → 一次真实请求
+```
+
+- **新增配置键**（`internal/config`）：`instance.capabilities`（内联）与 `instance.capabilities_file`
+  （外部文件，路径**相对 config 所在目录**解析）**二选一**；同时给 → 解析期报错（谁是事实源不能靠猜）；
+  文件读不到 / 解析不了 → 解析期报错（声明面 fail-closed，不做"没有就当空"的降级）。
+  `CapabilityDecl` 只有三个字段 `input` / `output` / `write`，**不含任何协议语义**。
+- **为什么不能落在宿主**：宿主一旦解析 OpenAPI，就等于"宿主认识具体协议族"，直接违反 §3
+  与 §1.1（下一步必然是 `if hasOpenAPIPaths` 这类方言分支）。宿主读到的只能是"I/O schema + 写标记"
+  这种与协议无关的形状。
+- **为什么不"每份 API 生成一个插件二进制"**：那是代码生成，把"能力"从数据变回代码（ADR-041 元驱动
+  的反面）；接入一个业务系统的成本会从"写一行配置"变成"发一个插件版本"。
+- **为什么不做"实例感知 manifest"**（插件 `validate` 接收实例配置，manifest 因实例而异）：manifest
+  会变成 `(binary, config)` 的函数，缓存键（`路径+size+mtime`）失效、8 处调用点连带改，且失败形态是
+  "能力静默消失"（`unknown command`）——比"声明在、实现没跟上"（`SERVICE_NOT_AVAILABLE`）坏得多。
+- **运行期一致性**：声明是生成物，spec 是事实源。`instance.config.spec` + `spec_sha256` 由插件在
+  `Connect` 期核对，不符即 `CONNECT_FAILED`，message 直接给出重新生成的命令
+  （`loom-plugin-http-raw spec --file <spec>`）。这是**唯一**要 agent 照做一次的失败形态。
+- **命名**：能力名是**声明键**，统一 `[a-z0-9_-]` 全小写（与 `registry.validCapability` 同一字符集；
+  两处各写一份是依赖方向使然，边界由 `TestCapabilityDeclLeafCharset` 盯）；命令名是人按的，由同一条
+  替换规则 `_ → -` 得到（`http.list_pets` → `loom http list-pets`）。没有 `operationId` 时按
+  `method + path` 派生（`GET /pets/{petId}` → `get_pets_by_pet_id`）；归一后撞名 → 生成期报错。
+- **入参投影**：spec 的具名参数 → flag（`--limit` / `--pet-id` / `--x-trace`），对象参数走 JSON 文本，
+  **requestBody 不展开属性**：body 是 `--body` 原文（插件不重编码、不补默认值）。spec 声明
+  `required` 的参数由宿主在起插件之前判一次（`BAD_ARGUMENT`，0ms）。
+- **出参**：复用 `http.get`/`http.send` 的 `httpOutputSchema`。响应体原文透传（ADR-088），spec 的
+  `responses` schema **不**用来"结构化"结果——两份事实会让 agent 挑一个信。
+- **写分类**：`GET/HEAD/OPTIONS` 读、其余写，只喂审计，不是授权（§1.1：能不能写由目标系统决定）。
+- **`$ref`**：只展开本地 JSON Pointer（深度上限 16）。外链**参数**引用直接报错（静默跳过等于声明里
+  凭空少一个 flag）；外链 **schema** 引用保留为"自由对象"（我们不假装知道它长什么样）。
+- 插件侧只加了一个子命令与三个文件：`plugins/http/spec` 子命令 ← `spec` 子命令（JSON 全量 / `--yaml`
+  只出 `capabilities:` 段），`openapi.go`（读 → 索引）/ `openapi_declare.go`（索引 → 声明）/
+  `openapi_invoke.go`（参数 → 请求）。插件版本 0.3.3 → 0.4.0，宿主 0.5.22 → 0.5.24。
+
+**决策 2：哪些协议能被"声明化"，边界在哪（回应批评 3）。**
+
+能声明的是**能力面**（命令、入参/出参 schema、写分类、可达边界）；不能声明的是**wire 语义**
+（§4 Library-First：协议实现必须来自成熟库）。所以"不每套手写代码"的正确形态不是"用一份 spec
+描述所有协议"，而是：**凡存在一份外部契约文档的协议族，都能用同一条流水线（文档 → 声明）派生命令面；
+wire 仍由驱动库执行。**
+
+| 协议族 | 已有的"契约文档" | 派生成本 | 现状 |
+|---|---|---|---|
+| HTTP/REST | OpenAPI 3.x / Swagger 2.0 | 已落（`plugins/http` 的 spec 子命令） | ✅ 本轮 |
+| SQL | `information_schema`（表/列/类型） | 已落（`db.schema` 能力） | ✅ 已有 |
+| MongoDB | 无 schema（文档库），能力是通道 | 不需要派生 | ✅ 直传 |
+| Redis / Kafka / MQTT | 无"(命令 × 参数)"契约文档 | 不需要派生：能力就是"通道" | ✅ 直传 |
+| gRPC | `.proto` / server reflection | 需要新插件 + 一个 proto 读取器；**声明形状与 HTTP 完全一致** | ⏳ 候选（写 ADR 前置） |
+| SFTP/FTP | 无契约文档 | 不需要派生 | ✅ 已有 |
+
+判据（新增协议族时先答这一句）：**这个系统有没有一份"外部可读的契约文档"？** 有 → 派生能力面，
+驱动只做 wire；没有 → 能力就是通道，直传即可。两条路都不需要改宿主。
+
+**决策 3：传输层要不要从 netrpc 换成管道上的纯文本问答（回应批评 1 的另一半）。**
+
+事实：一次调用付约 4 次往返（handshake → Dispense → `SdkVersion` → `Connect` → `Invoke` → `Close`），
+多路复用永远用不上；而 go-plugin 的 RPC 本来就跑在 stdin/stdout 上（yamux 套管道）。
+
+判断：**方向成立，但本轮不做，且必须先写 ADR。** 理由三条：
+① §4 明令"有成熟库时手写协议"——换掉 go-plugin 等于自研握手与流序，前提是"go-plugin 的语义在这里
+不成立"，而当前它成立（只是多付几次往返）；
+② 换协议要同时做三处保真补偿才不降级：SDK 版本必须进信封字段、插件必须按 `timeout_ms` 自建 ctx
+（否则驱动原文会被我方的 deadline 盖掉）、宿主必须在自超时之上留 ~2s 的 kill 宽限；
+③ 收益是"删掉一整类竞态"（ADR-124 的排空机制与 macOS `TestEchoChaos` 那条），属于架构整洁，
+不属于当前的可测瓶颈。
+退出条件：**（a）单次调用的传输开销成为可测瓶颈，或（b）出现"插件零依赖 go-plugin"的分发形态。**
+触发任一条再写 ADR。
+
+**被否决的方案**：
+- *宿主解析 OpenAPI*：违反 §3/§1.1，宿主腐化的第一步。
+- *每份 API 生成一个插件二进制*：代码生成，能力从数据变回代码（ADR-041 反面）。
+- *实例感知 manifest（`validate` 带实例上下文）*：manifest 变成 `(binary, config)` 的函数，缓存键与
+  8 处调用点连带改，失败变"静默消失"。
+- *`capabilities` 与 `capabilities_file` 同时生效（合并）*：同一事实两个来源，报错更诚实。
+- *插件侧新增 `CONFIG_INVALID` 错误码*：不自扩错误码词汇表（`types` 是唯一来源），用 `GENERIC` +
+  精确 message + 给出照做的命令。
+- *把 requestBody 属性展开成 flag*：等于替用户决定"这个字段该是个 flag"，且与 `--body` 原文透传冲突。
+- *把 spec 的 response schema 解析成"类型化结果"*：ADR-088 原文透传，不接受第二份事实。
+- *远程 `$ref` 解析*：会把"读一份 spec"变成"一次网络抓取"，命令树构建路径上不许有网络。
+- *能力名允许大小写混写*：`listPets` 与 `list_pets` 会变成两个命令，声明面必须只有一个写法。
+- *另一条被明确记下但不改的历史遗留*：宿主级 go-plugin 客户端在进程收尾期偶发往 **stderr** 打一行
+  `yamux: Failed to write header`（60 次调用中 1 次）。根因是 go-plugin 用 `yamux.Client(conn, nil)`
+  ——配置为 nil 时 yamux 自己 `log.New(os.Stderr, …)`，日志器在**宿主进程**里、绕过了插件侧的噪音过滤。
+  要修就得在宿主进程里换掉 `os.Stderr`（会连带吞掉别的真实 stderr），代价大于收益，记为已知缺口（09 §8.91）。
+
+**影响面**：`internal/config`（三个键 + 声明校验 + 声明文件加载）、`internal/cli`（声明进命令树、
+`bind` 承认两类声明、命令名 kebab）、`plugins/http`（spec 子命令 + 三个新文件 + `Connect` 读 spec）。
+宿主不认识 HTTP/OpenAPI 的任何词汇；SDK 零改动；其余 11 个插件零改动。
+
+**回归**：`internal/config` 8 条（内联/文件/缺文件/二选一/前缀/字符集/非 object/未实现不算错）、
+`internal/cli` 3 条（声明进命令树、manifest 与声明不重复记实例、`bind` 放行）、
+`plugins/http` 11 条（夹具四 operation、声明形状、撞名、外链参数引用、空 paths、派生名、
+请求还原四类冲突、查表、schema 裁剪、Swagger 2 body、spec 子命令退出码）；
+端到端 `scripts/acceptance-http-openapi.sh` 23 条断言（真起 HTTP 对端，逐项核对 method/path/header/
+cookie/body），已进 CI。

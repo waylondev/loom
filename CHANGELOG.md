@@ -1,3 +1,33 @@
+## 0.5.24 — 2026-12-17
+
+- **一份 spec 长出一棵命令树（ADR-125，宿主 + http 插件）**：新增**实例级能力声明**——`config.yaml` 的
+  `instance.capabilities`（内联）或 `instance.capabilities_file`（外部文件，相对 config 目录解析，二者
+  二选一，同时给即解析期报错）。宿主把声明原样聚合进命令树（与 manifest 声明共用同一套聚合规则），
+  **不认识 OpenAPI、不认识 HTTP**；声明只携带 `input`/`output` schema 与 `write` 标记。
+- **`http:raw` 新增 `spec` 子命令（0.3.3 → 0.4.0）**：`loom-plugin-http-raw spec --file openapi.yaml`
+  把 OpenAPI 3.x / Swagger 2.0 投影成能力声明（JSON；`--yaml` 只输出可直接落盘的 `capabilities:` 段）。
+  覆盖：路径/查询/头/cookie 四类参数、本地 `$ref`（外链**参数**引用直接报错，不静默少一个 flag）、
+  路径级参数合并、`requestBody`（OAS3 `content` 与 Swagger2 `in: body`）、无 `operationId` 时按
+  `method + path` 派生、归一后撞名报错。
+- **`http.<operationId>` 直接可调**：插件在 `Connect` 读 spec 并核对 `spec_sha256`（不符 →
+  `CONNECT_FAILED`，message 给出重新生成的命令）；调用期把扁平参数还原成一次真实请求
+  （路径占位符 `PathEscape` 替换、具名参数进 query/header/cookie、`--body` 原文透传）。
+  具名参数与 `--query`/`--headers` 同键 → `BAD_ARGUMENT`「请只写一处」，不静默取舍。
+- **命名只一条规则**：能力名是声明键（全小写 snake，与 `registry.validCapability` 同一字符集），
+  命令名由 `_ → -` 得到（`http.list_pets` → `loom http list-pets`）。
+- **出参零改动**：复用 `http.get`/`get` 的 `httpOutputSchema`，响应体仍原文透传（ADR-088）；
+  spec 的 `responses` 不用来"结构化"结果。
+- 测试：`internal/config` 8 条（内联/文件/缺文件/二选一/前缀/字符集/非 object/未实现不算错）、
+  `internal/cli` 3 条、`plugins/http` 11 条；新增端到端 `scripts/acceptance-http-openapi.sh`
+  （23 条断言，真起 python 对端逐项核对 method/path/header/cookie/body），已进 CI `e2e-http-openapi`。
+- **已知缺口（不假称已修）**：宿主侧 go-plugin 收尾期偶发一行 stderr（`yamux: Failed to write header`，
+  60 次 1 次；根因是 go-plugin 用 `yamux.Client(conn, nil)`，yamux 自己 `log.New(os.Stderr,…)`，
+  日志器落在宿主进程里，绕过插件侧噪音过滤）；gRPC 的能力派生（`.proto`/reflection）只定了判据与
+  形状，未实现。
+- **明确不做（并记了理由）**：宿主解析 OpenAPI；每份 API 生成一个插件二进制；实例感知 manifest；
+  把 requestBody 属性展开成 flag；远程 `$ref` 解析；把传输层从 netrpc 换成管道纯文本问答
+  （方向成立，但要先写 ADR 并做三处保真补偿，退出条件写在 ADR-125 里）。
+
 ## 0.5.22 — 2026-12-14
 
 - **"空数组"提示跟该参数自己的声明走（ADR-123，宿主）**：`--documents ''` / `'   '` 此前一律劝「要表达空数组请显式写 []」，可 `documents` 声明了 `minItems: 1`——agent 照这句改成 `--documents '[]'` 会被**同一个宿主**再拒一次（「至少要 1 个元素（minItems 声明），收到 0 个」），提示把人推进死循环。现在文案按 `minItems` 分岔：`minItems ≥ 1` → 「--documents: 不能为空，也不接受空数组（minItems N）；至少给 N 个元素」；没有 `minItems` 的（`pipeline`）才保留「要表达空数组请显式写 []」——那里的 `[]` 确实合法（= 全表）。两处触发点（`--f=`/`--f ''` 与"展开了但元素是空串"）共用 `emptyArrayMsg`。

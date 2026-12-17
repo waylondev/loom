@@ -43,7 +43,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.3.3"
+	version = "0.4.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -111,6 +111,10 @@ type instance struct {
 	// 属于最坏的一种——调用方以为声明过了。所以要么生效，要么连接期报错。
 	defHeaders map[string]string
 	defQuery   url.Values
+	// spec 是 OpenAPI/Swagger 派生的 operation 索引（ADR-125）；未声明 spec 时为空。
+	// 它在 Connect 时一次性建立：之后每个 `http.<operationId>` 调用只做"参数 → 请求"，
+	// 不再碰磁盘（一次命令一个进程，本来也只需要读一次）。
+	spec *specIndex
 	// oauth2（client_credentials）的进程内令牌：只在 auth=oauth2 时非空。
 	oauth  *oauth2Plan
 	tokMu  sync.Mutex
@@ -178,8 +182,26 @@ func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		}
 		return in.do(ctx, method, params)
 	default:
+		// spec 派生的能力（ADR-125）：http.<operationId>。
+		// 能力名与 operation 的对应关系写在**声明**里（config.capabilities），这里只按
+		// 名字查表；查不到就是"这个实例没有这个能力"，不是"我们不支持"。
+		if op, ok := in.specOp(capability); ok {
+			return in.invokeOp(ctx, op, params)
+		}
 		return nil, types.E(types.ErrServiceNotAvailable, capability+" not implemented")
 	}
+}
+
+// specOp 按能力名查 operation（无 spec 或未命中返回 false）。
+func (in *instance) specOp(capability string) (*specOp, bool) {
+	if in.spec == nil {
+		return nil, false
+	}
+	if !strings.HasPrefix(capability, "http.") {
+		return nil, false
+	}
+	op, ok := in.spec.Ops[strings.TrimPrefix(capability, "http.")]
+	return op, ok
 }
 
 // methodOf 取并校验方法名。
@@ -293,7 +315,7 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	if touched {
 		tr.TLSClientConfig = tc
 	}
-	return &instance{
+	in := &instance{
 		base: u,
 		client: &http.Client{
 			Transport: tr,
@@ -310,7 +332,36 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 		secrets:    secrets,
 		defHeaders: defHeaders,
 		defQuery:   defQuery,
-	}, nil
+	}
+	// spec（ADR-125）：声明了才读；读不到/摘要不符都在 Connect 期报错——
+	// 这里不是"调用参数错了"，而是"这个实例的声明与磁盘上的 spec 不是同一份"，
+	// 越早说越好（agent 拿到的是一条能照做的修法，而不是之后某个 404）。
+	if err := in.loadSpec(p); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+// loadSpec 按 instance.config 读 spec 并校验摘要。
+//
+//	config.spec         spec 文件路径（绝对路径最稳；相对路径按插件进程当前目录解析）
+//	config.spec_sha256  生成声明时的摘要；给了就必须相符（防止 spec 换了、声明没换）
+func (in *instance) loadSpec(p map[string]string) error {
+	path := strings.TrimSpace(p["spec"])
+	if path == "" {
+		return nil
+	}
+	idx, err := loadSpec(path)
+	if err != nil {
+		return err
+	}
+	if want := strings.TrimSpace(p["spec_sha256"]); want != "" && !strings.EqualFold(want, idx.SHA256) {
+		return types.E(types.ErrGeneric, fmt.Sprintf(
+			"spec 与能力声明不是同一份：config.spec_sha256=%s，磁盘上 %s 的摘要是 %s；请重新生成能力声明（loom-plugin-http-raw spec --file %s）",
+			want, path, idx.SHA256, path))
+	}
+	in.spec = idx
+	return nil
 }
 
 // applyProxy 决定出站走不走代理（三态，全部显式，不靠猜）。

@@ -1,0 +1,92 @@
+# 验收夹具：一份最小但形态齐全的 OpenAPI 3.0 文档（ADR-125）。
+#
+# 刻意覆盖这些形态，因为它们各自喂给声明生成器不同的分支：
+#   - 路径参数 + 查询参数 + 头参数（三种 in）
+#   - 共享组件参数（$ref → components.parameters）
+#   - requestBody（content 有两种 content-type，取 json）
+#   - 没有 operationId（要按 method+path 派生确定的名字）
+#   - 过程中需要 cookie 参数
+openapi: 3.0.3
+info:
+  title: loom petstore fixture
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18080
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      summary: 列出宠物
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限
+          schema:
+            type: integer
+        - name: X-Trace
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Pet"
+    post:
+      operationId: createPet
+      summary: 新建宠物
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Pet"
+      responses:
+        "201":
+          description: created
+  /pets/{petId}:
+    parameters:
+      - $ref: "#/components/parameters/PetId"
+    get:
+      summary: 按 id 取宠物（没有 operationId）
+      responses:
+        "200":
+          description: ok
+    delete:
+      operationId: deletePet
+      summary: 删除宠物
+      parameters:
+        - name: session
+          in: cookie
+          required: false
+          schema:
+            type: string
+      responses:
+        "204":
+          description: deleted
+components:
+  parameters:
+    PetId:
+      name: petId
+      in: path
+      required: true
+      description: 宠物 id
+      schema:
+        type: integer
+  schemas:
+    Pet:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string

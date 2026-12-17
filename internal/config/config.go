@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -85,6 +86,46 @@ type Instance struct {
 
 	// Root 是 file 类实例的工作根（声明式边界：越界 → PATH_VIOLATION，05 §2）。
 	Root string `yaml:"root,omitempty"`
+
+	// Capabilities 是**实例级能力声明**（ADR-125）：除插件 manifest 自述的能力之外，
+	// 本实例额外对外提供的能力，键为能力名（`<kind>.<name>`），值为入参/出参声明。
+	//
+	// 为什么能力要有第二处来源：spec 驱动的驱动（OpenAPI/Swagger、WSDL、GraphQL SDL…）
+	// 的能力集合由**一份文档**决定，operation 多达成百上千——为每份 API 编一个插件
+	// 二进制（= 生成代码）会把"接入一个业务系统"变成"发布一个插件"。把声明下沉到这里，
+	// 能力仍然是**数据**（ADR-041 元驱动），宿主仍然只认"能力名 + 声明"，一份 spec
+	// 就能长出一棵命令树。
+	//
+	// 这不是授权层（§1.1）：声明只说明"这个实例自称能做什么"，能不能做仍由目标系统决定；
+	// 插件未实现的能力在调用时是 SERVICE_NOT_AVAILABLE(4)，不是"被拒绝"。
+	Capabilities map[string]CapabilityDecl `yaml:"capabilities,omitempty"`
+
+	// CapabilitiesFile 是能力声明的**外部文件**（与 Capabilities 二选一）：
+	// 内容形如 `capabilities: {...}`，路径相对 config 文件所在目录解析。
+	//
+	// 存在的理由：spec 驱动的声明是**生成物**（operation 几十上百条，逐条手写既不可能
+	// 也不该）。让生成器写独立文件、config 里只留一行引用，用户手写的 config 就不会
+	// 被工具重写（注释、顺序、排版全部保留）。同一实例同时给两者 → 解析期报错：
+	// 两份声明谁是事实源不能靠猜。
+	CapabilitiesFile string `yaml:"capabilities_file,omitempty"`
+}
+
+// CapabilityDecl 是一条实例级能力声明（ADR-125）。
+//
+// 字段刻意只到"入参/出参/是否写"——**不含任何协议语义**：宿主不知道 operation、
+// method、path 是什么，那些属于插件与它的 spec 文件（放在 instance.config 里，
+// 宿主原样透传）。宿主只做三件事：把 input.properties 变成 flag、把 input.required
+// 变成必填校验、把 output 变成 `loom schema` 的 output 与运行期出参对账。
+type CapabilityDecl struct {
+	// Input 是入参 JSON Schema（draft-07，与 manifest 的 config_schemas 同形）。
+	Input map[string]any `yaml:"input,omitempty"`
+
+	// Output 是出参 JSON Schema（draft-07，与 manifest 的 output_schemas 同形）。
+	Output map[string]any `yaml:"output,omitempty"`
+
+	// Write 声明该能力走写路径（写审计触发点②，与 manifest 的 write_capabilities 同义）。
+	// 不写 → 走能力名后缀启发式（ADR-043 的兼容期口径）。
+	Write bool `yaml:"write,omitempty"`
 }
 
 // Load 读取并解析 config 文件。
@@ -109,10 +150,46 @@ func Load(path string) (*File, error) {
 	if err := doc.Decode(&f); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	if err := f.loadCapabilityFiles(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// loadCapabilityFiles 把 `capabilities_file` 的内容读进 Capabilities（ADR-125）。
+//
+// 相对路径按 **config 文件所在目录**解析（不是进程当前目录）：配置文件与它引用的
+// 生成物是同一份材料，理应一起移动，而不是取决于 agent 从哪个目录敲命令。
+// 读不到 / 解析不了 → 直接报错（声明面 fail-closed，不做"没有就当空"的降级）。
+func (f *File) loadCapabilityFiles(configDir string) error {
+	for i := range f.Instances {
+		inst := &f.Instances[i]
+		if inst.CapabilitiesFile == "" {
+			continue
+		}
+		if len(inst.Capabilities) > 0 {
+			return fmt.Errorf("instance %q: capabilities 与 capabilities_file 只能二选一（谁是事实源不能靠猜）", inst.ID)
+		}
+		p := inst.CapabilitiesFile
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(configDir, p)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("instance %q: 读 capabilities_file %s: %w", inst.ID, p, err)
+		}
+		var doc struct {
+			Capabilities map[string]CapabilityDecl `yaml:"capabilities"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return fmt.Errorf("instance %q: 解析 capabilities_file %s: %w", inst.ID, p, err)
+		}
+		inst.Capabilities = doc.Capabilities
+	}
+	return nil
 }
 
 // checkKnownKeys 校验顶层键与实例键（File/Instance 的全部 yaml 字段）。
@@ -173,13 +250,13 @@ func checkOneInstance(node *yaml.Node, idHint string) error {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := node.Content[i].Value
 		switch key {
-		case "id", "plugin", "config", "credentials", "root":
+		case "id", "plugin", "config", "credentials", "root", "capabilities", "capabilities_file":
 		default:
 			where := "instance"
 			if idHint != "" {
 				where = fmt.Sprintf("instance %q", idHint)
 			}
-			return fmt.Errorf("%s: 未知键 %q（只认 id / plugin / config / credentials / root）；拼错的键不会被静默忽略", where, key)
+			return fmt.Errorf("%s: 未知键 %q（只认 id / plugin / config / credentials / root / capabilities / capabilities_file）；拼错的键不会被静默忽略", where, key)
 		}
 	}
 	return nil
@@ -204,6 +281,9 @@ func (f *File) Validate() error {
 		if _, _, err := ParsePluginRef(inst.Plugin); err != nil {
 			return fmt.Errorf("instance %q: %w", inst.ID, err)
 		}
+		if err := validateDeclaredCapabilities(inst); err != nil {
+			return err
+		}
 		// root 的权威位置是 instance 的 config 字段（02 §4 样例、04 §4.3「instance
 		// config 字段」、05 §1.7）。顶层 root 是历史写法，仍接受；两种等价，
 		// 空白串一律视为"未配置"，由 pathroot 走 fail-closed。
@@ -224,6 +304,54 @@ func (f *File) Validate() error {
 		}
 	}
 	return nil
+}
+
+// validateDeclaredCapabilities 校验实例级能力声明（ADR-125）。
+//
+// 只校验**形状**，不校验"该不该有"：能力名必须是本实例 kind 下的名字
+// （`<kind>.<name>`，与 manifest 同一命名规则），input 若给就必须是 object schema。
+// 声明了但插件没实现 → 运行时 SERVICE_NOT_AVAILABLE(4)，不是解析期错误：
+// 声明面是"我声称能做什么"，实现是否跟上由调用时的结果说话（I6）。
+func validateDeclaredCapabilities(inst *Instance) error {
+	if len(inst.Capabilities) == 0 {
+		return nil
+	}
+	kind, _, err := ParsePluginRef(inst.Plugin)
+	if err != nil {
+		return fmt.Errorf("instance %q: %w", inst.ID, err)
+	}
+	for name, decl := range inst.Capabilities {
+		gotKind, leaf, ok := strings.Cut(name, ".")
+		if !ok || gotKind != kind || leaf == "" {
+			return fmt.Errorf("instance %q: 能力名 %q 必须是 %q 形态（前缀与实例的 kind 一致）",
+				inst.ID, name, kind+".<name>")
+		}
+		if !validCapLeaf(leaf) {
+			return fmt.Errorf("instance %q: 能力名 %q 的后半段只允许 [a-z0-9_-]（与 registry.validCapability 同一字符集）",
+				inst.ID, name)
+		}
+		if decl.Input != nil {
+			if t, _ := decl.Input["type"].(string); t != "object" {
+				return fmt.Errorf("instance %q: 能力 %q 的 input 必须是 object schema（拿到 type=%v）",
+					inst.ID, name, decl.Input["type"])
+			}
+		}
+	}
+	return nil
+}
+
+// validCapLeaf 判断能力名后半段是否合法。
+//
+// 与 registry.validCapability 同一字符集（`[a-z0-9_-]`）：两处各写一份是因为 config
+// 不能反向依赖 registry（依赖方向只有 宿主→SDK、插件→SDK，registry 属于宿主但
+// config 在它下层）。字符集漂移由一致性测试盯住（TestDeclaredCapabilityCharset）。
+func validCapLeaf(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // expandInstanceEnv 对实例的可变文本字段做 `${VAR}` 展开。

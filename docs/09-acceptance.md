@@ -3638,3 +3638,49 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
 
 **同时被这四条否掉的做法**：把"已知取舍"继续写成"待定"挂着。悬案会被下一轮当成新缺陷重开；
 一旦裁定，就必须带**退出条件**落纸，否则下一个人只能凭直觉再拍一次。
+
+### 8.91 0.5.24：一份 spec 长出一棵命令树（ADR-125，2026-12-17，云主机 + 真 HTTP 对端）
+
+**验的是什么**：这条链路跨三层（spec 文本 → 插件生成的声明 → 宿主命令树 → 真实请求字节），
+单测各自只能证一段，所以既有单测（22 条）也有端到端脚本（`scripts/acceptance-http-openapi.sh`，23 条断言，
+已进 CI 的 `e2e-http-openapi` job）。
+
+**夹具**：`plugins/http/testdata/petstore.yaml`（OpenAPI 3.0.3，刻意覆盖 `$ref` 参数、路径/查询/头/cookie
+四种 `in`、双 content-type 的 requestBody、无 `operationId` 的 operation），
+对端是脚本内起的 python 回显服务端——它把收到的 `method/path/headers/body` 原样回写，
+断言据此核对"发出去的到底是什么"，而不是只看 200。
+
+| 用例 | 读数 |
+|---|---|
+| `spec --file petstore.yaml` | 4 个能力：`http.list_pets`(读)、`http.create_pet`(写)、`http.get_pets_by_pet_id`(读, required=`pet_id`)、`http.delete_pet`(写, required=`pet_id`)；两次输出**逐字节相同** |
+| 声明形状 | `required` 恒为数组（空也是 `[]`）；`GET` 无 `body`/`content_type`；出参与 `http.get` 的 `httpOutputSchema` **逐字节一致** |
+| `loom http list-pets --help` | `--limit` / `--x-trace` 由 spec 派生（宿主零改动） |
+| `loom schema http.list_pets` | `instances: [{id: pets, plugin: http:raw}]`——自省与命令树同源 |
+| `list-pets --limit 3` | 服务端收到 `path=/pets?limit=3` |
+| `list-pets --x-trace T1` | 服务端收到 `X-Trace: T1` |
+| `get-pets-by-pet-id --pet-id 7` | `path=/pets/7`（占位符被替换，不是字面量 `{petId}`） |
+| `delete-pet --pet-id 7 --session S1` | `method=DELETE`、`Cookie: session=S1` |
+| `create-pet --body '{"name":"milo"}'` | `payload` 逐字一致（未重新编码）、`Content-Type: application/json`（缺省按 spec） |
+| 缺 `--pet-id` | `BAD_ARGUMENT/2` 0ms，`--pet-id 必须提供`（宿主在起插件之前判） |
+| `--limit 1 --query '{"limit":2}'` | `BAD_ARGUMENT/2`「查询参数 limit 同时出现在具名参数与 --query 里（请只写一处）」 |
+| `list-pets --body x` | `BAD_ARGUMENT/2` `unknown flag: --body`（读 operation 的入参声明里没有 body，宿主连 flag 都不生成） |
+| `loom http nope` | `BAD_ARGUMENT/2` `unknown command "nope"`（未声明的能力不虚增命令） |
+| spec 追加一行后重跑 | `CONNECT_FAILED/5`「spec 与能力声明不是同一份…」，message 给出重新生成的命令 |
+
+**配置面反例（`internal/config` 8 条）**：`capabilities` 与 `capabilities_file` 同时给 → 解析期
+「二选一」；声明文件缺失 → 点名 `capabilities_file`；能力名前缀与实例 kind 不一致 → 报错；
+`http.ListPets` / `http.list pets` / `http.` → 字符集拒绝；`input.type: string` → 报错（入参必须是 object）；
+声明了未实现的能力 → **不**报错（I6：声明 vs 实现由调用结果说话）。
+
+**已知缺口（如实标注，不假称已修）**：
+
+- **宿主侧 stderr 偶发一行 yamux 噪音**：go-plugin 用 `yamux.Client(conn, nil)`，配置为 nil 时 yamux
+  自己 `log.New(os.Stderr, …)`，于是收尾期的 `Failed to write header` 直接打到**宿主** stderr。
+  实测 **60 次调用中 1 次**（约 1.7%），不影响 stdout 信封、不影响退出码。要修必须在宿主进程里换掉
+  `os.Stderr`（会连带吞掉别的真实 stderr），代价大于收益，故记录不改（ADR-125 被否决方案末条）。
+- **出参 schema 不按 spec 的 `responses` 收窄**：这是设计（ADR-088 原文透传），不是缺口，列在这里是
+  为了区分"没做"与"故意不做"。
+- **gRPC 派生的能力面未做**：判据与形状已在 ADR-125 定下（`.proto` / reflection → 同一份声明形状），
+  触发条件是"有人真的接一个 gRPC 系统"，避免为假设需求先写插件。
+- **`--yaml` 的落盘文件名由用户决定**：脚本建议 `<spec 同名>.capabilities.yaml` 但只写 stderr，
+  不自作主张写文件（生成物落在哪属于用户的地盘）。

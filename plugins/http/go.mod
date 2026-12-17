@@ -2,7 +2,10 @@ module github.com/waylondev/loom/plugins/http
 
 go 1.26.11
 
-require github.com/waylondev/loom/sdk v0.0.0
+require (
+	github.com/waylondev/loom/sdk v0.0.0
+	gopkg.in/yaml.v3 v3.0.1
+)
 
 require (
 	github.com/fatih/color v1.13.0 // indirect

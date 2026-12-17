@@ -82,7 +82,7 @@ loom schema  db.write                                     # 出参形状由插�
 | `db` | `query`（结果集）/ `write`（受影响行数）/ `schema`（表 + 列定义）；插件可在 kind 内追加（如 `db-redis` 的 `scan` / `pipeline`） |
 | `mq` | `consume` / `publish`；Kafka 另有 `partitions` / `offsets` / `groups` |
 | `file` | `list` / `open` / `write` / `delete` / `stat` / `rename` / `mkdir` / `chmod` |
-| `http` | `get` / `send`（任意方法；4xx/5xx 是数据，不是错误） |
+| `http` | `get` / `send`（任意方法；4xx/5xx 是数据，不是错误）；**外加一份 OpenAPI/Swagger spec 派生出来的业务命令**（见下） |
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall` |
 | `schema` `status` `audit` `config` `init` `doctor` `version` `echo` | 自省 / 状态 / 审计 / 配置 / 自检 |
 
@@ -106,9 +106,33 @@ loom schema  db.write                                     # 出参形状由插�
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ `e2e-mq` + `e2e-mq-security`（SASL_SSL） |
 | `mq.*` | `mq-mqtt` | `paho.mqtt.golang` | ✅ `e2e-mq` + `e2e-mq-security`（凭据） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ `e2e-file`（真 sshd） |
-| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（14 PASS / 1 N/A） |
+| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（14 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi` |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌 |
 | `cache.*` | `cache-memory` | 进程内 KV | ✅ 新 kind 接入无需改宿主（非可用缓存客户端，见 09 §8.49） |
+
+### 一份 spec，一棵命令树（ADR-125）
+
+```bash
+# 1) 把 spec 投影成"能力声明"（宿主不认识 OpenAPI，这一步在 http 插件里做）
+loom-plugin-http-raw spec --file petstore.yaml --yaml > petstore.capabilities.yaml
+
+# 2) 在 config.yaml 的 instance 上引用它（也可内联 capabilities:，二者二选一）
+#    instances:
+#      - id: pets
+#        plugin: http:raw
+#        config: { base_url: "http://127.0.0.1:8080", spec: petstore.yaml, spec_sha256: "…" }
+#        capabilities_file: petstore.capabilities.yaml
+
+# 3) 命令树直接长出来，参数就是 spec 里的参数
+loom http list-pets --instance pets --limit 3
+loom http get-pets-by-pet-id --instance pets --pet-id 7
+loom http create-pet --instance pets --instance-headers '{"X-Trace":"t1"}' --body '{"name":"milo"}'
+```
+
+规则只有三条：能力名 = 声明键（全小写 snake，`http.list_pets`），命令名 = `_ → -`；入参是 spec 里
+那个 operation 的扁平参数（路径占位符 / query / header / cookie），body 走 `--body` 原文透传；
+`--query`、`--headers` 与具名参数**同键即报错**，不静默取舍。spec 改了而声明没重生成 → `CONNECT_FAILED`
+并在 message 里给出重新生成的命令，不会拿旧声明去打新 API。
 
 **result 的形状由 `loom schema` 自己交代**，且与真实输出同源（不是两份人工维护的文档）。
 两条硬规则：**数组恒为 `[]`**（永不是 `null`）；**二进制恒为 base64**（`db.query` 行里的二进制值是 `{"$b64":"…"}` 对象）。

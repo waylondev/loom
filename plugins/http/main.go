@@ -7,11 +7,15 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"path"
+	"strings"
 
 	"github.com/waylondev/loom/sdk/plugin"
 	"github.com/waylondev/loom/sdk/types"
+	"gopkg.in/yaml.v3"
 )
 
 // buildManifest 是 manifest 的唯一构造点（validate 与单测都读它，ADR-047）。
@@ -83,6 +87,14 @@ var httpOutputSchema = json.RawMessage(`{
 }`)
 
 func main() {
+	// spec 子命令（ADR-125）：把一份 OpenAPI/Swagger 文档投影成**能力声明**。
+	// 它只输出数据（JSON 或 YAML 片段），不落盘、不改 config、不需要实例已存在——
+	// 生成的声明由用户（或脚本）贴进 config.yaml / capabilities_file。
+	// 为什么在这里而不是宿主里：解析 spec 需要知道 OpenAPI 是什么，那是插件的职责
+	// （§3：宿主永不允许认识具体协议）。
+	if len(os.Args) > 1 && os.Args[1] == "spec" {
+		os.Exit(runSpec(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "validate" {
 		b, _ := json.Marshal(buildManifest())
 		fmt.Println(string(b))
@@ -98,4 +110,61 @@ func main() {
 		// 通配挂载：HTTP 无连接状态，任何 instance 名都应由同一实现按自己的配置服务。
 		"*": &impl{insts: map[string]*instance{}},
 	})
+}
+
+// runSpec 实现 `spec` 子命令。
+//
+//	loom-plugin-http-raw spec --file openapi.yaml          # JSON（机器读全量声明）
+//	loom-plugin-http-raw spec --file openapi.yaml --yaml   # 只输出 capabilities:（存成 capabilities 文件）
+//
+// 退出码：0 成功；2 参数/解析错误（与宿主 BAD_ARGUMENT 对齐，脚本可分支）。
+func runSpec(args []string) int {
+	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
+	file := fs.String("file", "", "OpenAPI 3.x / Swagger 2.0 文档（YAML 或 JSON）")
+	asYAML := fs.Bool("yaml", false, "只输出 capabilities: 段（stdout 是可直接存成 capabilities 文件的纯数据）")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *file == "" {
+		fmt.Fprintln(os.Stderr, "spec: 缺少 --file <openapi.yaml|swagger.json>")
+		return 2
+	}
+	idx, err := loadSpec(*file)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "spec: "+err.Error())
+		return 2
+	}
+	decl := idx.declare()
+
+	if *asYAML {
+		// 只输出 `capabilities:` 这一段：它就是 capabilities 文件的内容，也可以直接
+		// 内联到 instance 的 `capabilities:` 下。两个 config 键（spec / spec_sha256）
+		// 走 stderr 提示——stdout 只能是能直接落盘的数据。
+		blk := struct {
+			Capabilities map[string]capabilityDecl `yaml:"capabilities"`
+		}{decl.Capabilities}
+		var buf strings.Builder
+		enc := yaml.NewEncoder(&buf)
+		enc.SetIndent(2) // 与仓库里手写 YAML 的缩进一致，贴进 config 不用重排
+		if merr := enc.Encode(blk); merr != nil {
+			fmt.Fprintln(os.Stderr, "spec: "+merr.Error())
+			return 1
+		}
+		if cerr := enc.Close(); cerr != nil {
+			fmt.Fprintln(os.Stderr, "spec: "+cerr.Error())
+			return 1
+		}
+		fmt.Print(buf.String())
+		fmt.Fprintf(os.Stderr, "把上面这段存成文件（建议 %s），实例里写 capabilities_file: <该文件>，\n"+
+			"并在实例的 config 里加上 spec: %q、spec_sha256: %q。\n",
+			strings.TrimSuffix(*file, path.Ext(*file))+".capabilities.yaml", decl.SpecFile, decl.SpecSHA256)
+		return 0
+	}
+	out, merr := json.MarshalIndent(decl, "", "  ")
+	if merr != nil {
+		fmt.Fprintln(os.Stderr, "spec: "+merr.Error())
+		return 1
+	}
+	fmt.Println(string(out))
+	return 0
 }
