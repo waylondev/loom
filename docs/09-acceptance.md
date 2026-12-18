@@ -3925,6 +3925,9 @@ Apache 公共实例 + 自建 Jenkins/Nexus 的路径；另外大文档（631 能
 | GitHub `/repos/waylondev/loom`（生成命令 `repos-get`） | `ok:true`，对端回 403 + `API rate limit exceeded…` 原文（**状态码是数据**；共享出口 IP 被限流，不是请求发错） |
 | Petstore3 `find-pets-by-status --status available` | `ok:true`，真数组 `[{"id":4,"category":…,"status":"available"}]` |
 | Petstore3 `get-inventory` | `ok:true`，对端 500 的 JSON 原文照返（不包装成异常） |
+| httpbin `get-get --query '{"foo":"bar","n":3}' --headers '{"X-Probe":"loom"}'`（Swagger 2.0 spec 生成，回显型对端） | 对端把收到的原样吐回：`args={"foo":"bar","n":3}`、`headers["X-Probe"]="loom"`、`url=…/get?foo=bar&n=3`——**query 与 header 真的到了线上**，不是只写进本地结构体 |
+| httpbin `get-uuid` | `ok:true`，`{"uuid":"46dc5dd6-…"}` |
+| Petstore3 `get-pet-by-id --pet-id 4`（路径参数） | `ok:true`，`{"id":4,…,"status":"available"}`——`/pet/{petId}` 的占位符被正确替换 |
 | k8s `connect-core-v1get-namespaced-pod-proxy-with-path --help` | `--path`（URL 段）+ `--query-path`（query 参数，说明里写明"线上名仍是 path"）——ADR-134 的消歧在真文档上可读 |
 
 **这一轮被真实文档逼出来的两个修复**：ADR-133（Jira 的 `query` 参数撞通用修饰 → 631 个能力全废）、
