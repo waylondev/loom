@@ -69,9 +69,23 @@ func TestDeclarationShape(t *testing.T) {
 	if _, ok := decl.Capabilities["grpc.echo_v1_echo_fail"]; !ok {
 		t.Fatalf("缺少 grpc.echo_v1_echo_fail，实际 %v", keys(decl.Capabilities))
 	}
-	// 流式方法必须被**看见并记下**，不能静默消失。
-	if len(decl.Skipped) != 1 || !strings.Contains(decl.Skipped[0].Method, "Watch") {
-		t.Fatalf("流式方法应进 skipped，实际 %+v", decl.Skipped)
+	// 服务端流：能力化（有界采集），入参必须带 max_messages。
+	watch, ok := decl.Capabilities["grpc.echo_v1_echo_watch"]
+	if !ok {
+		t.Fatalf("服务端流应能力化，实际 %v", keys(decl.Capabilities))
+	}
+	wprops := watch.Input["properties"].(map[string]any)
+	if _, ok := wprops["max_messages"]; !ok {
+		t.Fatalf("服务端流必须暴露 --max-messages，实际 %v", sortedKeys(wprops))
+	}
+	// 一元方法不该出现 max_messages（那是流才有的旋钮）。
+	if _, ok := decl.Capabilities["grpc.echo_v1_echo_say"].Input["properties"].(map[string]any)["max_messages"]; ok {
+		t.Fatalf("一元方法的入参不该有 max_messages")
+	}
+	// 没有客户端流/双向流的方法，skipped 应为空——但也绝不能"静默消失"
+	// （有的话必须出现在这里；本 testserver 没注册，所以断空）。
+	if len(decl.Skipped) != 0 {
+		t.Fatalf("本 testserver 没有客户端流，skipped 应为空，实际 %+v", decl.Skipped)
 	}
 	if decl.SpecFile != setPath || decl.SpecSHA256 == "" {
 		t.Fatalf("description 应带绝对路径与摘要，实际 %q %q", decl.SpecFile, decl.SpecSHA256)

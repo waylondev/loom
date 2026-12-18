@@ -208,8 +208,26 @@ func StartOn(addr string) (*Server, error) {
 			{
 				StreamName:    "Watch",
 				ServerStreams: true,
+				// Watch 发 count 条（默认 5）然后 EOF：一次能验"收满就关流"和"自然结束"两条路。
 				Handler: func(_ any, stream grpc.ServerStream) error {
-					return status.Error(codes.Unimplemented, "testserver: Watch 只用来验证声明期跳过")
+					in := dynamicpb.NewMessage(inDesc)
+					if err := stream.RecvMsg(in); err != nil {
+						return err
+					}
+					n := int(in.Get(inDesc.Fields().ByName("count")).Int())
+					if n <= 0 {
+						n = 5
+					}
+					name := in.Get(inDesc.Fields().ByName("name")).String()
+					for i := 0; i < n; i++ {
+						out := dynamicpb.NewMessage(outDesc)
+						out.Set(outDesc.Fields().ByName("text"), protoreflect.ValueOfString(
+							fmt.Sprintf("tick %d/%d %s", i+1, n, name)))
+						if err := stream.SendMsg(out); err != nil {
+							return err
+						}
+					}
+					return nil
 				},
 			},
 		},

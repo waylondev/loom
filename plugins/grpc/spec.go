@@ -143,10 +143,12 @@ func buildDeclaration(di *descriptorIndex) (declaration, error) {
 			}
 			for j := 0; j < methods.Len(); j++ {
 				md := methods.Get(j)
-				if md.IsStreamingClient() || md.IsStreamingServer() {
+				// 服务端流：能力化，但**有界**——一次调用最多收 --max-messages 条就关流。
+				// 客户端流 / 双向流：不给能力（"一次调用一个进程"里没有"分多次发"的位置）。
+				if md.IsStreamingClient() {
 					d.Skipped = append(d.Skipped, skippedMethod{
 						Method: string(svc.FullName()) + "." + string(md.Name()),
-						Reason: "流式方法不在本驱动的一元能力模型里（一次调用一次响应）",
+						Reason: "客户端流式（含双向流）没有对应的 CLI 形态：一次调用一个进程，没法分多次发送",
 					})
 					continue
 				}
@@ -187,6 +189,13 @@ func buildDeclaration(di *descriptorIndex) (declaration, error) {
 				props["metadata"] = map[string]any{
 					"type":        "object",
 					"description": "附加 gRPC metadata（字符串键值；值会原样进 header）",
+				}
+				if md.IsStreamingServer() {
+					props["max_messages"] = map[string]any{
+						"type":        "integer",
+						"default":     100,
+						"description": "服务端流最多收多少条就关流（默认 100）；打开无限的流靠这条兜底",
+					}
 				}
 				d.Capabilities[cap] = capabilityDecl{
 					Input: map[string]any{

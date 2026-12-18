@@ -3236,3 +3236,27 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 
 **已知缺口**：键表是**手工枚举**的，新增配置项时必须同时加进 `instanceKeys` 与 `docs/12` 的示例——
 这条靠 review 与端到端脚本保证，没有自动对账（代码里不存在"读到的键"这回事，无法反射出来）。
+
+### ADR-132 服务端流能力化：有界采集，已收到的数据不丢
+
+- **背景**：ADR-128 把"流式方法（含双向）"整包推给 `skipped`，理由是一元模型。实测下来这条把事情做少了：
+  服务端流（`stream Resp`）在真实 gRPC 里极常见（watch/list/订阅快照），而它对 Agent 的语义与"一次取一页"
+  是同一个东西——**只要给它一个上限**。真正无解的是客户端流/双向流（"一次调用一个进程"里没有"分多次发"的位置）。
+- **决策**：
+  1. **服务端流进能力面**，入参多一个 `max_messages`（默认 100，`>=1`）。收满即 `CloseSend` 并返回
+     `truncated:true`；收到 `io.EOF` 即 `complete:true`。进程一定退出（不挂死 Agent）。
+  2. **客户端流/双向流仍进 `skipped`**，理由文案改成可执行的事实："一次调用一个进程，没法分多次发送"。
+  3. **已收到的数据不丢**：流中途失败时，`messages` 照返、`complete:false`，错误码进
+     `result.error_status_code` / `error_message`（`ok:true`、exit 0）。只有**一条都没收到**时才按传输层
+     错误（`transportFailure`）升级成 `error`——这与 I4 一致：到过线上的数据是事实，把事实换成异常是丢证。
+- **依据**：§2.1 不静默重试/降级；I4 保真（这里保的是"收到的消息"）；ADR-009 一次调用一个进程；
+  ADR-075 的 `mq.consume --max-messages` 已是同一形状（"有界批量返回，不做长驻流"），本 ADR 只是把它
+  推广到 gRPC 服务端流，形状对齐而非发明。
+- **被否**：(a) 提供"真流式"（长连接持续输出）——等于换产品形态为常驻 daemon，ADR-009/010 早已否；
+  (b) 流式方法一律 `skipped`——把真实可用的能力判死，且 `max_messages` 这个上限在别的连接器里已证明可行；
+  (c) 半途失败时把整个调用当 `error` 返回——把已到手的 N 条消息扔掉。
+- **影响面**：`plugins/grpc` 0.1.4 → **0.2.0**（新能力形态，非破坏：一元调用与已有能力命令不变）；
+  `spec.go`（声明）、`descriptor.go`（能力索引）、`transport.go`（`callStream`）、`testserver`（`Watch` 真发 N 条）。
+  宿主**零改动**——这正是 ADR-128 之后"能力=数据"的兑现。
+- **回归**：单测 `TestDeclarationShape`（watch 进 capabilities、带 `max_messages`、一元无该旋钮、`skipped` 空）；
+  `scripts/acceptance-grpc-declarative.sh` 33 → **37** 条断言（自然结束 / 收满关流 / 原文透传 / `max_messages 0`）。

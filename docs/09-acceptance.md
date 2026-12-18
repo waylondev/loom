@@ -3842,3 +3842,22 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 
 **已知缺口**：键表手工枚举，新增配置项需同时改 `instanceKeys` 与 `docs/12` 示例——没有自动对账
 （"读到的键"无法在 Go 里反射出来）。
+
+### 8.98 0.6.0：服务端流能力化（有界采集，ADR-132，2026-12-18，云主机）
+
+**验的是什么**：服务端流能不能在"一次调用一个进程"里给出**确定的**结果——既不挂死，也不丢已经到过的数据。
+
+| # | 场景 | 读数 |
+|---|---|---|
+| 1 | `echo-v1-echo-watch --count 3`（服务端发 3 条后 EOF） | `count:3`、`complete:true`、`truncated:false`，`messages` 原文 `tick 1/3 w` |
+| 2 | `--count 10 --max-messages 2` | `count:2`、`truncated:true`、`complete:false`（收满即关流，进程退出） |
+| 3 | `--max-messages 0` | `BAD_ARGUMENT` exit 2（"必须 >= 1"），碰网络之前就拒 |
+| 4 | 声明面 | `grpc.echo_v1_echo_watch` 进 capabilities 且入参含 `max_messages`（默认 100）；一元方法**没有**该旋钮 |
+| 5 | `skipped` | 本 testserver 无客户端流 → 空（有则必须出现在这里，不静默消失） |
+
+**口径**（写进 ADR-132）：客户端流/双向流**不给能力**（"一次调用一个进程"没有"分多次发"的位置，进 `skipped`
+并写明理由）；服务端流的"半途断"按数据优先处理——已收到的 `messages` 照返、`complete:false`、
+错误码进 `result.error_status_code`/`error_message`，只有**一条都没收到**时才按传输层错误升级成 `error`。
+
+**已知缺口**：`max_messages` 之外的背压没有（收满就 `CloseSend`+`Conn` 复用，靠 gRPC 自身流控）；
+客户端流式在 CLI 形态下无解，维持 `skipped`。

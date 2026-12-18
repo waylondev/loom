@@ -248,7 +248,8 @@ instances:
 
 > **gRPC 状态码是数据**：`NOT_FOUND`/`PERMISSION_DENIED` 这类"服务端回了话"的失败走
 > `result.status_code`（`ok:true`、exit 0），只有连不上/超时才是 `CONNECT_FAILED`/`TIMEOUT`。
-> **流式方法不进能力面**：`spec` 会把它们列进 `skipped`（看见并记下，不静默消失）。
+> **服务端流有界**：`stream Resp` 方法照常长出命令，多一个 `--max-messages`（默认 100）——收满就关流，
+> 结果里 `truncated:true`。客户端流/双向流不给能力，`spec` 把它们列进 `skipped`（看见并记下，不静默消失）。
 > 具名字段 flag 只覆盖顶层标量；嵌套/`repeated`/`map` 用 `--request '<protojson>'`（与字段 flag 互斥）。
 
 ## 7 单例 / 多实例

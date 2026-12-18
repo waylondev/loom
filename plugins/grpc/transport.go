@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -45,7 +46,7 @@ import (
 const (
 	kind       = "grpc"
 	driver     = "raw"
-	version    = "0.1.4"
+	version    = "0.2.0"
 	sdkVersion = types.SDKVersion
 
 	// defaultMaxRecv 与 gRPC 默认一致（4 MiB）；显式写出来是为了让"为什么大响应被截"
@@ -342,6 +343,9 @@ func (in *instance) loadSpec(p map[string]string) error {
 // ---- 调用 ----
 
 func (in *instance) call(ctx context.Context, md protoreflect.MethodDescriptor, params map[string]any) (any, error) {
+	if md.IsStreamingServer() {
+		return in.callStream(ctx, md, params)
+	}
 	inMsg, err := buildRequest(md, params)
 	if err != nil {
 		return nil, err
@@ -390,6 +394,128 @@ func (in *instance) call(ctx context.Context, md protoreflect.MethodDescriptor, 
 		return nil, types.E(types.ErrGeneric, "响应消息无法序列化成 JSON: "+merr.Error())
 	}
 	res["response"] = string(raw)
+	return res, nil
+}
+
+// callStream 收服务端流：收到 --max-messages 条就关流（truncated），收到 EOF 就是自然结束。
+//
+// 为什么"有界"：一次调用一个进程，无限流会挂死 Agent。为什么"已收到的数据不丢"：
+// 流中途断掉时那一半数据是真到过线上的（I4），丢掉它比返回一个完整错误更糟——
+// 所以 messages 照返、complete:false、错误码进 result 而不是 error。
+func (in *instance) callStream(ctx context.Context, md protoreflect.MethodDescriptor, params map[string]any) (any, error) {
+	inMsg, err := buildRequest(md, params)
+	if err != nil {
+		return nil, err
+	}
+	limit := 100
+	if v, ok := params["max_messages"]; ok && v != nil {
+		n, err := asInt(v)
+		if err != nil {
+			return nil, err
+		}
+		if n <= 0 {
+			return nil, types.E(types.ErrBadArgument, "--max-messages 必须 >= 1（它是一条流的上限）")
+		}
+		limit = int(n)
+	}
+
+	mdPairs := map[string]string{}
+	for k, v := range in.defMD {
+		mdPairs[k] = v
+	}
+	extra, err := metadataFromAny(params["metadata"])
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range extra {
+		mdPairs[k] = v
+	}
+	if len(mdPairs) > 0 {
+		ctx = metadata.NewOutgoingContext(ctx, metadata.New(mdPairs))
+	}
+
+	res := map[string]any{
+		"status_code":    int32(0),
+		"status_message": "",
+		"messages":       []string{},
+		"count":          0,
+		"truncated":      false,
+		"complete":       true,
+		"metadata":       map[string]string{},
+		"request":        map[string]any{"method": fullMethod(md), "target": in.redact(in.target), "stream": "server"},
+	}
+
+	sd := &grpc.StreamDesc{StreamName: string(md.Name()), ServerStreams: true}
+	cs, err := in.conn.NewStream(ctx, sd, fullMethod(md))
+	if err != nil {
+		if fatal := transportFailure(ctx, err); fatal != nil {
+			return nil, fatal
+		}
+		st := status.Convert(err)
+		res["status_code"] = int32(st.Code())
+		res["status_message"] = st.Message()
+		return res, nil
+	}
+	if err := cs.SendMsg(inMsg); err != nil {
+		if fatal := transportFailure(ctx, err); fatal != nil {
+			return nil, fatal
+		}
+		st := status.Convert(err)
+		res["status_code"] = int32(st.Code())
+		res["status_message"] = st.Message()
+		return res, nil
+	}
+	if err := cs.CloseSend(); err != nil {
+		if fatal := transportFailure(ctx, err); fatal != nil {
+			return nil, fatal
+		}
+	}
+
+	msgs := []string{}
+	for {
+		if len(msgs) >= limit {
+			res["truncated"] = true
+			res["complete"] = false
+			break
+		}
+		outMsg := dynamicpb.NewMessage(md.Output())
+		recvErr := cs.RecvMsg(outMsg)
+		if recvErr == io.EOF {
+			break
+		}
+		if recvErr != nil {
+			if len(msgs) == 0 {
+				if fatal := transportFailure(ctx, recvErr); fatal != nil {
+					return nil, fatal
+				}
+				st := status.Convert(recvErr)
+				res["status_code"] = int32(st.Code())
+				res["status_message"] = st.Message()
+				return res, nil
+			}
+			st := status.Convert(recvErr)
+			res["error_status_code"] = int32(st.Code())
+			res["error_message"] = st.Message()
+			res["complete"] = false
+			break
+		}
+		raw, merr := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}.Marshal(outMsg)
+		if merr != nil {
+			return nil, types.E(types.ErrGeneric, "响应消息无法序列化成 JSON: "+merr.Error())
+		}
+		msgs = append(msgs, string(raw))
+	}
+	res["messages"] = msgs
+	res["count"] = len(msgs)
+	if hdr, herr := cs.Header(); herr == nil {
+		res["metadata"] = mergeMD(hdr, nil)
+	}
+	if trl := cs.Trailer(); trl != nil {
+		merged := res["metadata"].(map[string]string)
+		for k, v := range mergeMD(nil, trl) {
+			merged[k] = v
+		}
+	}
 	return res, nil
 }
 

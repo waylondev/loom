@@ -108,16 +108,16 @@ else
   bad "2.2 spec_file 绝对 + 摘要 64 位" "$(head -c 300 "$WORK/decl.json")"
 fi
 
-if decl_field 'sorted(d["capabilities"])==["grpc.echo_v1_echo_fail","grpc.echo_v1_echo_say","grpc.echo_v1_echo_slow"]'; then
-  ok "2.3 能力面 = 三个一元方法（流式的 Watch 不在其中）" "say/fail/slow"
+if decl_field 'sorted(d["capabilities"])==["grpc.echo_v1_echo_fail","grpc.echo_v1_echo_say","grpc.echo_v1_echo_slow","grpc.echo_v1_echo_watch"]'; then
+  ok "2.3 能力面 = 三个一元方法 + 一个服务端流" "say/fail/slow/watch"
 else
-  bad "2.3 能力面只有两个一元方法" "$(head -c 300 "$WORK/decl.json")"
+  bad "2.3 能力面形状" "$(head -c 300 "$WORK/decl.json")"
 fi
 
-if decl_field 'len(d["skipped"])==1 and "Watch" in d["skipped"][0]["method"]'; then
-  ok "2.4 流式方法进 skipped（不静默消失）" "Watch"
+if decl_field 'not d.get("skipped")'; then
+  ok "2.4 没有客户端流 → skipped 为空（有的话必须出现在这里）" "empty"
 else
-  bad "2.4 流式方法进 skipped" "$(head -c 300 "$WORK/decl.json")"
+  bad "2.4 skipped 应为空" "$(head -c 300 "$WORK/decl.json")"
 fi
 
 if decl_field '"request" in d["capabilities"]["grpc.echo_v1_echo_say"]["input"]["properties"] and "tags" not in d["capabilities"]["grpc.echo_v1_echo_say"]["input"]["properties"]'; then
@@ -249,6 +249,27 @@ if printf '%s' "$OUT" | grep -q 'no such echo: x'; then
 else
   bad "6.2 status_message 原文透传" "$(printf '%s' "$OUT" | head -c 300)"
 fi
+
+# ---------- 6.5 服务端流（有界采集） ----------
+section "6.5 服务端流"
+OUT="$(LOOMI grpc echo-v1-echo-watch --name w --count 3 2>/dev/null)"; CODE=$?
+if [[ "$CODE" == "0" ]] && printf '%s' "$OUT" | grep -q '"count":3' && printf '%s' "$OUT" | grep -q '"complete":true'; then
+  ok "6.5.1 自然结束 → 收全 3 条 / complete=true" "count=3"
+else
+  bad "6.5.1 自然结束收 3 条" "exit=$CODE | $(printf '%s' "$OUT" | head -c 300)"
+fi
+OUT="$(LOOMI grpc echo-v1-echo-watch --name w --count 10 --max-messages 2 2>/dev/null)"; CODE=$?
+if [[ "$CODE" == "0" ]] && printf '%s' "$OUT" | grep -q '"count":2' && printf '%s' "$OUT" | grep -q '"truncated":true'; then
+  ok "6.5.2 收满上限就关流 → truncated=true（不挂死）" "count=2"
+else
+  bad "6.5.2 收满上限关流" "exit=$CODE | $(printf '%s' "$OUT" | head -c 300)"
+fi
+if printf '%s' "$OUT" | grep -q 'tick 1/10 w'; then
+  ok "6.5.3 流内消息原文透传" "tick 1/10 w"
+else
+  bad "6.5.3 流内消息原文透传" "$(printf '%s' "$OUT" | head -c 300)"
+fi
+assert "6.5.4 --max-messages 0 → BAD_ARGUMENT" 2 "必须 >= 1" -- LOOMI grpc echo-v1-echo-watch --name w --max-messages 0
 
 # ---------- 7. fail-closed ----------
 section "7. fail-closed"

@@ -181,7 +181,8 @@ func (di *descriptorIndex) capabilityMethods() map[string]protoreflect.MethodDes
 			methods := svc.Methods()
 			for j := 0; j < methods.Len(); j++ {
 				md := methods.Get(j)
-				if md.IsStreamingClient() || md.IsStreamingServer() {
+				// 只排除客户端流/双向流；服务端流能力化（有界采集，见 transport.callStream）。
+				if md.IsStreamingClient() {
 					continue
 				}
 				cap := "grpc." + capabilityName(string(fd.Package()), string(svc.Name()), string(md.Name()))
