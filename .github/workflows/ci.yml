@@ -865,6 +865,24 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-http-openapi.sh
 
+  # ADR-134：spec → 命令树这条主路的"多份输入"回归。默认只吃仓库自带的 petstore（零外网），
+  # 但脚本的形状是"给它一个 spec 目录就逐份核四件事"——厂商官方文档（GitHub 1307 / k8s 1175 /
+  # DigitalOcean 1011 / Stripe 612 / Slack 174 个 operation）就是这样在本地跑出读数的（09 §8.101）。
+  e2e-http-spec-corpus:
+    name: e2e http spec corpus (declaration idempotence + mount arity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: spec corpus acceptance (生成 / 幂等 / 挂载数目 / 入参无占位符)
+        shell: bash
+        run: STRICT=1 bash scripts/acceptance-http-spec-corpus.sh
+
   # ADR-128：能力可以是**数据**的第二个证明——同一套声明面撑起 gRPC。
   # 这里不起 docker、也不依赖外网：testserver 是仓库里的 Go 程序（手搓 FileDescriptorProto），
   # 所以"服务反射 → 描述符集 → 声明 → 命令树 → 线上消息"整条链在 CI 上是可复现的。

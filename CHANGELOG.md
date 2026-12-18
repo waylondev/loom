@@ -43,6 +43,12 @@
   （`--query`/`--headers`/`--body`…）撞名时给参数加 `p_` 前缀、线上名不变、help 写明原名。
   起因是 Jira Cloud 官方 OpenAPI 里有个参数就叫 `query`——修复前整份 631 个 operation 一个命令都长不出来，
   修复后 631 个全出；Confluence Cloud 官方 spec 同类验证 130 个。
+- **同名参数不同位置按位置消歧（ADR-134，`http:raw` 0.6.0）**：k8s 官方的
+  `/pods/{name}/proxy/{path}` 在 query 与 path 各有一个 `path`，此前整份文档 588 条 path 全废；
+  现按 `path > query > header > cookie` 保留短名、其余加位置前缀（`query_path`），线上名不变；
+  同位置重名仍报错。新增 `scripts/acceptance-http-spec-corpus.sh` 与 CI job
+  `e2e-http-spec-corpus`（自带 petstore，零外网），7 份公开 spec（GitHub 1307 / k8s 1175 /
+  DigitalOcean 1011 / Stripe 612 / Slack 174 / petstore 20+19）28 条断言全绿。
 - **实例配置拼写 fail-closed（ADR-131，P1）**：`http:raw` 0.4.3 与 `grpc:raw` 0.1.4 显式列出自己认的
   `config:` 键，拼错即 `BAD_ARGUMENT` 并在 message 里给出认识的全表。此前 `spec_sha_256` 这类拼写会被
   静默忽略——**漂移检测没开而用户以为开着**。与 ADR-118（flag 层拼错不静默）同一口径。

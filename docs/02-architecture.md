@@ -3280,3 +3280,26 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **回归**：单测 `TestGenericPropCollisionRenamesParamWithPrefix`（改名 + `Wire` 不变 + help 带原名 +
   通用旋钮未被顶掉）；`scripts/acceptance-http-openapi.sh` 32 条、`acceptance-http.sh` 14 条全绿；
   三份真实官方 spec 实跑见 09 §8.100。
+
+### ADR-134 同名参数在不同位置：按位置优先级保留短名（`http:raw` 0.6.0）
+
+- **背景**：ADR-133 修掉"参数撞通用修饰"后，7 份公开 spec（GitHub / k8s / DigitalOcean / Stripe /
+  Slack / petstore 2 与 3）里还剩一类硬失败：k8s 官方 swagger 的
+  `/api/v1/namespaces/{namespace}/pods/{name}/proxy/{path}` 同时有 **query 的 `path`** 与
+  **path 的 `path`**，归一后都是 flag `path` → ADR-126 的"同名即拒绝"让这份 588 条 path 的官方文档
+  全废（实测 exit 2，0 个能力）。
+- **决策**：同名参数落在**不同位置**时，按优先级 `path > query > header > cookie` 保留短名，
+  其余按位置加前缀（`query_path` / `header_x` / `cookie_x`），`description` 追加"位置 query
+  （与另一处的同名参数区分，线上名仍是 path）"。**同一位置内**的重名（`Foo-Bar` 与 `foo_bar` 都是
+  query）仍是真歧义，继续 `BAD_ARGUMENT`。
+- **依据**：k8s 的 proxy 路径里"URL 里那段 path"比"query 里的 path"更接近人读命令时的直觉，
+  保留短名给它是可解释的规则，而不是任选一个；I10 声明式边界要求改名**可见**（help 里写明位置与原名），
+  不做静默择一。
+- **被否**：(a) 维持"同名即拒"——官方文档不可用；(b) 一律加位置前缀（`path_path` / `query_path`）——
+  读起来别扭且和 ADR-133 的 `p_` 前缀叠加后命令面噪音更大；(c) 同位置重名也自动编号（`x_2`）——
+  真歧义被藏起来，agent 会以为两个不同参数是两个东西。
+- **影响面**：`plugins/http` 0.5.0 → **0.6.0**；`openapi.go` 的 buildOp 加一段按位置消歧；
+  不撞名的参数**零变化**。新增 CI job `e2e-http-spec-corpus`（自带 petstore，零外网）与
+  `scripts/acceptance-http-spec-corpus.sh`（可指向任意 spec 目录）。
+- **回归**：单测 `TestSameNameDifferentLocationGetsLocationPrefix`（`id` + `query_id`）、
+  `TestSameLocationDuplicateStillRejected`（仍报错）；7 份公开 spec 语料 28 条断言全绿（09 §8.101）。

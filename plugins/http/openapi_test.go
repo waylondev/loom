@@ -418,11 +418,12 @@ paths:
 	}
 }
 
-// TestDeclareRejectsFlagCollision（ADR-126）：归一后同名的参数只能有一个 flag。
+// TestSameNameDifferentLocationGetsLocationPrefix（ADR-134）：同名不同位置按位置加前缀。
 //
-// 回归对象：query 的 `id` 与 header 的 `id` 都归一成 flag `id`，此前后者直接
-// 覆盖前者——命令面上少一个参数，agent 会以为"这个 API 不需要它"。
-func TestDeclareRejectsFlagCollision(t *testing.T) {
+// 回归对象：query 的 `id` 与 path 的 `id` 都归一成 flag `id`，ADR-126 之后是**整份 spec 报错**——
+// 对 k8s 官方 swagger（`/pods/{name}/proxy/{path}` 里 query 与 path 各有一个 `path`）就是 588 个
+// path 全废。现在改成按位置区分：`path_id` / `query_id`，线上名不变。
+func TestSameNameDifferentLocationGetsLocationPrefix(t *testing.T) {
 	p := writeSpec(t, `
 openapi: 3.0.3
 info: {title: e, version: "1"}
@@ -438,8 +439,41 @@ paths:
 	if err != nil {
 		t.Fatal(err)
 	}
+	decl, derr := idx.declare()
+	if derr != nil {
+		t.Fatalf("同名不同位置应加位置前缀而不是拒整份 spec，实际 %v", derr)
+	}
+	props := decl.Capabilities["http.dual_id"].Input["properties"].(map[string]any)
+	// path 位置保留短名（URL 里的那个最"自然"），query 位置加前缀。
+	for _, want := range []string{"id", "query_id"} {
+		if _, ok := props[want]; !ok {
+			t.Fatalf("缺少 %q，实际 %v", want, props)
+		}
+	}
+}
+
+// TestSameLocationDuplicateStillRejected（ADR-134）：同一位置的两个同名参数仍是真歧义。
+//
+// `Foo-Bar` 与 `foo_bar` 都是 query 参数 → 归一后都是 `foo_bar`。位置前缀救不了它
+// （加完还是同一个名字），这种必须报错：静默择一是 ADR-126 已否的事。
+func TestSameLocationDuplicateStillRejected(t *testing.T) {
+	p := writeSpec(t, `
+openapi: 3.0.3
+info: {title: e, version: "1"}
+paths:
+  /e:
+    get:
+      operationId: sameLoc
+      parameters:
+        - {name: Foo-Bar, in: query, schema: {type: string}}
+        - {name: foo_bar, in: query, schema: {type: string}}
+`)
+	idx, err := loadSpec(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, derr := idx.declare(); derr == nil || !strings.Contains(derr.Error(), "归一后都叫") {
-		t.Fatalf("同名参数应报错，实际 %v", derr)
+		t.Fatalf("同位置同名应报错，实际 %v", derr)
 	}
 }
 

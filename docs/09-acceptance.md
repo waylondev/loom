@@ -3898,3 +3898,44 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 本机没有），因此第 1/5 行只证"生成与挂载"，真实读写闭环仍是 §「HTTP 真实系统验证」里
 Apache 公共实例 + 自建 Jenkins/Nexus 的路径；另外大文档（631 能力）的命令树在 `--help` 上
 已有 653 行，agent 逐条读的成本偏高——分页/筛选 help 仍是未做项。
+
+### 8.101 0.6.0：公开 spec 语料压测（7 份厂商文档，ADR-134，2026-12-18，云主机）
+
+**验的是什么**："一份 spec 长出命令树"这条主路在**别人的文档**上是否稳定：能不能生成、生成的声明是否幂等、
+宿主是否真按它长命令、以及撞名后的命令面是否还能读。
+
+| # | spec（官方来源） | 规范 | 大小 | 能力数 | 生成耗时 | 挂载耗时 |
+|---|---|---|---|---|---|---|
+| 1 | GitHub REST `api.github.com.json` | OAS 3.0 | 14.7 MB | **1307** | 653 ms | 290 ms |
+| 2 | Kubernetes `swagger.json` | Swagger 2.0 | 4.4 MB | **1175** | 302 ms | 455 ms |
+| 3 | DigitalOcean `DigitalOcean-public.v2.yaml` | Swagger 2.0 | 161 KB | **1011** | 199 ms | 164 ms |
+| 4 | Stripe `spec3.json` | OAS 3.0 | 8.3 MB | **612** | 368 ms | 167 ms |
+| 5 | Slack `slack_web_openapi_v2.json` | Swagger 2.0 | 1.2 MB | **174** | 61 ms | 58 ms |
+| 6 | Swagger Petstore v2 `swagger.json` | Swagger 2.0 | 13.8 KB | **20** | 9 ms | 19 ms |
+| 7 | Swagger Petstore v3 `openapi.json` | OAS 3.0 | 17.1 KB | **19** | 8 ms | 18 ms |
+
+每份都核四件事，**28/28 断言全绿**（`STRICT=1 bash scripts/acceptance-http-spec-corpus.sh /tmp/sp/corpus`）：
+生成 exit 0 且能力数 >0、两次生成的声明**逐字节相同**、挂载后子命令数 == 能力数 + 4（框架命令）、
+入参名无残留 `{占位符}`。
+
+**真调（线上，匿名）**：
+
+| 场景 | 读数 |
+|---|---|
+| GitHub `/repos/waylondev/loom`（生成命令 `repos-get`） | `ok:true`，对端回 403 + `API rate limit exceeded…` 原文（**状态码是数据**；共享出口 IP 被限流，不是请求发错） |
+| Petstore3 `find-pets-by-status --status available` | `ok:true`，真数组 `[{"id":4,"category":…,"status":"available"}]` |
+| Petstore3 `get-inventory` | `ok:true`，对端 500 的 JSON 原文照返（不包装成异常） |
+| k8s `connect-core-v1get-namespaced-pod-proxy-with-path --help` | `--path`（URL 段）+ `--query-path`（query 参数，说明里写明"线上名仍是 path"）——ADR-134 的消歧在真文档上可读 |
+
+**这一轮被真实文档逼出来的两个修复**：ADR-133（Jira 的 `query` 参数撞通用修饰 → 631 个能力全废）、
+ADR-134（k8s 的 `path` 在 query 与 path 两处同名 → 588 条 path 全废）。两次都是"单测全绿、
+真文档全废"的形状——与 §8.94 同一条教训。
+
+**已知缺口**：
+
+- 七份里的**写操作**都没打（Stripe/Slack/K8s/GitHub 写操作需要各自凭据），所以"真写"
+  仍靠 §「HTTP 真实系统验证」里的自建 Jenkins/Nexus；
+- `--help` 在 1300 个能力时是 1311 行，agent 逐条读的成本偏高——help 分页/按 tag 过滤未做；
+- DigitalOcean 的 `digitaloceanspaces.com` 直链在本机多次截断（3 MB 处 EOF），改用
+  `github.com/digitalocean/openapi` 的镜像才拿到完整文件；这属于分发侧问题，不是解析器问题，
+  但"下载完整性"值得以后在脚本里显式核（当前只报 yaml EOF）。

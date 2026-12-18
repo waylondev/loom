@@ -254,10 +254,12 @@ paths:
         - {name: id, in: query, schema: {type: string}}
 DUP
 out=$("$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" spec --file "$WORK/dup.yaml" 2>&1); code=$?
-if [[ "$code" == "2" ]] && printf '%s' "$out" | grep -q '归一后都叫'; then
-  ok "5b.2 参数归一后同名被拒" "exit=2"
+# ADR-134 后：path 的 id 与 query 的 id 是**不同位置**的同名 → 消歧（id + query_id），不再报错；
+# 报错只留给"同一位置内的真歧义"。
+if [[ "$code" == "0" ]] && printf '%s' "$out" | grep -q '"query_id"'; then
+  ok "5b.2 同名不同位置 → 消歧不报错" "exit=0, id/query_id"
 else
-  bad "5b.2 参数归一后同名被拒" "exit=$code | $(printf '%s' "$out" | head -c 200)"
+  bad "5b.2 同名不同位置应消歧" "exit=$code | $(printf '%s' "$out" | head -c 200)"
 fi
 
 # Swagger 2.0 的 basePath 是路径的一部分：不拼上去，整份 spec 少一层前缀，

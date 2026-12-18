@@ -182,6 +182,53 @@ func (si *specIndex) buildOp(doc map[string]any, method, rawPath string, pathPar
 		return nil, err
 	}
 	op.Params = mergeParams(pathParams, opParams)
+	// 同名参数落在**不同位置**（k8s 的 `/pods/{name}/proxy/{path}` 里 query 与 path 各有一个
+	// `path`）：flag 只有一个，必须区分，否则整份文档报废。
+	// 规则：按位置**优先级**保留短名（path > query > header > cookie），其余按位置加前缀
+	// （`query_path` / `header_x`）。同一个位置内的重名仍是真歧义，留给 declare 报错。
+	{
+		count := map[string]int{}
+		for _, p := range op.Params {
+			count[p.Flag]++
+		}
+		dup := false
+		for _, n := range count {
+			if n > 1 {
+				dup = true
+			}
+		}
+		if dup {
+			for name := range count {
+				if count[name] < 2 {
+					continue
+				}
+				keep := "" // 保留短名的那一格
+				for _, loc := range []string{"path", "query", "header", "cookie"} {
+					for i := range op.Params {
+						if op.Params[i].Flag == name && op.Params[i].In == loc {
+							keep = loc
+						}
+					}
+					if keep != "" {
+						break
+					}
+				}
+				for i := range op.Params {
+					p := &op.Params[i]
+					if p.Flag != name || p.In == keep {
+						continue
+					}
+					p.Flag = p.In + "_" + name
+					note := "同名参数在不同位置：位置 " + p.In + "（与另一处的同名参数区分，线上名仍是 " + p.Wire + "）"
+					if prev, _ := p.Schema["description"].(string); prev != "" {
+						note = prev + "；" + note
+					}
+					p.Schema = cloneSchema(p.Schema)
+					p.Schema["description"] = note
+				}
+			}
+		}
+	}
 	for i := range op.Params {
 		if op.Params[i].In == "path" {
 			op.Params[i].Required = true // spec 要求 path 参数必填；写成 false 也不信
@@ -216,6 +263,18 @@ func (si *specIndex) buildOp(doc map[string]any, method, rawPath string, pathPar
 		}
 	}
 	return op, nil
+}
+
+// cloneSchema 浅拷贝一份 schema 片段（改名时要在 description 上追加说明，不能改到别处共享的 map）。
+func cloneSchema(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // params 把 spec 的 parameters 数组解析成 opParam 列表（展开 $ref、裁掉保留字）。
