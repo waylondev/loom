@@ -443,11 +443,12 @@ paths:
 	}
 }
 
-// TestDeclareRejectsGenericPropCollision（ADR-126）：spec 参数不得占用通用修饰名。
+// TestGenericPropCollisionRenamesParamWithPrefix（ADR-133）：撞通用修饰名的参数改名，不整份 spec 卡死。
 //
-// `query` / `headers` / `body` / `content_type` / `max_bytes` 是每条派生能力都带的
-// 旋钮；spec 里一个同名参数此前会被它**静默盖掉**（声明里那个参数消失）。
-func TestDeclareRejectsGenericPropCollision(t *testing.T) {
+// ADR-126 的处理是**拒绝整份 spec**——对自家 spec 成立，对第三方官方文档不成立：
+// Jira Cloud 官方 OpenAPI（631 个 operation）里就有一个参数叫 query，一行报错让整份文档不可用。
+// 现在改成给参数加位置前缀 `p_`（线上名不变、help 里写明原参数名），既不静默丢参，也不拒整份文档。
+func TestGenericPropCollisionRenamesParamWithPrefix(t *testing.T) {
 	p := writeSpec(t, `
 openapi: 3.0.3
 info: {title: e, version: "1"}
@@ -462,8 +463,39 @@ paths:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, derr := idx.declare(); derr == nil || !strings.Contains(derr.Error(), "通用请求修饰") {
-		t.Fatalf("占用通用修饰名应报错，实际 %v", derr)
+	decl, derr := idx.declare()
+	if derr != nil {
+		t.Fatalf("撞名应改名而不是拒整份 spec，实际 %v", derr)
+	}
+	props := decl.Capabilities["http.reserved_names"].Input["properties"].(map[string]any)
+	for _, want := range []string{"p_query"} {
+		if _, ok := props[want]; !ok {
+			t.Fatalf("缺少改名后的 %q，实际 %v", want, props)
+		}
+	}
+	// 通用旋钮还在，而且没被覆盖。
+	if _, ok := props["query"]; !ok {
+		t.Fatalf("通用 --query 修饰不该被顶掉")
+	}
+	// 线上名不变（改名只发生在 flag 层），并且原参数名要出现在 help 里。
+	var found bool
+	for _, op := range idx.Ops {
+		for _, prm := range op.Params {
+			if prm.Flag != "p_query" {
+				continue
+			}
+			found = true
+			if prm.Wire != "query" {
+				t.Fatalf("线上名应保持 query，实际 %q", prm.Wire)
+			}
+			desc, _ := prm.Schema["description"].(string)
+			if !strings.Contains(desc, "原参数名 query") {
+				t.Fatalf("help 必须写明原参数名，实际 %q", desc)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("参数没进索引")
 	}
 }
 

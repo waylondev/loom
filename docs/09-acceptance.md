@@ -3871,6 +3871,30 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 | release | run `50206347433` success，5 档产物 + `SHA256SUMS.txt` 全 `uploaded`，非 draft 非 prerelease |
 | 完整性 | 下载 `loom-0.6.0-linux-amd64.tar.gz` 实测 SHA-256 = `2438ec2c0f0e…0139e1`，与 `SHA256SUMS.txt` 逐字一致 |
 | 版本口径 | 解包后 `loom version` → `{"version":"0.6.0"}`，exit 0；包内 `plugins/` 与 `INSTALL.txt` 齐 |
-| 插件版本 | `http:raw` 0.4.3 / `grpc:raw` 0.2.0（`check-plugin-versions.sh`：13 个模块一致） |
+| 插件版本 | `http:raw` 0.5.0 / `grpc:raw` 0.2.0（`check-plugin-versions.sh`：13 个模块一致） |
 | 验收读数 | http 14 PASS / 1 N-A、http-openapi 32 PASS、grpc **37 PASS**（`STRICT=1`，零 SKIP） |
 | 本版 ADR | 127（宿主 stderr 过滤）· 128（gRPC 声明式接入）· 129（类型边界）· 130（sdk/declare）· 131（config 拼写 fail-closed）· 132（服务端流有界采集） |
+
+### 8.100 0.6.0：真实厂商官方 spec 直接生成命令树（ADR-133，2026-12-18，云主机）
+
+**验的是什么**：`spec --file` 面对**厂商官方文档**（而不是自己写的玩具 spec）能不能真的长出命令树，
+以及撞名后还能不能跑通。这一节是"一份 spec 接入业务系统"这个说法的取证。
+
+| # | 输入（官方文档） | 读数 |
+|---|---|---|
+| 1 | Jira Cloud 官方 OpenAPI `swagger-v3.v3.json`（2,543,291 B，HTTP 200） | 生成 **631** 个能力，exit 0；`http --help` 653 行命令树 |
+| 2 | 同上一份在修复前的表现 | `BAD_ARGUMENT: 参数名 "query" 与通用请求修饰 --query 冲突`，**整份文档 0 个命令**（ADR-133 的起因） |
+| 3 | 修复后 `p_query` | 声明里 `p_query` 存在、`Wire` 仍是 `query`、description 含"原参数名 query"；通用 `--query` 未被顶掉 |
+| 4 | 真调 Apache Jira（`issues.apache.org/jira`，匿名） | `http search-for-issues-using-jql --jql "project=INFRA"` → `ok:true`、`status=302`、`location` 指向 `login.jsp?permissionViolation=…`（**302 是数据不是异常**），jql/maxResults 在 location 里正确编码 |
+| 5 | Confluence Cloud 官方 OpenAPI `swagger.v3.json`（423,648 B） | 生成 **130** 个能力，exit 0 |
+| 6 | 回归 | `acceptance-http-openapi.sh` 32 PASS、`acceptance-http.sh` 14 PASS/1 N-A、`go test ./plugins/http` 全绿 |
+
+**Jenkins / Nexus 为什么不在上表**：两者**都没有官方 OpenAPI**（Jenkins 只有 `/api/json` 自描述 +
+社区维护的 spec；Nexus 是 Sonatype 手写 REST 文档 + 社区 spec），所以它们走的是
+`http.get` / `http.send` 的通用能力面——已在真产品上验过：自建 Jenkins 2.580.3 全链（§「真实 Jenkins 闭环」，
+含 `preflight: jenkins-crumb` 与会话绑定、403 走 meta refresh、404 原文 85 KB）与 Nexus（EULA 前置）。
+
+**已知缺口**：三份官方文档的**写操作**没有凭据可打（Jira/Confluence 需 Cloud 站点 + API token，
+本机没有），因此第 1/5 行只证"生成与挂载"，真实读写闭环仍是 §「HTTP 真实系统验证」里
+Apache 公共实例 + 自建 Jenkins/Nexus 的路径；另外大文档（631 能力）的命令树在 `--help` 上
+已有 653 行，agent 逐条读的成本偏高——分页/筛选 help 仍是未做项。

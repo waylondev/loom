@@ -256,8 +256,17 @@ func (si *specIndex) params(doc map[string]any, raw any) ([]opParam, error) {
 			}
 		}
 		schema = si.deref(doc, schema)
+		// 参数名与通用请求修饰（--query / --headers / --body …）撞名时**不静默丢参、
+		// 也不让整份第三方 spec 卡死**：给参数加一个位置前缀 `p_`（help 里写明原参数名）。
+		// 厂商 spec 改不了，拒绝对 Jira 这种 300+ operation 的官方文档等于不可用（ADR-133）。
+		flag := snake(wire)
+		renamed := false
+		if genericProps[flag] != "" {
+			flag = "p_" + flag
+			renamed = true
+		}
 		p := opParam{
-			Flag:     snake(wire),
+			Flag:     flag,
 			Wire:     wire,
 			In:       in,
 			Required: truthy(node["required"]),
@@ -265,6 +274,14 @@ func (si *specIndex) params(doc map[string]any, raw any) ([]opParam, error) {
 		}
 		if d, _ := node["description"].(string); d != "" && p.Schema["description"] == nil {
 			p.Schema["description"] = firstLine(d)
+		}
+		if renamed {
+			note := "原参数名 " + wire + "（与通用请求修饰 --" + strings.ReplaceAll(strings.TrimPrefix(flag, "p_"), "_", "-") +
+				" 撞名，按位置加 p_ 前缀；线上仍发 " + wire + "）"
+			if prev, _ := p.Schema["description"].(string); prev != "" {
+				note = prev + "；" + note
+			}
+			p.Schema["description"] = note
 		}
 		out = append(out, p)
 	}

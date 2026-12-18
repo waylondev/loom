@@ -3260,3 +3260,23 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   宿主**零改动**——这正是 ADR-128 之后"能力=数据"的兑现。
 - **回归**：单测 `TestDeclarationShape`（watch 进 capabilities、带 `max_messages`、一元无该旋钮、`skipped` 空）；
   `scripts/acceptance-grpc-declarative.sh` 33 → **37** 条断言（自然结束 / 收满关流 / 原文透传 / `max_messages 0`）。
+
+### ADR-133 第三方 spec 的参数撞名：加 `p_` 前缀，不拒整份文档（`http:raw` 0.5.0）
+
+- **背景**：ADR-126 规定 spec 参数与通用请求修饰（`--query` / `--headers` / `--body` /
+  `--content-type` / `--max-bytes`）撞名时**拒绝整份 spec**——理由是"静默丢参比报错更坏"。
+  对自家 spec 成立；对**厂商官方文档**不成立：Jira Cloud 官方 OpenAPI（631 个 operation）
+  里就有参数名叫 `query`，一行报错让 2500 KB 的官方文档一个命令都长不出来。
+- **决策**：撞名时给**参数**加位置前缀 `p_`（`query` → `p_query`），线上名（`Wire`）保持原样，
+  schema 的 `description` 写明"原参数名 query（与通用请求修饰 --query 撞名，按位置加 p_ 前缀；线上仍发 query）"。
+  通用旋钮保留原样（`--query` 仍是"附加查询参数"）。
+- **依据**：§1.1 零号原则（能力是数据，不替厂商改文档）；I10 声明式边界（改名必须**显式**、
+  出现在声明里、可被 agent 读到，不能静默）；ADR-126 的原意是"不许静默丢参"，
+  改名+写明原名满足这条，而"拒整份文档"把可用性也一起丢了。
+- **被否**：(a) 维持拒绝——官方 spec 直接不可用；(b) 让通用旋钮退让/按能力改名——
+  同一个旋钮在不同能力上叫不同名字，agent 无法建立稳定心智；(c) 静默丢参——ADR-126 已否。
+- **影响面**：`plugins/http` 0.4.3 → **0.5.0**；`openapi.go` 的参数归一化处加一行前缀逻辑；
+  未撞名的参数命令面**零变化**（`p_` 前缀只在撞名时出现，因此不是全局改名）。
+- **回归**：单测 `TestGenericPropCollisionRenamesParamWithPrefix`（改名 + `Wire` 不变 + help 带原名 +
+  通用旋钮未被顶掉）；`scripts/acceptance-http-openapi.sh` 32 条、`acceptance-http.sh` 14 条全绿；
+  三份真实官方 spec 实跑见 09 §8.100。
