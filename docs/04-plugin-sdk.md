@@ -81,6 +81,10 @@ loom-plugin-<kind>-<driver>[.exe]        # Windows 自动加 .exe
 > **元驱动能力模型（ADR-041）**：插件作者不再为每个能力实现独立的强类型接口（旧的 `DBQuery/DBWrite/MQConsume/MQPublish/FileRead/FileWrite/Cache` 一族已删除），而是实现**唯一的 `types.Handler` 接口**——按 `capability` 字符串分派 + `map[string]any` 入参。能力签名（入参/出参 schema）由 manifest 自述（§3），运行时经通用 `Invoke` 以 `map[string]any` 承载。新增能力 = manifest 声明 + `Invoke` 里加一个 case，宿主/SDK 零改动。
 
 ```go
+// `spec` 派生能力的**声明形状**（ADR-130，两个协议插件共用）
+//   sdk/declare：Declaration / Capability / Skipped
+//                YAML()（capabilities: 段的稳定字节）/ JSON() / SHA256File() / Abs() / Name() / Kebab()
+//
 // 唯一的插件能力实现接口（sdk/types/interfaces.go）
 type Handler interface {
     // 为该 instance 建立连接句柄（db/mq/file/cache 各自的连接语义不同，但都是

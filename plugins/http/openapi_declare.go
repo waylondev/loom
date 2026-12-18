@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/waylondev/loom/sdk/declare"
 	"github.com/waylondev/loom/sdk/types"
 )
 
@@ -26,20 +27,18 @@ var genericProps = map[string]string{
 }
 
 // declaration 是 `spec` 子命令的输出（宿主与用户都只读这一份）。
-type declaration struct {
-	SpecFile     string                    `json:"spec_file"`
-	SpecSHA256   string                    `json:"spec_sha256"`
-	Capabilities map[string]capabilityDecl `json:"capabilities"`
-	// InstanceConfig 是建议写进 instance.config 的两个键（绝对路径 + 摘要）：
-	// 插件在 Connect 时用它核对"声明的 operation 与磁盘上的 spec 是否是同一份"。
-	InstanceConfig map[string]string `json:"instance_config"`
-}
+//
+// 形状的唯一事实源在 sdk/declare（ADR-130）：与 gRPC 插件共用同一份结构、同一份 YAML 字节。
+// 两个协议各抄一遍的代价不是几行代码，而是产物会分叉（此前一个走 yaml 库编块状、
+// 一个手写内联 JSON，两份"同形"的文件 diff 起来全不一样）。
+type (
+	declaration    = declare.Declaration
+	capabilityDecl = declare.Capability
+)
 
-type capabilityDecl struct {
-	Input  map[string]any `json:"input,omitempty"`
-	Output map[string]any `json:"output,omitempty"`
-	Write  bool           `json:"write,omitempty"`
-}
+// InstanceConfig 的用途补充（字段在 declare.Declaration 里）：
+// 建议写进 instance.config 的两个键（绝对路径 + 摘要），插件在 Connect 时用它核对
+// "声明的 operation 与磁盘上的 spec 是否是同一份"。
 
 // declare 把索引投影成能力声明。
 //

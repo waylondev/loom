@@ -19,10 +19,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/waylondev/loom/sdk/declare"
 	"github.com/waylondev/loom/sdk/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -54,29 +54,13 @@ func skipService(name string) bool {
 	return false
 }
 
-// declaration 是 `spec` 子命令的输出。字段名与 http 插件**逐字一致**
-// （`spec_file` / `spec_sha256` / `capabilities` / `instance_config`）：
-// 两个插件喂给宿主的是同一份形状，生成脚本与文档不用记两套。
-type declaration struct {
-	SpecFile       string                    `json:"spec_file"`
-	SpecSHA256     string                    `json:"spec_sha256"`
-	Capabilities   map[string]capabilityDecl `json:"capabilities"`
-	InstanceConfig map[string]string         `json:"instance_config"`
-	// Skipped 列出"看见但不声明"的方法（流式）。不静默跳过：声明面少一个方法时，
-	// 使用者必须能分辨"服务没这个方法"与"这个插件只做一元调用"。
-	Skipped []skippedMethod `json:"skipped,omitempty"`
-}
-
-type capabilityDecl struct {
-	Input  map[string]any `json:"input,omitempty"`
-	Output map[string]any `json:"output,omitempty"`
-	Write  bool           `json:"write,omitempty"`
-}
-
-type skippedMethod struct {
-	Method string `json:"method"`
-	Reason string `json:"reason"`
-}
+// 声明形状的唯一事实源在 sdk/declare（ADR-130）：两个协议插件喂给宿主的是**同一份**
+// 结构，宿主只认这四个键。这里只留别名，让本文件的其余代码读起来仍然像"本地类型"。
+type (
+	declaration    = declare.Declaration
+	capabilityDecl = declare.Capability
+	skippedMethod  = declare.Skipped
+)
 
 // scalarFlag 是一个可展开成 flag 的顶层标量字段。
 type scalarFlag struct {
@@ -87,41 +71,19 @@ type scalarFlag struct {
 	Enum  bool
 }
 
-// capabilityName 把 `pkg.Service.Method` 归一成能力名后半段（`[a-z0-9_-]`）。
+// capabilityName 把 `pkg.Service.Method` 归一成能力名后半段（`[a-z0-9_]`）。
 //
-// 包名点全变下划线：`echo.Echo.Say` → `echo_echo_say`。看着啰嗦，但它是**唯一**
-// 不会与别的服务撞车的写法（`a.b.C` 与 `a_b.C` 若只取服务+方法就会撞）。
+// 实现在 sdk/declare（ADR-130）：归一规则是"能力名作为数据"的一部分，不该每个协议各写一遍。
 func capabilityName(pkg, service, method string) string {
-	raw := method
+	parts := []string{service, method}
 	if pkg != "" {
-		raw = pkg + "_" + service + "_" + method
-	} else {
-		raw = service + "_" + method
+		parts = []string{pkg, service, method}
 	}
-	var b strings.Builder
-	prevUnderscore := false
-	for _, r := range strings.ToLower(raw) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-			prevUnderscore = false
-		case r == '_' || r == '-':
-			if !prevUnderscore {
-				b.WriteRune('_')
-				prevUnderscore = true
-			}
-		default:
-			if !prevUnderscore {
-				b.WriteRune('_')
-				prevUnderscore = true
-			}
-		}
-	}
-	return strings.Trim(b.String(), "_")
+	return declare.Name(parts...)
 }
 
-// kebab 把 proto 字段名转成 flag 名（`page_size` → `page-size`，与仓库既有 flag 风格一致）。
-func kebab(s string) string { return strings.ReplaceAll(s, "_", "-") }
+// kebab 把 proto 字段名转成 flag 名（`page_size` → `page-size`）。
+func kebab(s string) string { return declare.Kebab(s) }
 
 // fieldFlag 决定一个字段能不能展开成 flag。
 //
@@ -364,7 +326,7 @@ func runSpec(args []string) int {
 			strings.TrimSuffix(*out, filepath.Ext(*out))+".capabilities.yaml", decl.SpecFile, decl.SpecSHA256)
 		return 0
 	}
-	buf, merr := json.MarshalIndent(decl, "", "  ")
+	buf, merr := decl.JSON()
 	if merr != nil {
 		fmt.Fprintln(os.Stderr, "spec: "+merr.Error())
 		return 1
@@ -416,7 +378,7 @@ func specFromReflection(target string, useTLS bool, caFile string, headers heade
 		base := strings.NewReplacer(":", "_", "/", "_").Replace(target)
 		path = base + ".descriptorset.pb"
 	}
-	abs, aerr := filepath.Abs(path)
+	abs, aerr := declare.Abs(path)
 	if aerr != nil {
 		return nil, types.E(types.ErrBadArgument, "输出路径无法解析: "+aerr.Error())
 	}
@@ -446,27 +408,9 @@ func reflectionCreds(useTLS bool, caFile string) (credentials.TransportCredentia
 	return credentials.NewTLS(cfg), nil
 }
 
-// renderCapabilitiesYAML 只输出 `capabilities:` 段（与 http 插件的 --yaml 同形）。
-//
-// 手写而不是走 yaml 库：这一段的形状是固定的（能力名 → input/output/write），
-// 参数顺序可控，输出的字节稳定——贴进 config 不会有惊喜。JSON 的 input 直接以内联
-// JSON 写 value 也是合法 YAML（YAML 是 JSON 的超集）。
-func renderCapabilitiesYAML(d declaration) string {
-	names := make([]string, 0, len(d.Capabilities))
-	for n := range d.Capabilities {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	var b strings.Builder
-	b.WriteString("capabilities:\n")
-	for _, n := range names {
-		c := d.Capabilities[n]
-		in, _ := json.Marshal(c.Input)
-		out, _ := json.Marshal(c.Output)
-		fmt.Fprintf(&b, "  %s:\n    input: %s\n    output: %s\n    write: %t\n", n, in, out, c.Write)
-	}
-	return b.String()
-}
+// renderCapabilitiesYAML 输出 `capabilities:` 段——字节形态由 sdk/declare 定死（ADR-130），
+// 与 http 插件的 `--yaml` 逐字同形，两份产物可以互相替换、可以直接 diff。
+func renderCapabilitiesYAML(d declaration) string { return d.YAML() }
 
 // headerList 是 `--header k=v` 的收集器。
 type headerList []string

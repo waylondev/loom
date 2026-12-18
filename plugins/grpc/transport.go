@@ -44,7 +44,7 @@ import (
 const (
 	kind       = "grpc"
 	driver     = "raw"
-	version    = "0.1.2"
+	version    = "0.1.3"
 	sdkVersion = types.SDKVersion
 
 	// defaultMaxRecv 与 gRPC 默认一致（4 MiB）；显式写出来是为了让"为什么大响应被截"

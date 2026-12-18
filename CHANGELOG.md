@@ -30,6 +30,10 @@
 - **诊断与超时（`grpc:raw` 0.1.2）**：反射建流失败时 message 同时给出 v1 与 v1alpha 两条错误
   （此前只说"v1alpha 建流失败"，连不上会被误读成"服务端只支持老协议"）；新增 `Slow` 方法把
   `--timeout` 的归因钉死为 `TIMEOUT`(6) 而不是 `CONNECT_FAILED`。
+- **声明面收进 SDK（ADR-130，P1）**：新增 `sdk/declare`——`Declaration`/`Capability`/`Skipped`
+  与 `YAML()`/`JSON()`/`SHA256File()`/`Abs()`/`Name()`/`Kebab()` 一处定义。`http:raw` 0.4.2 与
+  `grpc:raw` 0.1.3 都改成别名 + 调用，两个插件的 `spec --yaml` 从此**逐字同形**（此前一个走 yaml 库
+  编块状、一个手写内联 JSON）。协议知识仍留在各自插件里——`declare` 不认识 OpenAPI 也不认识 gRPC。
 - **门禁**：新增 CI job `e2e-grpc-declarative`（`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`，
   33 条断言，仓库内 testserver，零外网零 docker），登记进 `docs/07 §3.1`；插件模块从 12 个变 13 个，
   `check-plugin-versions.sh` 同步。

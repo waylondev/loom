@@ -15,7 +15,6 @@ import (
 
 	"github.com/waylondev/loom/sdk/plugin"
 	"github.com/waylondev/loom/sdk/types"
-	"gopkg.in/yaml.v3"
 )
 
 // buildManifest 是 manifest 的唯一构造点（validate 与单测都读它，ADR-047）。
@@ -143,28 +142,15 @@ func runSpec(args []string) int {
 	if *asYAML {
 		// 只输出 `capabilities:` 这一段：它就是 capabilities 文件的内容，也可以直接
 		// 内联到 instance 的 `capabilities:` 下。两个 config 键（spec / spec_sha256）
-		// 走 stderr 提示——stdout 只能是能直接落盘的数据。
-		blk := struct {
-			Capabilities map[string]capabilityDecl `yaml:"capabilities"`
-		}{decl.Capabilities}
-		var buf strings.Builder
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2) // 与仓库里手写 YAML 的缩进一致，贴进 config 不用重排
-		if merr := enc.Encode(blk); merr != nil {
-			fmt.Fprintln(os.Stderr, "spec: "+merr.Error())
-			return 1
-		}
-		if cerr := enc.Close(); cerr != nil {
-			fmt.Fprintln(os.Stderr, "spec: "+cerr.Error())
-			return 1
-		}
-		fmt.Print(buf.String())
+		// 走 stderr 提示——stdout 只能是能直接落盘的数据。字节形态由 sdk/declare 定死，
+		// 与 gRPC 插件的 `spec --yaml` 逐字同形（ADR-130）。
+		fmt.Print(decl.YAML())
 		fmt.Fprintf(os.Stderr, "把上面这段存成文件（建议 %s），实例里写 capabilities_file: <该文件>，\n"+
 			"并在实例的 config 里加上 spec: %q、spec_sha256: %q。\n",
 			strings.TrimSuffix(*file, path.Ext(*file))+".capabilities.yaml", decl.SpecFile, decl.SpecSHA256)
 		return 0
 	}
-	out, merr := json.MarshalIndent(decl, "", "  ")
+	out, merr := decl.JSON()
 	if merr != nil {
 		fmt.Fprintln(os.Stderr, "spec: "+merr.Error())
 		return 1

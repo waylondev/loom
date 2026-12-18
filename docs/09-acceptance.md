@@ -3807,3 +3807,24 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 
 **已知缺口**：`uint64` 字段超过 `2^63-1` 的值仍只能走 `--request`（宿主 flag 是 int64，
 这一点是宿主参数模型的性质，不是本插件的选择）；`bytes` 的 base64 只接受标准字母表（URL-safe 拒绝）。
+
+### 8.96 0.6.0：声明面只有一份（ADR-130，2026-12-18，云主机）
+
+**验的是什么**：`http:raw` 与 `grpc:raw` 的 `spec --yaml` 产物是否**已经是同一种字节形态**。
+此前一个走 `yaml.v3` 编块状、一个手写内联 JSON：两份文件都合法、都能被宿主读进去，但 diff 起来
+全不一样——"两个协议共用一套声明面"这句话当时只能靠读代码相信。
+
+**读数**：
+
+| 断言 | 结果 |
+|---|---|
+| `sdk/declare` 单测 5 组（含 `TestYAMLDeterministic`、`SHA256File` 已知值、`Abs` 三态、`Name`/`Kebab`） | 全绿 |
+| http `spec --yaml` | `capabilities:` → `  <name>:` → `    input: {…}` / `    output: {…}` / `    write: <bool>` |
+| grpc `spec --yaml` | 同上逐字同形（同一份 `Declaration.YAML()`） |
+| http 端到端 `STRICT=1 bash scripts/acceptance-http-openapi.sh` | **PASS 32 / FAIL 0 / SKIP 0 / N/A 0** |
+| grpc 端到端 `STRICT=1 bash scripts/acceptance-grpc-declarative.sh` | **PASS 33 / FAIL 0 / SKIP 0 / N/A 0** |
+| 两个插件的单测 | 全绿，断言未改（形状未变，只有产物的字节形态统一） |
+
+**已知缺口**：`sdk/declare` 要等下一次 `sdk/vX.Y.Z` tag 才对**外部**插件作者可用（本仓库靠
+`replace ../sdk` 立即生效）；本条没有为"第三个协议"做任何预留——真到那时只需实现投影，形状与字节
+已经是共享的。
