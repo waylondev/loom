@@ -27,8 +27,11 @@
   `705032704`、`--big -1` 静默变成 `18446744073709551615`、float32 字段溢出静默变 `+Inf`、JSON 大整数
   经 float64 进位后变负数——四处都"命令成功、对端回话正常，只有值不对"。现在 int32/uint32/uint64/float32
   越界一律 `BAD_ARGUMENT`（不碰网络），`uint64 > 2^63-1` 的中间值 message 直接指向 `--request`。
+- **诊断与超时（`grpc:raw` 0.1.2）**：反射建流失败时 message 同时给出 v1 与 v1alpha 两条错误
+  （此前只说"v1alpha 建流失败"，连不上会被误读成"服务端只支持老协议"）；新增 `Slow` 方法把
+  `--timeout` 的归因钉死为 `TIMEOUT`(6) 而不是 `CONNECT_FAILED`。
 - **门禁**：新增 CI job `e2e-grpc-declarative`（`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`，
-  32 条断言，仓库内 testserver，零外网零 docker），登记进 `docs/07 §3.1`；插件模块从 12 个变 13 个，
+  33 条断言，仓库内 testserver，零外网零 docker），登记进 `docs/07 §3.1`；插件模块从 12 个变 13 个，
   `check-plugin-versions.sh` 同步。
 - **如实记录的边界**：显式 `--debug=false` 与"没给 `--debug`"在 flag 层不可区分（宿主对 bool 总是下发，
   这是既定口径）；流式方法暂不提供能力；`Any`/扩展字段/proto2 group 不做专门投影（protojson 原样）；

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -105,6 +106,8 @@ func DescriptorFile() *descriptorpb.FileDescriptorProto {
 				Method: []*descriptorpb.MethodDescriptorProto{
 					{Name: str("Say"), InputType: str(".echo.v1.SayRequest"), OutputType: str(".echo.v1.SayResponse")},
 					{Name: str("Fail"), InputType: str(".echo.v1.SayRequest"), OutputType: str(".echo.v1.SayResponse")},
+					// Slow 只为验证 TIMEOUT(6) 的归因：它睡够久，让宿主的 --timeout 先到。
+					{Name: str("Slow"), InputType: str(".echo.v1.SayRequest"), OutputType: str(".echo.v1.SayResponse")},
 					{
 						Name:            str("Watch"),
 						InputType:       str(".echo.v1.SayRequest"),
@@ -180,6 +183,17 @@ func StartOn(addr string) (*Server, error) {
 				Handler: unary(func(ctx context.Context, in *dynamicpb.Message) (*dynamicpb.Message, error) {
 					_ = grpc.SetHeader(ctx, metadata.Pairs("x-server", "loom-test"))
 					return echo(ctx, inDesc, outDesc, in), nil
+				}),
+			},
+			{
+				MethodName: "Slow",
+				Handler: unary(func(ctx context.Context, in *dynamicpb.Message) (*dynamicpb.Message, error) {
+					select {
+					case <-time.After(5 * time.Second):
+						return echo(ctx, inDesc, outDesc, in), nil
+					case <-ctx.Done():
+						return nil, status.FromContextError(ctx.Err()).Err()
+					}
 				}),
 			},
 			{

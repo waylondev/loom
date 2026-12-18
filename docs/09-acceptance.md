@@ -3745,8 +3745,10 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 | 11 | `--request` 与字段 flag 互斥 / 坏 JSON / 未知方法 / 未声明命令 | 2 / 2 / 4 / 2 |
 | 12 | 描述符集换了、声明没换 → 连接期 fail-closed | `CONNECT_FAILED` + "不是同一份" |
 | 13 | 服务停掉 → `CONNECT_FAILED`（不是空 result） | exit 5 |
+| 14 | 服务端不回应（`Slow` 睡 5 s）+ `--timeout 1s` → `TIMEOUT`(6)，不重试 | exit 6 |
+| 15 | 反射连不上时 message 同时带 v1 与 v1alpha 两条错误（不误报"只支持老协议"） | 2.8 |
 
-**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 26 / FAIL 0 / SKIP 0 / N/A 0**（ADR-129 复核后再加 6 条类型边界断言，现为 32 条，见 §8.95）。
+**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 26 / FAIL 0 / SKIP 0 / N/A 0**（ADR-129 复核后再加 6 条类型边界断言与 1 条超时归因，现为 **33 条**，见 §8.95）。
 
 **本轮的实测缺陷（已修，留档）**：`--request` 单独使用时被误报"与字段 flag（`--debug`）不能同时给"。
 根因不在冲突判定，而在**参数保真**：宿主对 bool flag 不判 `Changed`、总是下发（这不是 bug——"没写
@@ -3795,8 +3797,8 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 | 5 | `--blob '!!'` | 报错（本来就有） | 同 | 5.9 |
 | 6 | `--state PAUSED --blob AAEC --small 2147483647 --big 9223372036854775807` | — | 回显 `2147483647\|9223372036854775807\|2\|000102\|` | 4.6 |
 
-**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 32 / FAIL 0 / SKIP 0 / N/A 0**
-（原 26 条 + 6 条）。testserver 的描述符同时扩了 `int32 small` / `uint64 big` / `enum State` /
+**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 33 / FAIL 0 / SKIP 0 / N/A 0**
+（原 26 条 + 6 条类型边界 + 1 条超时归因）。testserver 的描述符同时扩了 `int32 small` / `uint64 big` / `enum State` /
 `bytes blob` / `float small_ratio` 五个字段——它们只为"类型边界"存在，回显里能看到每一位。
 
 **单测增量**：`TestScalarRangeFailClosed`（4 个越界用例，逐个断言错误码与 message 片段，

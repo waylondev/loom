@@ -108,8 +108,8 @@ else
   bad "2.2 spec_file 绝对 + 摘要 64 位" "$(head -c 300 "$WORK/decl.json")"
 fi
 
-if decl_field 'sorted(d["capabilities"])==["grpc.echo_v1_echo_fail","grpc.echo_v1_echo_say"]'; then
-  ok "2.3 能力面只有两个一元方法" "say/fail"
+if decl_field 'sorted(d["capabilities"])==["grpc.echo_v1_echo_fail","grpc.echo_v1_echo_say","grpc.echo_v1_echo_slow"]'; then
+  ok "2.3 能力面 = 三个一元方法（流式的 Watch 不在其中）" "say/fail/slow"
 else
   bad "2.3 能力面只有两个一元方法" "$(head -c 300 "$WORK/decl.json")"
 fi
@@ -151,8 +151,8 @@ fi
 
 # 2.8 目标端口没人监听 → spec 立刻失败（不是静默空声明）
 "$PLUG" spec --target 127.0.0.1:1 --out "$WORK/none.pb" > /dev/null 2> "$WORK/none.err"
-if [[ $? -eq 2 ]]; then
-  ok "2.8 反射连不上 → exit 2" "$(head -c 60 "$WORK/none.err")"
+if [[ $? -eq 2 ]] && grep -q "v1 的错误" "$WORK/none.err"; then
+  ok "2.8 反射连不上 → exit 2，且两代协议的错误都在 message 里" "$(head -c 60 "$WORK/none.err")"
 else
   bad "2.8 反射连不上 → exit 2" "$(head -c 300 "$WORK/none.err")"
 fi
@@ -241,6 +241,9 @@ if [[ "$CODE" == "0" ]] && printf '%s' "$OUT" | grep -q '"status_code":5'; then
 else
   bad "6.1 NOT_FOUND 走 result" "exit=$CODE | $(printf '%s' "$OUT" | head -c 300)"
 fi
+# 超时归因：服务端睡 5s，宿主 --timeout 1s 先到 → TIMEOUT(6)，且不静默重试。
+assert "6.3 服务端不回应 → TIMEOUT(6)（不是 CONNECT_FAILED）" 6 "TIMEOUT" -- \
+  "$BIN" --home "$HOME_DIR" grpc echo-v1-echo-slow --name s --timeout 1s -i echo
 if printf '%s' "$OUT" | grep -q 'no such echo: x'; then
   ok "6.2 status_message 原文透传" "no such echo: x"
 else

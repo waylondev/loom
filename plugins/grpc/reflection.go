@@ -22,22 +22,32 @@ import (
 
 // dialReflection 建一条可用的反射会话。
 func dialReflection(ctx context.Context, conn *grpc.ClientConn) (reflClient, error) {
+	// v1 的失败原因要留着：连不上时两代都建不成流，只报"v1alpha 建流失败"会让人以为
+	// 服务端只支持老协议——真正的原因（拒绝连接/证书/认证）反而被藏起来。
+	var v1err error
 	if stream, err := pbv1.NewServerReflectionClient(conn).ServerReflectionInfo(ctx); err == nil {
 		r := &reflV1{stream: stream}
 		if _, lerr := r.listServices(); lerr == nil {
 			return r, nil
 		} else if status.Code(lerr) != codes.Unimplemented {
 			return nil, reflectErr("gRPC 反射（v1）失败", lerr)
+		} else {
+			v1err = lerr
 		}
 		_ = stream.CloseSend()
+	} else {
+		v1err = err
 	}
 
 	stream, err := pbva.NewServerReflectionClient(conn).ServerReflectionInfo(ctx)
 	if err != nil {
-		return nil, reflectErr("gRPC 反射（v1alpha）建流失败", err)
+		return nil, reflectErr("gRPC 反射（v1 与 v1alpha 都没建成流；v1 的错误: "+v1err.Error()+"）", err)
 	}
 	r := &reflV1alpha{stream: stream}
 	if _, lerr := r.listServices(); lerr != nil {
+		if v1err != nil {
+			return nil, reflectErr("gRPC 反射不可用（v1 与 v1alpha 都被拒；v1 的错误: "+v1err.Error()+"）", lerr)
+		}
 		return nil, reflectErr("gRPC 反射不可用（v1 与 v1alpha 都被拒）", lerr)
 	}
 	return r, nil
