@@ -411,3 +411,26 @@ func TestEnumAndBytesFlags(t *testing.T) {
 		t.Fatal("非法 base64 应 BAD_ARGUMENT")
 	}
 }
+
+// TestInstanceConfigTypoFailClosed：`config:` 里拼错的键必须报错（ADR-131）。
+// 静默忽略的后果不是"少一个配置项"，而是 `spec_sha256` 拼错 = 漂移检测没开。
+func TestInstanceConfigTypoFailClosed(t *testing.T) {
+	_, err := newInstance(types.ConnConfig{
+		Params: map[string]string{"url": "127.0.0.1:1", "max_recv_byte": "1024"},
+	})
+	if err == nil {
+		t.Fatal("拼错的键应 BAD_ARGUMENT")
+	}
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("错误码应为 BAD_ARGUMENT，实际 %v", err)
+	}
+	if !strings.Contains(pe.Message, "max_recv_byte") || !strings.Contains(pe.Message, "max_recv_bytes") {
+		t.Fatalf("message 应同时点出拼错的键与认识的键，实际 %q", pe.Message)
+	}
+	if _, err := newInstance(types.ConnConfig{
+		Params: map[string]string{"url": "127.0.0.1:1", "max_recv_bytes": "1024"},
+	}); err != nil {
+		t.Fatalf("正确配置不该失败: %v", err)
+	}
+}

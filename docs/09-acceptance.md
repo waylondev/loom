@@ -3828,3 +3828,17 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 **已知缺口**：`sdk/declare` 要等下一次 `sdk/vX.Y.Z` tag 才对**外部**插件作者可用（本仓库靠
 `replace ../sdk` 立即生效）；本条没有为"第三个协议"做任何预留——真到那时只需实现投影，形状与字节
 已经是共享的。
+
+### 8.97 0.6.0：实例配置拼写错误 fail-closed（ADR-131，2026-12-18，云主机）
+
+**验的是什么**：`config:` 下面拼错的键会不会被静默忽略。最要命的一格是 `spec_sha_256`：拼错即
+"漂移检测没开"，而用户以为自己开着——这正是 ADR-126/128 花力气做的 fail-closed 被一行拼写关掉。
+
+| # | 场景 | 读数 |
+|---|---|---|
+| 1 | `plugins/grpc` 单测 `TestInstanceConfigTypoFailClosed` | `max_recv_byte` → `BAD_ARGUMENT`，message 同时含拼错键与 `max_recv_bytes`；正确拼写通过 |
+| 2 | `plugins/http` 单测 `TestInstanceConfigTypoFailClosed` | `spec_sha_256` → `BAD_ARGUMENT`，message 同时含 `spec_sha_256` 与 `spec_sha256`；正确拼写通过 |
+| 3 | 三份端到端脚本（http 14 / http-openapi 32 / grpc 33） | 全绿，示例配置未使用表外键 |
+
+**已知缺口**：键表手工枚举，新增配置项需同时改 `instanceKeys` 与 `docs/12` 示例——没有自动对账
+（"读到的键"无法在 Go 里反射出来）。

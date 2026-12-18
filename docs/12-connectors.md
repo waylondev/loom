@@ -211,6 +211,46 @@ instances:
 > **4xx/5xx 是数据**：`status` 照实返回、`ok:true`——Nexus/Confluence 常用 401/404 遮掩未授权，
 > 把状态码当异常会让这类系统永远调不通。
 
+## 6.5 gRPC（`grpc:raw`，ADR-128）
+
+一份描述符集长出命令树：先反射（或喂 protoc 产物），再把 `capabilities` 段贴进实例。
+
+```bash
+# 1) 反射抓描述符集并直接打印可落盘的 capabilities 段
+loom-plugin-grpc-raw spec --target 10.0.0.9:9090 --out ./greeter.pb --yaml > greeter.capabilities.yaml
+
+# 2) 装好的主机上同一条链（宿主不认识 gRPC，它只认这份数据）
+loom grpc --help            # 已按声明长出 greeter_v1_greeter_say 这类命令
+loom grpc greeter-v1-greeter-say -i greeter --name waylon
+```
+
+```yaml
+instances:
+  - id: greeter
+    plugin: "grpc:raw"
+    capabilities_file: "./greeter.capabilities.yaml"
+    config:
+      url: "10.0.0.9:9090"        # 只写 host:port，scheme 由 tls 表达
+      spec: "/abs/greeter.pb"     # 描述符集（声明里给的绝对路径）
+      spec_sha256: "…"            # 与声明一致，否则连接期 fail-closed
+      tls: "false"                # 企业内网 h2c 常见；TLS 时配 ca_file / client_cert+client_key
+      metadata: '{"x-tenant":"acme"}'   # 每次调用都带的 metadata
+      max_recv_bytes: "8388608"   # 单条响应上限（默认 4 MiB）
+```
+
+| 键 | 作用 |
+|---|---|
+| `url` | `host:port`；也可用顶层 `dsn` |
+| `tls` / `ca_file` / `client_cert` / `client_key` | 明文 / 私有 CA / mTLS；`ca_file` 只在 `tls=true` 时有效 |
+| `authority` | 覆盖 `:authority`（网关按虚拟主机路由时用） |
+| `metadata` | 每次调用都带的 metadata（JSON 对象，键小写） |
+| `spec` / `spec_sha256` | 描述符集与摘要；派生能力的消息类型只能来自它 |
+
+> **gRPC 状态码是数据**：`NOT_FOUND`/`PERMISSION_DENIED` 这类"服务端回了话"的失败走
+> `result.status_code`（`ok:true`、exit 0），只有连不上/超时才是 `CONNECT_FAILED`/`TIMEOUT`。
+> **流式方法不进能力面**：`spec` 会把它们列进 `skipped`（看见并记下，不静默消失）。
+> 具名字段 flag 只覆盖顶层标量；嵌套/`repeated`/`map` 用 `--request '<protojson>'`（与字段 flag 互斥）。
+
 ## 7 单例 / 多实例
 
 `instances:` 是命名映射：同一插件可以配任意多个实例（不同库、不同环境、只读副本），

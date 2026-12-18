@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +45,7 @@ import (
 const (
 	kind       = "grpc"
 	driver     = "raw"
-	version    = "0.1.3"
+	version    = "0.1.4"
 	sdkVersion = types.SDKVersion
 
 	// defaultMaxRecv 与 gRPC 默认一致（4 MiB）；显式写出来是为了让"为什么大响应被截"
@@ -166,8 +167,49 @@ func (in *instance) method(full string) (protoreflect.MethodDescriptor, error) {
 
 // ---- 建连 ----
 
+// instanceKeys 是本插件认的实例配置键（config: 下面那一层）。
+//
+// 为什么要显式列出来：宿主只校验 instance 顶层的键（id/plugin/config/…），`config:` 里拼错的键
+// 会一路传到这里被静默忽略——而 `spec_sha256` 拼错等于**漂移检测没开**，用户还以为开着。
+// 同一件事在 flag 层已经定过口径（ADR-118：拼错的键不会被静默忽略），配置层不该更宽松。
+var instanceKeys = map[string]string{
+	"url":            "目标地址 host:port（或顶层 dsn）",
+	"tls":            "true/false；缺省明文",
+	"ca_file":        "私有 CA（PEM），仅 tls=true",
+	"client_cert":    "mTLS 客户端证书，需与 client_key 同时给",
+	"client_key":     "mTLS 客户端私钥",
+	"authority":      ":authority 覆盖（虚拟主机/网关路由）",
+	"max_recv_bytes": "单条响应上限（字节，默认 4 MiB）",
+	"metadata":       "每次调用都带的 metadata（JSON 对象）",
+	"spec":           "描述符集路径（spec 派生能力的消息类型来源）",
+	"spec_sha256":    "描述符集摘要；与声明不一致即 fail-closed",
+}
+
+func checkInstanceKeys(p map[string]string) error {
+	var bad []string
+	for k := range p {
+		if _, ok := instanceKeys[k]; !ok {
+			bad = append(bad, k)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	known := make([]string, 0, len(instanceKeys))
+	for k := range instanceKeys {
+		known = append(known, k)
+	}
+	sort.Strings(known)
+	return types.E(types.ErrBadArgument, "config 里有本插件不认识的键: "+strings.Join(bad, ", ")+
+		"（认识的有: "+strings.Join(known, ", ")+"）；拼错的键不会被静默忽略")
+}
+
 func newInstance(cfg types.ConnConfig) (*instance, error) {
 	p := cfg.Params
+	if err := checkInstanceKeys(p); err != nil {
+		return nil, err
+	}
 
 	target := strings.TrimSpace(p["url"])
 	if target == "" {

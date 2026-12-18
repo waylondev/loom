@@ -34,6 +34,9 @@
   与 `YAML()`/`JSON()`/`SHA256File()`/`Abs()`/`Name()`/`Kebab()` 一处定义。`http:raw` 0.4.2 与
   `grpc:raw` 0.1.3 都改成别名 + 调用，两个插件的 `spec --yaml` 从此**逐字同形**（此前一个走 yaml 库
   编块状、一个手写内联 JSON）。协议知识仍留在各自插件里——`declare` 不认识 OpenAPI 也不认识 gRPC。
+- **实例配置拼写 fail-closed（ADR-131，P1）**：`http:raw` 0.4.3 与 `grpc:raw` 0.1.4 显式列出自己认的
+  `config:` 键，拼错即 `BAD_ARGUMENT` 并在 message 里给出认识的全表。此前 `spec_sha_256` 这类拼写会被
+  静默忽略——**漂移检测没开而用户以为开着**。与 ADR-118（flag 层拼错不静默）同一口径。
 - **门禁**：新增 CI job `e2e-grpc-declarative`（`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`，
   33 条断言，仓库内 testserver，零外网零 docker），登记进 `docs/07 §3.1`；插件模块从 12 个变 13 个，
   `check-plugin-versions.sh` 同步。

@@ -31,6 +31,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +44,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.4.2"
+	version = "0.4.3"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -232,8 +233,63 @@ func methodOf(params map[string]any) (string, error) {
 
 // ---- 建连：参数 → 实例 ----
 
+// instanceKeys 是本插件认的实例配置键（config: 下面那一层）。
+//
+// 宿主只校验 instance 顶层的键，`config:` 里的拼写错误会一路传到这里被静默忽略——而
+// `spec_sha256` 拼错等于**漂移检测没开**。flag 层早已定过口径（ADR-118：拼错的键不会被
+// 静默忽略），配置层不该更宽松（ADR-131）。
+var instanceKeys = map[string]string{
+	"base_url":      "目标地址（或顶层 dsn）",
+	"headers":       "每次请求都带的头（JSON 对象）",
+	"query":         "每次请求都带的查询参数（JSON 对象）",
+	"preflight":     "请求前置动作（none|jenkins-crumb）",
+	"insecure":      "true/false，跳过 TLS 校验（仅自签调试）",
+	"spec":          "OpenAPI 文档路径（spec 派生能力的来源）",
+	"spec_sha256":   "spec 摘要；与声明不一致即 fail-closed",
+	"proxy":         "代理地址（支持 sock5/http）",
+	"ca_file":       "私有 CA（PEM）",
+	"client_cert":   "mTLS 客户端证书",
+	"client_key":    "mTLS 客户端私钥",
+	"auth":          "认证方式（basic/bearer/header/query/oauth2）",
+	"username":      "basic 用户名",
+	"password":      "basic 密码",
+	"token":         "bearer/header/query 令牌",
+	"header_name":   "header 认证的字段名",
+	"query_name":    "query 认证的参数名",
+	"token_url":     "oauth2 token 端点",
+	"client_id":     "oauth2 client id",
+	"client_secret": "oauth2 client secret",
+	"scope":         "oauth2 scope",
+	"audience":      "oauth2 audience",
+	"client_auth":   "oauth2 客户端认证方式",
+	"token_params":  "oauth2 token 请求附加参数（JSON 对象）",
+}
+
+func checkInstanceKeys(p map[string]string) error {
+	var bad []string
+	for k := range p {
+		if _, ok := instanceKeys[k]; !ok {
+			bad = append(bad, k)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	known := make([]string, 0, len(instanceKeys))
+	for k := range instanceKeys {
+		known = append(known, k)
+	}
+	sort.Strings(known)
+	return types.E(types.ErrBadArgument, "config 里有本插件不认识的键: "+strings.Join(bad, ", ")+
+		"（认识的有: "+strings.Join(known, ", ")+"）；拼错的键不会被静默忽略")
+}
+
 func newInstance(cfg types.ConnConfig) (*instance, error) {
 	p := cfg.Params
+	if err := checkInstanceKeys(p); err != nil {
+		return nil, err
+	}
 
 	raw := strings.TrimSpace(p["base_url"])
 	if raw == "" {

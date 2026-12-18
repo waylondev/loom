@@ -1105,3 +1105,29 @@ func TestBodyIsTransparentNoJSONCopy(t *testing.T) {
 		t.Fatalf("size=%v want=%d", m["size"], len(rawBody))
 	}
 }
+
+// TestInstanceConfigTypoFailClosed：`config:` 里拼错的键必须报错（ADR-131）。
+//
+// 静默忽略的后果不是"少一个配置项"，而是 **`spec_sha256` 拼错就等于漂移检测没开**——
+// 用户以为自己开着，插件以为用户没配。
+func TestInstanceConfigTypoFailClosed(t *testing.T) {
+	_, err := newInstance(types.ConnConfig{
+		Params: map[string]string{"base_url": "http://127.0.0.1:1", "spec_sha_256": "abc"},
+	})
+	if err == nil {
+		t.Fatal("拼错的键应 BAD_ARGUMENT")
+	}
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("错误码应为 BAD_ARGUMENT，实际 %v", err)
+	}
+	if !strings.Contains(pe.Message, "spec_sha_256") || !strings.Contains(pe.Message, "spec_sha256") {
+		t.Fatalf("message 应同时点出拼错的键与认识的键，实际 %q", pe.Message)
+	}
+	// 正确拼写必须通过（否则这条测试会掩盖"全都不认"的回归）。
+	if _, err := newInstance(types.ConnConfig{
+		Params: map[string]string{"base_url": "http://127.0.0.1:1", "spec_sha256": strings.Repeat("a", 64)},
+	}); err != nil {
+		t.Fatalf("正确配置不该失败: %v", err)
+	}
+}
