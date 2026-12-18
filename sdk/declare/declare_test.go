@@ -89,9 +89,11 @@ func TestAbs(t *testing.T) {
 	if !filepath.IsAbs(got) {
 		t.Fatalf("相对路径应绝对化，实际 %q", got)
 	}
-	abs := filepath.Join(string(filepath.Separator), "a", "b.pb")
-	if again, _ := Abs(abs); again != filepath.Clean(abs) {
-		t.Fatalf("绝对路径应只做 Clean，实际 %q", again)
+	// 用 t.TempDir() 造绝对路径：`\a\b.pb` 在 Windows 上是"有根无卷"，IsAbs 为 false，
+	// 拿它当"绝对路径"会把这个测试变成平台相关的假失败（CI 上真撞过）。
+	abs := filepath.Join(t.TempDir(), "b.pb")
+	if again, err := Abs(abs); err != nil || again != filepath.Clean(abs) {
+		t.Fatalf("绝对路径应只做 Clean，实际 %q err=%v", again, err)
 	}
 }
 
