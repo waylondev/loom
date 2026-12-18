@@ -159,7 +159,10 @@ fi
 
 # ---------- 3. 声明进命令树 ----------
 section "3. 声明 → 命令树"
-export LOOM_HOME="$HOME_DIR"
+# 插件不放 <home>/plugins 也行，但放这儿最省事：宿主按 --home 找插件目录，manifest 由二进制握手给出，
+# 不需要 `plugin install`（那一步要 index.json，且会把"装得上"混进"声明对不对"这条链）。
+mkdir -p "$HOME_DIR/plugins"
+cp "$PLUG" "$HOME_DIR/plugins/$(basename "$PLUG")"
 cat > "$HOME_DIR/config.yaml" <<EOF
 instances:
   - id: echo
@@ -170,9 +173,8 @@ instances:
       spec: $WORK/echo.pb
       spec_sha256: $SHA
 EOF
-"$BIN" plugin install --dir plugins/grpc > /dev/null 2>&1 || true
-LOOM() { "$BIN" "$@"; }
-LOOMI() { "$BIN" "$@" -i echo; }
+LOOM() { "$BIN" --home "$HOME_DIR" "$@"; }
+LOOMI() { "$BIN" --home "$HOME_DIR" "$@" -i echo; }
 
 # --help 走 stderr（不是 stdout：帮助是人读的旁白，不是能力结果），所以单独一条断言原语。
 assert_help() {
@@ -181,9 +183,9 @@ assert_help() {
   out="$("$@" 2>&1)"
   if [[ "$out" == *"$want"* ]]; then ok "$desc" "$want"; else bad "$desc" "missing '$want' | $(printf '%s' "$out" | head -c 300)"; fi
 }
-assert_help "3.1 命令树长出派生命令" "echo-v1-echo-say" -- "$BIN" grpc --help
-assert_help "3.2 内建 grpc.call 仍在" "grpc.call" -- "$BIN" grpc --help
-assert "3.3 schema 自省与命令面同源" 0 "grpc.echo_v1_echo_say" -- "$BIN" schema
+assert_help "3.1 命令树长出派生命令" "echo-v1-echo-say" -- LOOM grpc --help
+assert_help "3.2 内建 grpc.call 仍在" "grpc.call" -- LOOM grpc --help
+assert "3.3 schema 自省与命令面同源" 0 "grpc.echo_v1_echo_say" -- LOOM schema
 
 # ---------- 4. 真调用 ----------
 section "4. 真调用（服务端回显对账）"
