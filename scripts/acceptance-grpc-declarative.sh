@@ -209,13 +209,16 @@ sys.exit(0 if eval(sys.argv[1]) else 1)' "$expr" 2>"$LIB_ERR"; then
 }
 
 assert_resp "4.1 标量 flag 进消息（string/int/float/bool）" \
-  'r["text"]=="hi 王怡彤|||0.5|true|"' -- LOOMI grpc echo-v1-echo-say --name 王怡彤 --count 3 --ratio 0.5 --debug
+  'r["text"]=="hi 王怡彤|||0.5|true||0|0|0||0"' -- LOOMI grpc echo-v1-echo-say --name 王怡彤 --count 3 --ratio 0.5 --debug
 assert_resp "4.2 --request 还原嵌套与 repeated" \
-  'r["text"]=="hi n|a,b|t|0|false|"' -- LOOMI grpc echo-v1-echo-say --request '{"name":"n","tags":["a","b"],"nested":{"tag":"t"}}'
+  'r["text"]=="hi n|a,b|t|0|false||0|0|0||0"' -- LOOMI grpc echo-v1-echo-say --request '{"name":"n","tags":["a","b"],"nested":{"tag":"t"}}'
 assert_resp "4.3 --metadata 真的到了线上" \
-  'r["text"].endswith("|cli-1")' -- LOOMI grpc echo-v1-echo-say --request '{"name":"m"}' --metadata '{"x-cli":"cli-1"}'
+  '"|cli-1|" in r["text"]' -- LOOMI grpc echo-v1-echo-say --request '{"name":"m"}' --metadata '{"x-cli":"cli-1"}'
 assert "4.4 header 回显到 result.metadata" 0 '"x-server":"loom-test"' -- LOOMI grpc echo-v1-echo-say --name x
 assert "4.5 grpc.call 走原始方法名" 0 '"status_code":0' -- LOOMI grpc call --method echo.v1.Echo/Say --request '{"name":"c"}'
+assert_resp "4.6 枚举名 / bytes(base64) / 类型边界值都按 proto 语义发出" \
+  '"2147483647|9223372036854775807|2|000102|" in r["text"]' -- \
+  LOOMI grpc echo-v1-echo-say --state PAUSED --blob AAEC --small 2147483647 --big 9223372036854775807
 
 # ---------- 5. 错参（全部立刻失败，不碰网络） ----------
 section "5. 错参"
@@ -223,6 +226,12 @@ assert "5.1 --request 与字段 flag 互斥" 2 "不能同时给" -- LOOMI grpc e
 assert "5.2 坏 JSON → BAD_ARGUMENT" 2 "不是合法的请求 JSON" -- LOOMI grpc echo-v1-echo-say --request '{oops}'
 assert "5.3 未知方法 → SERVICE_NOT_AVAILABLE" 4 "没有方法" -- LOOMI grpc call --method echo.v1.Echo/Nope
 assert "5.4 未声明的能力不存在命令" 2 "unknown command" -- LOOMI grpc echo-v1-nope
+# 类型边界：这些命令若被静默接受，对端收到的就是另一个数（int32 环绕、uint64 变负数、float32 变 Inf）。
+assert "5.5 int32 越界 → BAD_ARGUMENT（不环绕）" 2 "超出 int32 范围" -- LOOMI grpc echo-v1-echo-say --small 5000000000
+assert "5.6 uint64 负数 → BAD_ARGUMENT" 2 "不能为负" -- LOOMI grpc echo-v1-echo-say --big -1
+assert "5.7 float32 越界 → BAD_ARGUMENT（不变 Inf）" 2 "超出 float32 范围" -- LOOMI grpc echo-v1-echo-say --small-ratio 1e300
+assert "5.8 非法枚举值 → BAD_ARGUMENT" 2 "不是枚举值" -- LOOMI grpc echo-v1-echo-say --state NOPE
+assert "5.9 非法 base64 → BAD_ARGUMENT" 2 "不是合法的 base64" -- LOOMI grpc echo-v1-echo-say --blob '!!'
 
 # ---------- 6. 状态码是数据 ----------
 section "6. gRPC 状态是数据"

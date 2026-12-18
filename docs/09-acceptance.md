@@ -3746,7 +3746,7 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 | 12 | 描述符集换了、声明没换 → 连接期 fail-closed | `CONNECT_FAILED` + "不是同一份" |
 | 13 | 服务停掉 → `CONNECT_FAILED`（不是空 result） | exit 5 |
 
-**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 26 / FAIL 0 / SKIP 0 / N/A 0**。
+**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 26 / FAIL 0 / SKIP 0 / N/A 0**（ADR-129 复核后再加 6 条类型边界断言，现为 32 条，见 §8.95）。
 
 **本轮的实测缺陷（已修，留档）**：`--request` 单独使用时被误报"与字段 flag（`--debug`）不能同时给"。
 根因不在冲突判定，而在**参数保真**：宿主对 bool flag 不判 `Changed`、总是下发（这不是 bug——"没写
@@ -3779,3 +3779,29 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 
 **已知缺口**：直接 `write(2)` 的裸写者与 SIGKILL 无法拦截（管道里未读字节会随进程消失）；
 过滤只作用于宿主进程，插件子进程的 stderr 不受影响。
+
+### 8.95 0.6.0：gRPC 类型边界的保真（ADR-129，2026-12-18，云主机 + 仓库内 testserver）
+
+**验的是什么**：`grpc:raw` 的具名 flag 在"值超出字段类型范围"时会不会**静默改值**。四处反例
+（int32 环绕、uint64 变负数、float32 变 `+Inf`、JSON 大整数经 float64 进位）的共同特征是：
+命令成功、对端回话正常，只有发出去的那个数不是调用方写的那个。所以断言必须落在**对端回显的数字**上。
+
+| # | 输入 | 修前（实测） | 修后 | 断言 |
+|---|---|---|---|---|
+| 1 | `--small 5000000000` | 发成 `705032704` | `BAD_ARGUMENT`：超出 int32 范围 | 5.5 |
+| 2 | `--big -1` | 发成 `18446744073709551615` | `BAD_ARGUMENT`：不能为负 | 5.6 |
+| 3 | `--small-ratio 1e300` | 发成 `+Inf` | `BAD_ARGUMENT`：超出 float32 范围 | 5.7 |
+| 4 | `--state NOPE` | 报错（本来就有） | 同 | 5.8 |
+| 5 | `--blob '!!'` | 报错（本来就有） | 同 | 5.9 |
+| 6 | `--state PAUSED --blob AAEC --small 2147483647 --big 9223372036854775807` | — | 回显 `2147483647\|9223372036854775807\|2\|000102\|` | 4.6 |
+
+**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 32 / FAIL 0 / SKIP 0 / N/A 0**
+（原 26 条 + 6 条）。testserver 的描述符同时扩了 `int32 small` / `uint64 big` / `enum State` /
+`bytes blob` / `float small_ratio` 五个字段——它们只为"类型边界"存在，回显里能看到每一位。
+
+**单测增量**：`TestScalarRangeFailClosed`（4 个越界用例，逐个断言错误码与 message 片段，
+不只看"有没有报错"）、`TestEnumAndBytesFlags`（枚举名 → 数字 2、base64 → `0x000102`、两个边界值真发，
+外加非法枚举名/非法 base64 各一条）。
+
+**已知缺口**：`uint64` 字段超过 `2^63-1` 的值仍只能走 `--request`（宿主 flag 是 int64，
+这一点是宿主参数模型的性质，不是本插件的选择）；`bytes` 的 base64 只接受标准字母表（URL-safe 拒绝）。

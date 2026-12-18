@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -55,6 +56,16 @@ func DescriptorFile() *descriptorpb.FileDescriptorProto {
 		Name:    str(FileName),
 		Package: str("echo.v1"),
 		Syntax:  str("proto3"),
+		EnumType: []*descriptorpb.EnumDescriptorProto{
+			{
+				Name: str("State"),
+				Value: []*descriptorpb.EnumValueDescriptorProto{
+					{Name: str("STATE_UNSPECIFIED"), Number: i32(0)},
+					{Name: str("ACTIVE"), Number: i32(1)},
+					{Name: str("PAUSED"), Number: i32(2)},
+				},
+			},
+		},
 		MessageType: []*descriptorpb.DescriptorProto{
 			{
 				Name: str("Inner"),
@@ -71,6 +82,13 @@ func DescriptorFile() *descriptorpb.FileDescriptorProto {
 					field("tags", 4, descriptorpb.FieldDescriptorProto_TYPE_STRING, true, ""),
 					field("ratio", 5, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE, false, ""),
 					field("debug", 6, descriptorpb.FieldDescriptorProto_TYPE_BOOL, false, ""),
+					// 下面四个字段只为"类型边界"存在（ADR-128 复核）：int32 越界、uint64 大数、
+					// 枚举名、bytes 的 base64。它们逐个对应一条"flag 静默改值"的失败形态。
+					field("small", 7, descriptorpb.FieldDescriptorProto_TYPE_INT32, false, ""),
+					field("big", 8, descriptorpb.FieldDescriptorProto_TYPE_UINT64, false, ""),
+					field("state", 9, descriptorpb.FieldDescriptorProto_TYPE_ENUM, false, ".echo.v1.State"),
+					field("blob", 10, descriptorpb.FieldDescriptorProto_TYPE_BYTES, false, ""),
+					field("small_ratio", 11, descriptorpb.FieldDescriptorProto_TYPE_FLOAT, false, ""),
 				},
 			},
 			{
@@ -218,8 +236,29 @@ func echo(ctx context.Context, inDesc, outDesc protoreflect.MessageDescriptor, i
 	}
 
 	out := dynamicpb.NewMessage(outDesc)
+	// 类型边界字段原样回显：越界的 int32、被当成负数的大 uint64、枚举数字、bytes 的字节数，
+	// 都能在 text 里一眼看出来——断言写"应该报错"时，这条回显就是反例证据。
+	num := func(n protoreflect.Name) string {
+		fd := inDesc.Fields().ByName(n)
+		switch v := in.Get(fd).Interface().(type) {
+		case int32:
+			return fmt.Sprintf("%d", v)
+		case uint64:
+			return fmt.Sprintf("%d", v)
+		case protoreflect.EnumNumber:
+			return fmt.Sprintf("%d", v)
+		case []byte:
+			return fmt.Sprintf("%x", v)
+		case float32:
+			return strconv.FormatFloat(float64(v), 'g', -1, 32)
+		default:
+			return fmt.Sprintf("%v", v)
+		}
+	}
+
 	out.Set(outDesc.Fields().ByName("text"), protoreflect.ValueOfString(fmt.Sprintf(
-		"hi %s|%s|%s|%g|%t|%s", name, strings.Join(tagStrs, ","), nestedTag, ratio, debug, cli)))
+		"hi %s|%s|%s|%g|%t|%s|%s|%s|%s|%s|%s", name, strings.Join(tagStrs, ","), nestedTag,
+		ratio, debug, cli, num("small"), num("big"), num("state"), num("blob"), num("small_ratio"))))
 	out.Set(outDesc.Fields().ByName("count"), protoreflect.ValueOfInt32(int32(in.Get(inDesc.Fields().ByName("count")).Int())))
 	return out
 }

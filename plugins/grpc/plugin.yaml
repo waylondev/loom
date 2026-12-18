@@ -3,7 +3,7 @@ apiVersion: loom/v1
 kind: grpc
 driver: raw
 binary: loom-plugin-grpc-raw
-version: 0.1.0
+version: 0.1.1
 sdkVersion: 0.3.0
 description: 通用 gRPC 一元调用 + 服务反射/描述符集派生能力（spec → 声明 → grpc.<service>_<method>）
 capabilities:

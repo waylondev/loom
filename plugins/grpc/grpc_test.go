@@ -164,7 +164,7 @@ func TestInvokeScalarFlags(t *testing.T) {
 	if out["status_code"].(int32) != 0 {
 		t.Fatalf("status_code 应为 0，实际 %v", out["status_code"])
 	}
-	if !strings.Contains(out["response"].(string), `"hi 王怡彤|||0.5|true|"`) {
+	if !strings.Contains(out["response"].(string), `"hi 王怡彤|||0.5|true||0|0|0||0"`) {
 		t.Fatalf("响应不符：%s", out["response"])
 	}
 	if !strings.Contains(out["response"].(string), `"count":7`) {
@@ -192,7 +192,7 @@ func TestInvokeRequestJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := res.(map[string]any)["response"].(string)
-	if !strings.Contains(body, `"hi n|a,b|t|0|false|"`) {
+	if !strings.Contains(body, `"hi n|a,b|t|0|false||0|0|0||0"`) {
 		t.Fatalf("--request 没还原成消息：%s", body)
 	}
 }
@@ -336,4 +336,78 @@ func code(err error) string {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+// ---- 类型边界（ADR-129）：越界不许静默改值 ----
+
+// 这四个字段只为"flag 层能不能精确表达"存在：int32 越界、uint64 负数、float32 溢出、
+// 以及枚举名 / bytes(base64) 的正向路径。断言落点是对端回显的数字，不是"没报错"。
+func TestScalarRangeFailClosed(t *testing.T) {
+	_, setPath := specFromTestServer(t)
+	srv, err := testserver.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	in := newTestInstance(t, srv.Addr, setPath)
+	md := in.methods["grpc.echo_v1_echo_say"]
+
+	cases := []struct {
+		name  string
+		param map[string]any
+		want  string
+	}{
+		{"int32 上溢", map[string]any{"small": float64(5000000000)}, "超出 int32 范围"},
+		{"int32 下溢", map[string]any{"small": float64(-5000000000)}, "超出 int32 范围"},
+		{"uint64 负数", map[string]any{"big": float64(-1)}, "不能为负"},
+		{"float32 溢出", map[string]any{"small-ratio": float64(1e300)}, "超出 float32 范围"},
+	}
+	for _, c := range cases {
+		_, err := in.call(context.Background(), md, c.param)
+		if err == nil {
+			t.Fatalf("%s：应 BAD_ARGUMENT，实际成功（flag 会静默改值）", c.name)
+		}
+		if pe, ok := err.(*types.PluginError); ok {
+			if pe.Code != types.ErrBadArgument {
+				t.Fatalf("%s：错误码 %s，want BAD_ARGUMENT", c.name, pe.Code)
+			}
+			if !strings.Contains(pe.Message, c.want) {
+				t.Fatalf("%s：message 应含 %q，实际 %q", c.name, c.want, pe.Message)
+			}
+		}
+	}
+}
+
+func TestEnumAndBytesFlags(t *testing.T) {
+	_, setPath := specFromTestServer(t)
+	srv, err := testserver.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	in := newTestInstance(t, srv.Addr, setPath)
+	md := in.methods["grpc.echo_v1_echo_say"]
+
+	res, err := in.call(context.Background(), md, map[string]any{
+		"state": "PAUSED", // 枚举名 → 数字 2
+		"blob":  "AAEC",   // bytes: base64 → 0x000102
+		"small": float64(2147483647),
+		"big":   int64(9223372036854775807),
+	})
+	if err != nil {
+		t.Fatalf("调用失败: %v", err)
+	}
+	text := res.(map[string]any)["response"].(string)
+	if !strings.Contains(text, "2147483647|9223372036854775807|2|000102|") {
+		t.Fatalf("枚举/bytes/边界值没按预期发出：%s", text)
+	}
+
+	// 枚举写错必须报错（不许当成 0 发出去）。
+	if _, err := in.call(context.Background(), md, map[string]any{"state": "NOPE"}); err == nil {
+		t.Fatal("非法枚举值应 BAD_ARGUMENT")
+	}
+	// 非 base64 同样报错。
+	if _, err := in.call(context.Background(), md, map[string]any{"blob": "!!"}); err == nil {
+		t.Fatal("非法 base64 应 BAD_ARGUMENT")
+	}
 }

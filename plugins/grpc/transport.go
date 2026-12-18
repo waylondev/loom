@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ import (
 const (
 	kind       = "grpc"
 	driver     = "raw"
-	version    = "0.1.0"
+	version    = "0.1.1"
 	sdkVersion = types.SDKVersion
 
 	// defaultMaxRecv 与 gRPC 默认一致（4 MiB）；显式写出来是为了让"为什么大响应被截"
@@ -490,6 +491,11 @@ func setScalar(msg *dynamicpb.Message, fd protoreflect.FieldDescriptor, v any) e
 		if err != nil {
 			return types.E(types.ErrBadArgument, "--"+name+" 需要数字")
 		}
+		// float32 溢出会变成 +Inf 发出去（对端只看到"无穷大"），与越界整数同一类静默改值。
+		if math.Abs(f) > math.MaxFloat32 {
+			return types.E(types.ErrBadArgument, "--"+name+" 超出 float32 范围: "+strconv.FormatFloat(f, 'g', -1, 64)+
+				"（该字段请用 --request，或改 proto 用 double）")
+		}
 		msg.Set(fd, protoreflect.ValueOfFloat32(float32(f)))
 	case protoreflect.DoubleKind:
 		f, err := asFloat(v, 64)
@@ -502,14 +508,29 @@ func setScalar(msg *dynamicpb.Message, fd protoreflect.FieldDescriptor, v any) e
 		if err != nil {
 			return types.E(types.ErrBadArgument, "--"+name+" 需要整数")
 		}
+		// 范围检查不是洁癖：`--small 5000000000` 落到 int32 会**静默**变成 705032704，
+		// `--big -1` 落到 uint64 会变成 18446744073709551615。两者都能成功发出、对端正常回话，
+		// 调用方只会发现自己"填对了却查不到东西"。所以越界一律 BAD_ARGUMENT（ADR-129）。
 		switch fd.Kind() {
 		case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
+			if n < math.MinInt32 || n > math.MaxInt32 {
+				return types.E(types.ErrBadArgument, "--"+name+" 超出 int32 范围（-2147483648..2147483647）: "+
+					strconv.FormatInt(n, 10)+"（flag 层无法精确表达则该字段请用 --request）")
+			}
 			msg.Set(fd, protoreflect.ValueOfInt32(int32(n)))
 		case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
 			msg.Set(fd, protoreflect.ValueOfInt64(n))
 		case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+			if n < 0 || n > math.MaxUint32 {
+				return types.E(types.ErrBadArgument, "--"+name+" 超出 uint32 范围（0..4294967295）: "+
+					strconv.FormatInt(n, 10)+"（该字段请用 --request）")
+			}
 			msg.Set(fd, protoreflect.ValueOfUint32(uint32(n)))
 		case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+			if n < 0 {
+				return types.E(types.ErrBadArgument, "--"+name+" 是 uint64，不能为负: "+
+					strconv.FormatInt(n, 10)+"（> 2^63-1 的值 flag 表达不了，该字段请用 --request）")
+			}
 			msg.Set(fd, protoreflect.ValueOfUint64(uint64(n)))
 		default:
 			return types.E(types.ErrBadArgument, "--"+name+" 的类型 "+fd.Kind().String()+" 不能由 flag 表达，请用 --request")
@@ -525,6 +546,15 @@ func asInt(v any) (int64, error) {
 	case int64:
 		return t, nil
 	case float64:
+		// 从 JSON 来的数字都是 float64：非整数与越界都要挡住。不挡的话
+		// float64(9223372036854775807) 会因四舍五入进位成 2^63 → int64 溢出成 MinInt64，
+		// 调用方看到的是"我给了个大数、对端收到个负数"（这正是本轮复核要消灭的那类静默改值）。
+		if t != math.Trunc(t) {
+			return 0, fmt.Errorf("不是整数: %v", t)
+		}
+		if t >= 9223372036854775808.0 || t < -9223372036854775808.0 {
+			return 0, fmt.Errorf("超出 int64 范围: %v", t)
+		}
 		return int64(t), nil
 	case json.Number:
 		return t.Int64()
