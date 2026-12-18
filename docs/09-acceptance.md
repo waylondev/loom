@@ -3861,3 +3861,16 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 
 **已知缺口**：`max_messages` 之外的背压没有（收满就 `CloseSend`+`Conn` 复用，靠 gRPC 自身流控）；
 客户端流式在 CLI 形态下无解，维持 `skipped`。
+
+### 8.99 v0.6.0 发布：第二个协议 + 服务端流（2026-12-18，云主机）
+
+| 项 | 读数 |
+|---|---|
+| tag | `v0.6.0`（annotated → commit `81df8ec`） |
+| CI（tag 前） | run `50204949816`，**19/19 job success** |
+| release | run `50206347433` success，5 档产物 + `SHA256SUMS.txt` 全 `uploaded`，非 draft 非 prerelease |
+| 完整性 | 下载 `loom-0.6.0-linux-amd64.tar.gz` 实测 SHA-256 = `2438ec2c0f0e…0139e1`，与 `SHA256SUMS.txt` 逐字一致 |
+| 版本口径 | 解包后 `loom version` → `{"version":"0.6.0"}`，exit 0；包内 `plugins/` 与 `INSTALL.txt` 齐 |
+| 插件版本 | `http:raw` 0.4.3 / `grpc:raw` 0.2.0（`check-plugin-versions.sh`：13 个模块一致） |
+| 验收读数 | http 14 PASS / 1 N-A、http-openapi 32 PASS、grpc **37 PASS**（`STRICT=1`，零 SKIP） |
+| 本版 ADR | 127（宿主 stderr 过滤）· 128（gRPC 声明式接入）· 129（类型边界）· 130（sdk/declare）· 131（config 拼写 fail-closed）· 132（服务端流有界采集） |
