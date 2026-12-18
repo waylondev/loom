@@ -1,3 +1,35 @@
+## 0.6.0 — 2026-12-18
+
+第二个协议、零行宿主改动（ADR-128），外加一处宿主噪音治理（ADR-127）。这两件事合在一起才是这一轮的重点：
+"能力可以是数据"不再只有 HTTP 一个例子，而 agent 读到的 stderr 里不再混进传输库的调试日志。
+
+- **新插件 `grpc:raw`（0.1.0，P0）**：gRPC 服务**反射**出的 `FileDescriptorSet` 投影成与 `http` 插件
+  **逐字同形**的能力声明（`spec_file` / `spec_sha256` / `capabilities` / `instance_config`，另加 `skipped`）。
+  `spec --target host:port` 走反射（v1 优先、`codes.Unimplemented` 才降 v1alpha），`spec --file x.pb`
+  读 protoc 产物；两条入口对同一份描述符集**逐字相同**（摘要作幂等判据）。**不解析 `.proto` 文本**
+  ——那等于重实现半个 protoc。宿主为此没改一行代码。
+- **能力命名与边界（P1）**：`grpc.<pkg>_<svc>_<method>` 全小写、非字母数字归一成 `_`；归一后撞车 →
+  声明期 `BAD_ARGUMENT`（不静默丢能力）。流式方法不进能力面但进 `skipped`（"看见并记下"不是
+  "静默消失"）；反射自带的基础设施服务被过滤，health checking 保留。
+- **入参（P1）**：顶层标量字段展开成 flag（string/整型/浮点/bool/bytes(base64)/enum），message /
+  repeated / map 走 `--request`（整条 protojson）；另有 `--metadata`。`--request` 与字段 flag **互斥**，
+  同一 oneof 给两个成员报错。字段 flag 撞 `--request`/`--metadata` 声明期即拒。
+- **gRPC 状态码是数据（P1）**：只有传输层失败才是 error——`Unavailable`→`CONNECT_FAILED`、
+  `DeadlineExceeded`→`TIMEOUT`、`Canceled`→`CANCELLED`；`NotFound`/`InvalidArgument`/`PermissionDenied`
+  等 → `ok=true` + `result.status_code`/`status_message`，exit 0。gRPC 无读写动词，审计分类保守取
+  `write`（要精确分类在实例声明里覆盖）。描述符漂移（`config.spec` 摘要 ≠ 声明里的）→ 连接期
+  `CONNECT_FAILED` 并给出照做的修法。
+- **宿主 stderr 过滤（ADR-127，P2）**：go-plugin 的 yamux 用 `log.New(os.Stderr, …)`，日志落在宿主
+  进程，收尾期偶发 `yamux: Failed to write header`。现在宿主用 `os.Pipe()` 把 `os.Stderr` 指向管道写端，
+  按行过滤已知噪音、其余原样按序转发；退出前 `FlushHostStderr()` 用唯一标记握手，不丢末行诊断
+  （实测 80 次真实调用 yamux 行数 0，Flush 235 µs）。
+- **门禁**：新增 CI job `e2e-grpc-declarative`（`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`，
+  26 条断言，仓库内 testserver，零外网零 docker），登记进 `docs/07 §3.1`；插件模块从 12 个变 13 个，
+  `check-plugin-versions.sh` 同步。
+- **如实记录的边界**：显式 `--debug=false` 与"没给 `--debug`"在 flag 层不可区分（宿主对 bool 总是下发，
+  这是既定口径）；流式方法暂不提供能力；`Any`/扩展字段/proto2 group 不做专门投影（protojson 原样）；
+  反射降级路径（v1→v1alpha）只有单测覆盖。
+
 ## 0.5.25 — 2026-12-18
 
 对 0.5.24 的声明面做了一轮"用敌对 spec 打自己"的复核（ADR-126）。五处都不是解析失败，而是**解析成功、

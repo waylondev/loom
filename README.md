@@ -180,7 +180,7 @@ loom http create-pet --instance pets --instance-headers '{"X-Trace":"t1"}' --bod
 ├─ cmd/loom        宿主入口（唯一可执行门面）
 ├─ internal/       宿主：registry / runtime / envelope / audit / credentials / config / pathroot
 ├─ sdk/            client + plugin + testing + types（唯一共享类型面）
-├─ plugins/        db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo / mq-kafka / mq-mqtt / file-sftp / http / cache-memory / echo
+├─ plugins/        db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo / mq-kafka / mq-mqtt / file-sftp / http / grpc / cache-memory / echo
 ├─ docs/           设计文档、ADR、安装与连接器说明、验收报告
 ├─ scripts/        验收与门禁脚本
 └─ testdata/golden JSON golden 基线

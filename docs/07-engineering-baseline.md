@@ -26,6 +26,7 @@
 | Kafka | segmentio/kafka-go v0.4 | `plugins/mq-kafka` |
 | SFTP | pkg/sftp + golang.org/x/crypto/ssh | `plugins/file-sftp` |
 | HTTP/REST | 标准库 `net/http`（零第三方 HTTP 客户端） | `plugins/http`（ADR-059；传输与 OpenAPI 解耦） |
+| gRPC | google.golang.org/grpc v1.83 + protobuf v1.36 | `plugins/grpc`（ADR-128；事实源是反射/`FileDescriptorSet`，**不**解析 `.proto` 文本） |
 | 测试服务端 | alicebob/miniredis（仅 `_test.go`） | 测试替身，不进产物 |
 | 构建/任务 | go-task（Taskfile.yml）+ Makefile 兼容 | 跨平台统一；也可 `go build` |
 
@@ -48,7 +49,7 @@ loom/  (module github.com/waylondev/loom)
 ├── plugins/
 │   ├── db-file/  db-postgres/  db-mysql/  db-oracle/  db-redis/  db-mongo/
 │   ├── mq-kafka/  mq-mqtt/
-│   ├── file-sftp/  http/  cache-memory/  echo/   # 各独立 module
+│   ├── file-sftp/  http/  grpc/  cache-memory/  echo/   # 各独立 module
 ├── docs/
 └── testdata/golden/
 ```
@@ -63,7 +64,7 @@ loom/  (module github.com/waylondev/loom)
 |---|---|
 | `lint` | `gofmt -l .` 必须为空；`govulncheck ./...`；插件隔离 grep 门禁（插件 go.mod 不得 require 宿主/其他插件，源码不得 import 宿主 `internal`/`cmd`） |
 | `fuzz-smoke` | 四个纯函数不变量各 45s：`pathroot.FuzzWithin`（成功结论必须在 root 内）、`types.FuzzCanonical`（任何 JSON 值都能规整成可序列化且幂等的线格式）、`config.FuzzParsePluginRef`（不放行空段、成功时 kind 过 `ValidKind`）、`registry.FuzzManifestValidate`（坏 manifest 只得到错误，不会得到"可用的半个插件"） |
-| `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并跑 `scripts/check-host-deps.sh`（依赖方向门禁；体积只打印，ADR-085）；产出 11 个插件二进制（`echo` 属测试 kind，不单独出二进制）；`go vet` / `go test` 覆盖宿主 + SDK + 12 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`），`TestDocsBackendStatus` 断言能力表状态列与 `ci.yml` 的 e2e job 一致（09 §8.32）；`TestCapabilityCoverage` 断言每个插件声明的每个能力都在 acceptance 脚本里真被调用过（豁免项须写明理由，僵尸豁免报错），`TestErrorCodeMatrix` 按后端对账错误码证据（09「证据矩阵」） |
+| `build-vet-test` | 三平台 matrix（ubuntu / macos / windows）：`CGO_ENABLED=0` + `-ldflags="-s -w"` 构建宿主并跑 `scripts/check-host-deps.sh`（依赖方向门禁；体积只打印，ADR-085）；产出 12 个插件二进制（`echo` 属测试 kind，不单独出二进制）；`go vet` / `go test` 覆盖宿主 + SDK + 13 个插件 module（ubuntu 额外 `-race`）；末段 golden step：`TestGoldenFiles` / `TestVersionGoldenShape` / `TestExemptCommandsNoInstanceNoPlugin`。其中 `TestDocsConsistentWithTree` 断言目录树/插件清单与磁盘一致（07 §2 ↔ `internal/*`/`plugins/*`），`TestDocsBackendStatus` 断言能力表状态列与 `ci.yml` 的 e2e job 一致（09 §8.32）；`TestCapabilityCoverage` 断言每个插件声明的每个能力都在 acceptance 脚本里真被调用过（豁免项须写明理由，僵尸豁免报错），`TestErrorCodeMatrix` 按后端对账错误码证据（09「证据矩阵」） |
 | `e2e-mq` | services `apache/kafka:3.9.0`（KRaft 单节点）+ 容器内 `eclipse-mosquitto:2`（容器内生成 LF 匿名配置，避免工作副本 CRLF 干扰，仅 CI）；`scripts/acceptance-mq.sh kafka\|mqtt` 冒烟：发布 → 回环消费（base64 载荷逐字对账）、Kafka 分区/首末 offset、连不上 → exit 5 + 原文含 refused、协议契约；另有 `kafka-paging` 模式在独立 topic 上做**真翻页**（3 批 × 2 条 + 空批游标回显 + 不给 offset 的起点语义，09 §8.39）。三个 MODE 的步骤都带 `STRICT=1`：脚本没有 SKIP 分支（缺凭据走 `${VAR:?}` 硬失败），加 STRICT 是为了以后有人补一个 `skip()` 时立刻变红，而不是静默变成"验过"（09 §8.57/§8.58） |
 | `e2e-mq-security` | `docker run`（services 无法挂载证书，故不用 services）起 `apache/kafka:3.9.0` 的 **SASL_SSL 监听（自签 CA + broker 证书，openssl 现生成，不进仓库）** + 容器内 `eclipse-mosquitto:2`（`password_file` + `allow_anonymous=false`）；`scripts/acceptance-mq.sh kafka-sasl\|mqtt-auth`：TLS 握手 + PLAIN、仅存在于 SCRAM 存储的用户走 SCRAM、`tls_ca` 缺失 → x509 原文、错密码/匿名 → 认证失败原文、协议契约（09 §8.38）。两个 MODE 同样带 `STRICT=1`（理由见 `e2e-mq` 行） |
 | `e2e-backends` | services 容器（postgres:17 / mysql:8.0 / redis:7）+ **`docker run` 的 `mongo:7`**（`--setParameter enableTestCommands=1` 是容器命令，services 的 `options` 会被 `docker create` 当自己的参数接受并报 exit 125，故 M7 起改成 docker run + 自等就绪）+ `scripts/acceptance-backend.sh` 冒烟：连/读/写/错误原文/协议契约（`envelope_version`、`exit_code` 恒等、instance/plugin 定位）；redis 额外跑一遍完整客户端口径 `scripts/acceptance-db.sh redis`（18 项断言，09 §8.36）；mongo 走独立脚本 `scripts/acceptance-mongo.sh`（同样在 `e2e-backends` job 内，09 §8.54、§8.56）；各后端的验收步骤统一经 `scripts/acceptance-selfcheck.sh` 跑**两个方向**（正向 `STRICT=1` 断言一格都不许 SKIP，反向 `--unset <VAR>` 断言缺条件时必须 SKIP、退出码仍 0、且"反向 PASS+SKIP == 正向 PASS"）——`SKIP` 分支本身也要被验（09 §8.57）。`PASS/FAIL/SKIP/assert` 的实现只有一份：`scripts/lib-assert.sh`。与 `acceptance-db.sh`（完整客户端验收）分工见 09 §8.18 |
@@ -71,19 +72,20 @@ loom/  (module github.com/waylondev/loom)
 | `e2e-oracle` | `docker run` 起 `gvenzl/oracle-free:23-slim`（真 Oracle，**免授权凭据**；`services` 拿不到"实例可查询"的信号，故手工起 + 端口等待）+ `scripts/acceptance-backend.sh oracle`：`SELECT 1 FROM DUAL` 读 → CREATE/INSERT/COUNT 写 → `SELECT * FROM loom_no_such_table` 错误原文 → 协议契约；脚本内 1.x 循环等实例就绪（≤300s，TCP 通 ≠ 可查询） | 真跑绿：run `46425102003` 十一 job 全绿（首次 `46417733583` 揪出 `NUMBER` 字符串断言口径，已修；09 §8.33） |
 | `e2e-http` | 脚本内用 `python3`（或 `python`，脚本自己解析 `PYTHON`/`python3`/`python`）标准库起真实 HTTP 服务端（服务端只是"对端"，不是被测对象）+ `scripts/acceptance-http.sh`：`/ok` → 0、403/404 → **exit 0（状态码是数据）**、闭端口 → 5 且原文含 `refused`、`/slow`（睡 5s）+ `--timeout 1s` → 6 且 1s 处返回、飞行中 SIGINT → 1 `CANCELLED`（09「错误码 × 后端」矩阵）。步骤直接以 `STRICT=1` 跑：Linux 上不该有任何 SKIP；「语义错 → GENERIC」那格记 `N/A`（设计上不存在，不是没条件验），SIGINT 的"信号早到"改重试 3 次而不是记 SKIP（09 §8.57/§8.58） |
 | `e2e-http-openapi` | `scripts/acceptance-http-openapi.sh`（脚本自己用 `python3` 起回显对端，端口可用 `OPENAPI_PORT` 覆盖）：把 `plugins/http/testdata/petstore.yaml` 投影成能力声明 → 落进 `config.yaml`（内联 `capabilities` 与 `capabilities_file` 两条路径都跑）→ 宿主命令树长出 `loom http list-pets` 这类命令 → 真发请求，在**对端收到的字节**上断言 method/path/query/header/cookie/body；另含反例：具名参数与 `--query` 同键 → `BAD_ARGUMENT`、读 operation 给 `--body` → unknown flag、缺必填 → 2、改 spec 后摘要不符 → `CONNECT_FAILED`、路径参数只编码一次（`%20` 而非 `%2520`）、结构字符（`/` `?`）与 cookie 分隔符拒绝、生成期拒"顶替内建能力"与"参数归一撞名"、Swagger 2.0 `basePath` 真实拼进请求（ADR-126，共 32 条断言）；`STRICT=1` 直接门禁（零 SKIP 格）。存在的理由：ADR-125 这条链路跨三层（spec 文本 → 声明 → 命令树 → 请求字节），三段单测各自只能证一段，"发出去的到底是什么"只有真对端能证（09 §8.91） |
+| `e2e-grpc-declarative` | `scripts/acceptance-grpc-declarative.sh`（仓库内 `plugins/grpc/testserver` 起真 gRPC 服务，手搓 `FileDescriptorProto` + `reflection.Register`，随机端口，零外网）：服务反射 → 描述符集 → 能力声明 → 宿主命令树 → 线上消息整链断言——反射与 `--file` 生成的声明**逐字相同**（摘要作幂等判据）、流式方法进 `skipped`、标量字段成 flag 而 repeated/嵌套只走 `--request`、`--metadata` 真到线上、`NOT_FOUND` 走 `result.status_code`（`ok=true`/exit 0）而服务停掉才 `CONNECT_FAILED`、`--request` 与字段 flag 互斥、坏 JSON/未知方法/未声明命令各自 exit，描述符集换了而声明没换 → 连接期 fail-closed（共 26 条断言）；`STRICT=1` 直接门禁（零 SKIP 格）。存在的理由：ADR-128 这条链跨四层，单测只能证"声明形状"，证不了"点下去发出的是哪条消息"（09 §8.93） |
 | `e2e-schema-cap` | `scripts/acceptance-schema-cap.sh`（纯 Go、零外部依赖，用 `db:file`/SQLite 做可复现取证）：造 300 张 × 101 列 → `db.schema` 必须 `truncated:true`、信封 ≤1.15 MB、保留表数落在 50–250、告警含"字节上限/保留数与总数/改用 db.query"；对照组 2 张表必须 `truncated:false` 且无告警；`db.query` 不回归。存在的理由：ADR-102 当初是手工造 250 表验完即 DROP，无法复现 | `STRICT=1` 直接门禁（零 SKIP 格） |
 | `e2e-windows` | `windows-latest` + `scripts/acceptance-db.sh sqlite`（零外部依赖的文件库全口径 34 项）+ `scripts/acceptance-http.sh`。存在的理由：windows/macos 原先只跑 build/vet/单测，**插件发现按 `<binary>.exe`、Git-Bash 把 `--path /slow` 改写成 `D:/Program Files/Git/slow`** 这类问题只有真跑才暴露。平台差异记 SKIP 不记 FAIL：`5.1 请求飞行中 SIGINT` 在 Windows 下 MSYS 的 `kill -INT` 不是控制台 CTRL_C 事件，无法复现优雅取消（由 ubuntu job 覆盖） |
 | `plugin-scaffold` | `loom plugin init` 生成骨架 → `plugin build` → `plugin check --strict` → 骨架自带 `go test`；骨架建在仓库外，SDK 用仓库内 `sdk/` 的 replace 解析（只验证 init/build/check 工具链本身；外部作者独立开发需已发布的 `loom-sdk` module）|
 | `plugin-scaffold-external` | 取仓库里**最新的 `sdk/v*` tag** 作为 SDK module 版本（`fetch-depth: 0` 后 `git tag --sort=-v:refname`），把它写进 `plugin init` 骨架的 `require` 后 `go mod tidy` → `plugin build` → `plugin check --strict` → 骨架 `go test`。**不 replace 本机 sdk**，走公网代理取已发布代码：这是外部作者的真实路径（ADR-057）；新 tag 在 sumdb 有收录延迟，故 job 内 `GOSUMDB=off`（做的是"取得到、编得过"的可用性验证，不是供应链门禁）。无任何 `sdk/v*` tag 时直接失败并出 annotation |
 | `release-dryrun` | 把 `release.yml` 的那条链在每次 push 上跑一遍，**原生两档**：`{linux/amd64 @ ubuntu, windows/amd64 @ windows}` 各跑 `scripts/release-package.sh 0.0.0-dryrun <goos> <goarch>` → `scripts/release-smoke.sh <tarball>`（解包、`loom version` 与文件名版本相等、stdout 单行、宿主体积只记录、插件个数 == `plugins/*/` 目录数、插件文件名合约定、`.sha256` 与产物逐字相符）。为什么必须原生：smoke 会**执行**包内宿主，交叉编译的产物在别的 runner 上跑不了；windows 档走的是 `.exe` + Git-bash 分支，与 linux 不是同一条路径。存在的理由：发版断言原先只写在 `release.yml` 里，**只有打 tag 那天才第一次执行**，写错一个正则的代价是重打一个 tag（09 §8.55）；darwin 两档仍只在 tag 流程的原生 macos runner 上验。它验"脚本本身"，**验不了 job 装配**（脚本在不在工作区、`$TAG` 有没有来源）——那两条由 `build-vet-test` 里的 `TestWorkflowJobWiring` 静态钉住：`run:` 引用 `scripts/` 的步骤所在 job 必须先 `actions/checkout`，用到 `$TAG`/`${TAG#v}` 的步骤必须有 `env: TAG`（v0.5.1 首发 `47633491936` 就是 publish 缺 checkout → `exit 127`） |
-| `release` | tag `v*` 触发：五平台打包（宿主 + 12 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
+| `release` | tag `v*` 触发：五平台打包（宿主 + 13 个插件同包）+ 版本注入自检 + `SHA256SUMS.txt` + GitHub Release。细节见 §3.2 |
 
-- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `release-dryrun`（linux + windows 两档原生）/ `e2e-mq` / `e2e-mq-security` / `e2e-backends` / `e2e-file` / `e2e-http` / `e2e-http-openapi` / `e2e-windows` / `e2e-oracle` / `e2e-schema-cap` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2），其断言本体由 `release-dryrun` 在合并前覆盖。
+- 门禁：`lint` / `fuzz-smoke` / `build-vet-test`（含 golden step）/ `plugin-scaffold` / `plugin-scaffold-external` / `release-dryrun`（linux + windows 两档原生）/ `e2e-mq` / `e2e-mq-security` / `e2e-backends` / `e2e-file` / `e2e-http` / `e2e-http-openapi` / `e2e-grpc-declarative` / `e2e-windows` / `e2e-oracle` / `e2e-schema-cap` 全绿才可合并（N11/N12）。`release` 不在合并门禁里，它是 tag 触发的发布流水线（见 §3.2），其断言本体由 `release-dryrun` 在合并前覆盖。
 - 失败可诊断性：Actions 的 step 日志要登录才能读（公开仓库亦如此），故两处失败路径都产出 GitHub annotation，无凭证即可定位——单测由 `scripts/ci-go-test.sh` 包装 `go test`（失败用例名 + 断言位置），后端冒烟由 `scripts/acceptance-backend.sh` 的 `bad()`（断言描述 + 信封片段）。包装不改变门禁语义：退出码与 `go test` 恒等。
 
 ### 3.2 发布（tag `v*`）：宿主与插件同包
 
-发布不是"再跑一遍构建"，而是**同版本一起发**：宿主与 12 个第一方插件必须在同一个归档里，否则用户拿到的是一个没有任何能力的空壳。
+发布不是"再跑一遍构建"，而是**同版本一起发**：宿主与 13 个第一方插件必须在同一个归档里，否则用户拿到的是一个没有任何能力的空壳。
 
 | 组成 | 内容 |
 |---|---|

@@ -11,6 +11,7 @@ use (
 	./plugins/db-redis
 	./plugins/echo
 	./plugins/file-sftp
+	./plugins/grpc
 	./plugins/http
 	./plugins/mq-kafka
 	./plugins/mq-mqtt

@@ -3072,3 +3072,80 @@ path item 的 `$ref` 与参数 `$ref` 一样按本地指针展开，外链仍 fa
 （声明与 manifest 撞名、命令名归一撞车）；端到端脚本从 23 条扩到 **32 条**，新增
 `4.8/4.9`（线上 request-target 只编码一次）、`5.5/5.6/5.7`（结构字符与 cookie 注入拒绝）、
 `5b.1/5b.2/5b.3`（生成期错误与 Swagger2 basePath 真实请求）。
+
+### ADR-127 宿主 stderr 过滤：一条只做转发的管道（0.6.0，2026-12-18）
+
+**结论**：宿主在 `cmd/loom/main.go` 第一行装一层 stderr 过滤——`os.Pipe()` 后把包级变量
+`os.Stderr` 设为**管道写端**，goroutine 按行读另一端，命中 `hostNoise` allowlist 的行丢弃，
+其余原样按序写给保存下来的真 stderr。退出前 `FlushHostStderr()` 用唯一标记握手，确保管道里
+未读的字节不被进程退出吞掉。
+
+**依据**：ADR-125 记下的缺口是 go-plugin 用 `yamux.Client(conn, nil)`，yamux 自己
+`log.New(os.Stderr, …)`，日志落在**宿主进程**，收尾期偶发 `yamux: Failed to write header`
+（实测 60 次 1 次）。ADR-125 当时判断"要换掉 os.Stderr、代价大于收益"——这个判断的前提错了：
+不必丢整条流，只需要一条**只做转发**的管道，过滤是"按行丢噪音"，不是"关掉诊断"。
+
+**三条实测踩出来的约束（写进注释，不要重新发明）**：
+
+1. `os.Stderr` 是 `*os.File` 类型的包级变量，不能赋值 wrapper（编译不过）；yamux 在建会话那一刻
+   读它并永久持有 → 只能把变量指向管道写端。
+2. 因为变成异步转发，进程退出会丢管道里未读字节 → **不在 `init` 装**，由 `main` 显式装、显式 Flush
+   （`init` 阶段无并发，但库用法/`go test` 没人 Flush，最后一行诊断会被吞）。
+3. 标记握手有三个坑：① 标记先塞进回报 channel 再写 → `select` 立刻命中自己，Flush 空转（185 µs
+   返回、stderr 一个字没有）；② 标记被 allowlist 吞掉 → 永远等满 2 s；③ 前一写者没换行时标记落在
+   **同一行**，按"行首"匹配会漏到真 stderr → 改为"标记出现在行内任意位置"，左侧保留、标记及右侧丢弃。
+
+**被否**：把 yamux 的 logger 换掉（要 fork/打补丁 go-plugin）；`os.Stderr = nil` 或关掉（连真诊断一起丢）；
+只用 `godotenv` 式的"启动时重定向到文件"（丢实时性，且 agent 读不到 stderr）。
+
+**影响面**：只在宿主进程内生效；插件子进程的 stderr 不受影响（仍按 §3 的握手/诊断通道）。
+不覆盖直接 `write(2)` 的写者与 SIGKILL（如实列进 09 §8.92 缺口清单）。
+
+**回归**：`internal/runtime` 新增 5 条单测（跨块切分、部分行 flush、超大无换行、行内标记、已装上），
+`go test ./internal/runtime -race` 绿；实测 80 次真实 CLI 调用抓 stderr，yamux 行数 **0**，
+`B: keep me` / `C: 末行中文摘要` 原样到达，Flush 耗时 235 µs；`loom --help` 仍能经 stderr 输出。
+
+### ADR-128 第二个协议、零行宿主改动：gRPC 声明式驱动（0.6.0，2026-12-18）
+
+**结论**：新增插件 `plugins/grpc`（kind `grpc`，driver `raw`，0.1.0），把 gRPC 服务**反射**出的
+`FileDescriptorSet` 投影成与 `http` 插件**逐字同形**的能力声明（`spec_file` / `spec_sha256` /
+`capabilities` / `instance_config`，另加 `skipped`）。宿主不认识 gRPC，也没有为此改一行宿主代码——
+"能力=数据"这句话在第二个协议上得到兑现。
+
+**事实源**：描述符集，不是 `.proto` 文本。两条入口：`spec --target host:port`（服务反射，v1 优先、
+`codes.Unimplemented` 才降级 v1alpha）、`spec --file x.pb`（protoc 产物）。**被否：解析 `.proto` 文本**
+——那等于重实现半个 protoc（import、option、map entry、reserved、语法版本），而反射与 protoc 都能
+直接给出官方二进制形态；同一份描述符集两条入口生成的声明**逐字相同**（摘要即幂等判据，CI 断言）。
+
+**能力命名**：`grpc.<pkg>_<svc>_<method>` 全小写、非字母数字归一成 `_`
+（`echo.v1.Echo.Say` → `grpc.echo_v1_echo_say`）。归一后两处撞车 → 声明期 `BAD_ARGUMENT`
+（与 ADR-126 决策 3 同一条：不许静默丢能力）。流式方法（含双向）**不进**能力面，但进 `skipped`：
+"看见并记下"不是"静默消失"。反射自带的基础设施服务（`grpc.reflection.v1*`）用 `skipService()` 过滤，
+否则声明里会冒出"反射反射"的能力；health checking **不**过滤（它是对端真实能力）。
+
+**入参**：顶层**标量**字段展开成 flag（string / 整型 / 浮点 / bool / bytes(base64) / enum）；
+message / repeated / map 一律走 `--request`（整条 protojson）。另有两个通用旋钮 `--request`、
+`--metadata`；字段 flag 撞这两个名字在声明期就拒。`--request` 与字段 flag **互斥**，不静默合并
+（"我改了哪个字段"不该变成需要猜的事）；同一个 oneof 给两个成员也报错。
+
+边界（如实记录，进 09 §8.93）：宿主对 bool flag **总是**下发（不判 `Changed`："没写 `--x`"与
+"`--x=false`"在语义上就是同一件事），所以插件把 `false` 一律按"没给"处理——否则每个带 bool 字段的
+方法都会和 `--request` 假冲突（真踩过）；空字符串同理。显式"给了 false / 空串"在 flag 层不可区分。
+
+**gRPC 状态码是数据**（ADR-004/059 的同一条精神）：只有传输层失败才是 error ——
+`Unavailable`→`CONNECT_FAILED`、`DeadlineExceeded`→`TIMEOUT`、`Canceled`→`CANCELLED`（ctx 优先归因）；
+其余（`NotFound` / `InvalidArgument` / `PermissionDenied` …）→ `ok=true` + `result.status_code` /
+`status_message`，exit 0。gRPC 没有读写动词，审计分类**保守取 write**，注释写明"要精确分类在实例
+声明里手写 `write: false` 覆盖"。内建的 `grpc.call`（`--method` + `--request`）保留在 manifest 里，
+声明期拒同名顶替（ADR-126 决策 2 的同一道闸）。
+
+**描述符漂移**：调用前校验 `config.spec` 的 sha256 与声明里的 `spec_sha256`，不符即
+`CONNECT_FAILED` 并给出照做的修法（重跑 `spec` 同步摘要）。理由与 http 插件同：一份旧描述符
+配新声明，发出的是**另一种消息**，而它可能被对端当成正常请求接受。
+
+**影响面**：宿主零改动（只有一个新增插件模块进 `go.work`、一个 CI job、一份验收脚本；
+宿主版本 0.5.25→**0.6.0** 表明能力面扩展）；`check-plugin-versions.sh` 从 12 个模块变 13 个。
+**回归**：`plugins/grpc` 11 条单测（命名归一、kebab、声明形状含 skipped、反射落盘回读、标量 flag、
+`--request`、互斥、非 OK 即数据、Unavailable 即错误、摘要不符、归一撞车）+ 端到端
+`scripts/acceptance-grpc-declarative.sh` **26 条断言**（真起仓库内 testserver，反射与 `--file`
+逐字相同、命令树、标量与 `--request`/`--metadata` 真调、状态码即数据、服务停掉才 `CONNECT_FAILED`）。

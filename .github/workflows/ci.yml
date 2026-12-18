@@ -865,6 +865,24 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-http-openapi.sh
 
+  # ADR-128：能力可以是**数据**的第二个证明——同一套声明面撑起 gRPC。
+  # 这里不起 docker、也不依赖外网：testserver 是仓库里的 Go 程序（手搓 FileDescriptorProto），
+  # 所以"服务反射 → 描述符集 → 声明 → 命令树 → 线上消息"整条链在 CI 上是可复现的。
+  e2e-grpc-declarative:
+    name: e2e gRPC reflection → capabilities (real server, in-repo testserver)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: grpc acceptance (反射摘要幂等 / 声明进命令树 / 标量+request+metadata 真调 / 状态码即数据 / 摘要漂移)
+        shell: bash
+        run: STRICT=1 bash scripts/acceptance-grpc-declarative.sh
+
   # ADR-102 的可复现夹具：db.schema 的 1 MiB 上限当初是手工造数验的，验完就 DROP 了，
   # 下次只能"信我说过"。这条把这套取证钉进 CI（纯 Go、零外部依赖，db:file 即 sqlite）。
   e2e-schema-cap:

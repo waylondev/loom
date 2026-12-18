@@ -6,8 +6,14 @@ import (
 	"os"
 
 	"github.com/waylondev/loom/internal/cli"
+	"github.com/waylondev/loom/internal/runtime"
 )
 
 func main() {
-	os.Exit(cli.Run(os.Args[1:]))
+	// 第一行装宿主 stderr 噪音过滤（ADR-127）：必须在任何并发起来之前替换 os.Stderr。
+	runtime.InstallHostStderrFilter()
+	code := cli.Run(os.Args[1:])
+	// 退出前把管道里剩下的字节送完——人类摘要最后一行不能因为 os.Exit 而丢。
+	runtime.FlushHostStderr()
+	os.Exit(code)
 }

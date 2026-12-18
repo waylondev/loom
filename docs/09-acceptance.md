@@ -137,7 +137,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.62 的实测行（**54 PASS / 0 FAIL / 0 SKIP / 0 N/A**） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 12 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
+| M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 13 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42） |
@@ -206,7 +206,7 @@
 > **本表「真实服务 E2E」列的判定口径**：只写**有记录可查**的闭环——本机实跑（§8 编号）或 CI 实跑（run id）；
 > 代码 + 单测绿≠真实闭环，缺服务的如实标 ⚠️。README 的能力表是本表的指针，由 `TestDocsBackendStatus` 对齐。
 
-插件独立性：12 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
+插件独立性：13 个 module 均不 require 宿主、不互 require，源码不 import `internal`/`cmd`（CI grep 门禁）。
 
 ## 6. 协议契约实测
 
@@ -350,7 +350,7 @@
    - 同能力 `--path ../../etc/passwd` → `PATH_VIOLATION`(3)（判定来自 manifest 声明，宿主机无 kind 特判）。
 3. `loom plugin show file-sftp` 如实回读 `write_capabilities:["file.write","file.delete"]` 与 `boundaries:[{"param":"path","source":"root"}]`；`plugin show cache-memory` 回读 `["cache.set","cache.del"]`。
 
-门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150–360s，取决于是否重建插件）；12 个 module（sdk + 10 插件）全绿；宿主体积见 §1；`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
+门禁：宿主 `gofmt` clean / `go vet` 通过 / 7 包 `go test` 全绿（cli 150–360s，取决于是否重建插件）；13 个 module（sdk + 11 插件）全绿；宿主体积见 §1；`go list -deps` 无 go-plugin/grpc/protobuf/pgx/kafka-go/go-redis/sftp；`acceptance-db.sh sqlite` **31 PASS/0 FAIL**；`acceptance-pg.ps1`（Neon PG 17.12）**48 PASS/0 FAIL/2 WARN**（WARN 仍为 COPY 输入流与 pooler 会话断言，非缺陷）。
 
 ### 8.7 出参对账（ADR-044，已实现）
 
@@ -1680,7 +1680,7 @@ Mongo 是第一个声明"**元素是 JSON 对象**"的数组入参（`--document
 
 **问题**：`release.yml` 是 tag 触发，于是它里面那几行"解包 + `loom version` + 插件数量"的断言，
 **只在打 tag 那天第一次执行**。这不是假想的风险：同一轮的 `v0.5.0` 里，CI 首跑挂在验收脚本的
-`.exe` 命名（§8.54），而发布侧的断言当时还是 `-ge 10` —— 仓库已有 12 个插件 module 时，
+`.exe` 命名（§8.54），而发布侧的断言当时还是 `-ge 10` —— 当时仓库里的插件 module 已有 12 个（现为 13 个）时，
 它连"少打一个插件"都放行。两处都属于"写错也发现不了，直到发布"。
 
 **改法**：断言从 YAML 抽成 `scripts/release-smoke.sh`，`release.yml` 与新的 `ci.yml` job
@@ -3680,8 +3680,8 @@ bad 用例循环新增 `HasPrefix(pe.Message, "--params ")` 断言；`internal/c
   `os.Stderr`（会连带吞掉别的真实 stderr），代价大于收益，故记录不改（ADR-125 被否决方案末条）。
 - **出参 schema 不按 spec 的 `responses` 收窄**：这是设计（ADR-088 原文透传），不是缺口，列在这里是
   为了区分"没做"与"故意不做"。
-- **gRPC 派生的能力面未做**：判据与形状已在 ADR-125 定下（`.proto` / reflection → 同一份声明形状），
-  触发条件是"有人真的接一个 gRPC 系统"，避免为假设需求先写插件。
+- ~~**gRPC 派生的能力面未做**~~：0.6.0 已兑现（ADR-128、§8.93）——事实源取反射/`FileDescriptorSet`，
+  形状与 http 插件逐字相同，宿主零改动。
 - **`--yaml` 的落盘文件名由用户决定**：脚本建议 `<spec 同名>.capabilities.yaml` 但只写 stderr，
   不自作主张写文件（生成物落在哪属于用户的地盘）。
 
@@ -3720,3 +3720,62 @@ basePath、path item `$ref`、spec 绝对路径），`internal/cli` +2（声明�
 - OAS3 的 `servers` 仍然完全忽略（`base_url` 归实例配置，ADR-125 已定），所以"spec 自带的 host"
   与实例配置不一致时，只有摘要一致、host 不一致这类组合不会被发现。
 - `--body ""`（显式空 body）与"没给 body"在 flag 层不可区分，仍按"不发 body"处理。
+
+### 8.93 0.6.0：gRPC 反射长出同一套命令面（ADR-128，2026-12-18，云主机 + 仓库内 testserver）
+
+**验的是什么**：ADR-128 声称"同一套声明面能撑起第二个协议、宿主零改动"。这不能只靠"命令能跑"来证，
+因为失败形态是**发出去的是另一种消息**（字段没填、嵌套丢了、metadata 没到、状态码被当成错误），
+对端仍可能回 200。所以断言全部落在对端回显的**消息内容**与信封字段上。
+
+**验证面**：仓库内 `plugins/grpc/testserver`（手搓 `FileDescriptorProto`：`echo.v1.Echo` 的一元
+`Say`/`Fail` 与 server-streaming `Watch`，`reflection.Register`，随机端口，不依赖 docker 与外网）。
+
+| # | 断言 | 读数 |
+|---|---|---|
+| 1 | 反射 → 描述符集，`spec_file` 绝对路径、摘要 64 位 | `1c08d046224b…` |
+| 2 | 反射与 `--file` 生成的声明**逐字相同** | 一致（摘要即幂等判据） |
+| 3 | 能力面 = 两个一元方法；`Watch` 进 `skipped` | `say`/`fail` + `skipped:[Watch]` |
+| 4 | 标量展开成 flag，repeated/嵌套只走 `--request` | `--name/--count/--ratio/--debug` |
+| 5 | `--yaml` 出可直接落盘的 `capabilities:` 段 | 9 行 |
+| 6 | 声明进命令树 + `schema` 自省同源 | `echo-v1-echo-say` / `grpc.echo_v1_echo_say` |
+| 7 | 标量 flag 真发：`hi 王怡彤\|\|\|0.5\|true` | 中文、浮点、bool 逐项对 |
+| 8 | `--request` 还原 repeated 与嵌套：`hi n\|a,b\|t\|0\|false` | 逐项对 |
+| 9 | `--metadata` 真的到了线上（服务端读 incoming md 回显） | `…\|cli-1` |
+| 10 | `NOT_FOUND` 走 `result`（`ok=true`/exit 0），`status_message` 原文 | `status_code=5` / `no such echo: x` |
+| 11 | `--request` 与字段 flag 互斥 / 坏 JSON / 未知方法 / 未声明命令 | 2 / 2 / 4 / 2 |
+| 12 | 描述符集换了、声明没换 → 连接期 fail-closed | `CONNECT_FAILED` + "不是同一份" |
+| 13 | 服务停掉 → `CONNECT_FAILED`（不是空 result） | exit 5 |
+
+**读数（云主机，`STRICT=1 bash scripts/acceptance-grpc-declarative.sh`）**：**PASS 26 / FAIL 0 / SKIP 0 / N/A 0**。
+
+**本轮的实测缺陷（已修，留档）**：`--request` 单独使用时被误报"与字段 flag（`--debug`）不能同时给"。
+根因不在冲突判定，而在**参数保真**：宿主对 bool flag 不判 `Changed`、总是下发（这不是 bug——"没写
+`--x`"与"`--x=false`"在语义上就是同一件事），于是插件把默认 `false` 读成了"给过"。修法取在插件侧
+（`false` 按"没给"处理），并写进 ADR-128 的边界段与单测；宿主侧口径不动，因为改它会波及所有依赖
+"bool 总下发"的既有插件（`--insecure` 一类）。
+
+**已知缺口（不假称已修）**：
+
+- 流式方法（unary 之外）**不提供**能力，只进 `skipped`；要调流式只能等 ADR-128 的退出条件被触发
+  （有人真的需要一边推一边读）。
+- 显式 `--debug=false` 与"没给 `--debug`"在 flag 层不可区分（同上，proto 默认值恰好也是 false），
+  `--request` 里写 `"debug": false` 才是唯一精确表达。
+- `Any` / 扩展字段 / proto2 group 未做专门投影（按 protojson 原样走，不做解码）；`--file` 只认
+  `FileDescriptorSet`，不认单个 `FileDescriptorProto`。
+- 审计分类对 gRPC 保守取 `write`：gRPC 没有读写动词，按方法名猜是"自造分类器"（§1.1 第 3 条），
+  要精确分类得在实例声明里覆盖。
+- 反射降级路径（v1 不可用 → v1alpha）只有单测覆盖：仓库内 testserver 用的是 v1，真实老服务端
+  （只讲 v1alpha）没有稳定外部对端可长期依赖。
+
+### 8.94 0.6.0：宿主 stderr 噪音过滤（ADR-127，2026-12-18，云主机）
+
+**验的是什么**：ADR-125 记下的"yamux 日志漏到宿主 stderr"是否真的消掉了，且**没有顺带吞掉真诊断**。
+这两个方向必须同时断言，否则"过滤"很容易退化成"关掉 stderr"。
+
+**读数**：`go test ./internal/runtime -race` 绿（5 条：噪音丢弃、跨块切分、部分行 flush、超大无换行、
+行内标记）；真实 CLI 80 次 `loop echo ping` 抓 stderr，`yamux:` 行数 **0**；同一 stderr 里手写的
+`B: keep me` / `C: 末行中文摘要` 原样到达（末行不失，说明 Flush 握手有效，实测 235 µs）；
+`loom --help` 仍经 stderr 正常输出（帮助是人读的旁白，本来就走 stderr）。
+
+**已知缺口**：直接 `write(2)` 的裸写者与 SIGKILL 无法拦截（管道里未读字节会随进程消失）；
+过滤只作用于宿主进程，插件子进程的 stderr 不受影响。
