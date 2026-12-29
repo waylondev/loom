@@ -3985,5 +3985,9 @@ exit 2、`CONFIG_INVALID`，message 写明「能力 "http.list_pets" 有未知�
 write / description / deprecated）」；同一份规则在 `capabilities_file` 路径上生效（`descrption` 同样被拒）；
 正确拼写的 `description/deprecated/write` 通过。单测 `TestCapabilityDeclUnknownKeyRejected` 三条断言。
 
+**边界（审计口径）**：`--dry-run` 不改变写审计分类——一个声明为写的能力即使 dry-run，
+审计流水里仍会有一条"写意图 + 结果"记录，**但结果里的 `sent:false` 与 `dry_run:true` 说明它没发出去**。
+宿主不按 flag 名做特判（那等于让宿主认识一个 HTTP 旋钮），这条边界因此必须写在文档里而不是靠代码兜。
+
 **边界**：`description` 来自 spec 原文，不做翻译、不重写（翻译属于呈现层）；截断到 120 字符时
 明确以 `…` 收尾；gRPC 反射通常拿不到注释，所以 `grpc:raw` 这段留空——**不编说明**。

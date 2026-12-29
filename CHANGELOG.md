@@ -31,6 +31,9 @@
   （不隐藏等于不替调用方做取舍）。参数级 `deprecated` 标在该 flag 的说明里。宿主只多一个展示字段，
   判定逻辑零改动；没有 summary 的 spec 生成字节与之前**逐字相同**。
   效果：petstore3 的 19 个命令、Jira Cloud 的 631 个命令在 `--help` 里从"能力名复读"变成人话。
+- **真文档规模读数**：Jira Cloud 官方 spec（2.5 MB）632 个能力全部带 description、31 个标 deprecated；
+  GitHub 官方 spec（14.7 MB）1307 个能力全部带 description、38 个标 deprecated；两份 `--yaml` 产物都能
+  被 python `yaml.safe_load` 回读，挂载后 `loom http --help` 1.0 s 出 632 / 1329 行。
 - **能力级键也 fail-closed（同 ADR-136）**：`capabilities:` 里除 `input/output/write/description/deprecated`
   之外的键在解析期报错——`deprected: true` 这类拼写此前被静默忽略，"标了废弃但 help 里没有"只能靠猜。
   内联与 `capabilities_file` 两条路径共用同一份校验。
