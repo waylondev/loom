@@ -195,6 +195,23 @@ func (f *File) loadCapabilityFiles(configDir string) error {
 		if err := yaml.Unmarshal(b, &doc); err != nil {
 			return fmt.Errorf("instance %q: 解析 capabilities_file %s: %w", inst.ID, p, err)
 		}
+		// capabilities_file 与本文件内联的 capabilities 是同一件东西的两个存放位置，
+		// 所以键校验也必须是同一份规则（否则拼错只在"内联"这条路上被抓住）。
+		var node yaml.Node
+		if err := yaml.Unmarshal(b, &node); err == nil {
+			if len(node.Content) > 0 {
+				if root := node.Content[0]; root.Kind == yaml.MappingNode {
+					for k := 0; k+1 < len(root.Content); k += 2 {
+						if root.Content[k].Value == "capabilities" {
+							if cerr := checkCapabilityKeys(nil, *root.Content[k+1],
+								fmt.Sprintf("instance %q: capabilities_file %s", inst.ID, p)); cerr != nil {
+								return cerr
+							}
+						}
+					}
+				}
+			}
+		}
 		inst.Capabilities = doc.Capabilities
 	}
 	return nil
@@ -250,15 +267,55 @@ func checkInstanceKeys(node *yaml.Node) error {
 	return nil
 }
 
+// capKnownKeys 是能力声明允许的键（ADR-136 起含 description / deprecated）。
+//
+// 为什么能力级也要 fail-closed：`deprected: true` 这种拼写会被静默忽略——命令照常出现、
+// 只是永远不带"已废弃"标记，而写的人以为标上了。与 ADR-110 D-07 的实例级键同一条理由：
+// 声明面写错就在解析期报，不要留到"为什么 help 里没有"这种问题上去猜。
+var capKnownKeys = map[string]bool{
+	"input": true, "output": true, "write": true,
+	"description": true, "deprecated": true,
+}
+
+// checkCapabilityKeys 校验 capabilities 里每条能力声明的键（内联与 capabilities_file 两条路径
+// 都过这里：它们最终落在同一个 map 上，校验也就只写一份）。
+func checkCapabilityKeys(caps map[string]CapabilityDecl, raw yaml.Node, where string) error {
+	if raw.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(raw.Content); i += 2 {
+		body := raw.Content[i+1]
+		if body.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(body.Content); j += 2 {
+			k := body.Content[j].Value
+			if !capKnownKeys[k] {
+				return fmt.Errorf("%s: 能力 %q 有未知键 %q（只认 input / output / write / description / deprecated）；拼错的键不会被静默忽略",
+					where, raw.Content[i].Value, k)
+			}
+		}
+	}
+	return nil
+}
+
 // checkOneInstance 校验单个实例体的键。idHint 仅用于映射形态的报错定位。
 func checkOneInstance(node *yaml.Node, idHint string) error {
 	if node.Kind != yaml.MappingNode {
 		return nil // 非映射体交给解码报错
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		key := node.Content[i].Value
+		key, val := node.Content[i].Value, node.Content[i+1]
 		switch key {
-		case "id", "plugin", "config", "credentials", "root", "capabilities", "capabilities_file":
+		case "capabilities":
+			where := "instance"
+			if idHint != "" {
+				where = fmt.Sprintf("instance %q", idHint)
+			}
+			if err := checkCapabilityKeys(nil, *val, where); err != nil {
+				return err
+			}
+		case "id", "plugin", "config", "credentials", "root", "capabilities_file":
 		default:
 			where := "instance"
 			if idHint != "" {

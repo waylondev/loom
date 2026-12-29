@@ -3980,5 +3980,10 @@ ADR-135：**不该发生的事，断言要落在观察点上**。
 | 6 | 无 summary 的 spec | 生成的 YAML 与 0.7.0 之前逐字相同（没有 `description:` / `deprecated:` 行） |
 | 7 | 门禁 | `acceptance-http-openapi.sh` 3.0a/3.0b 新增（32 → **34 PASS**）；`go test ./...`（宿主 10 包 + 13 插件模块）、`./sdk/declare` 全绿 |
 
+**能力级键的 fail-closed（实测）**：`capabilities: {http.list_pets: {input: …, deprected: true}}` →
+exit 2、`CONFIG_INVALID`，message 写明「能力 "http.list_pets" 有未知键 "deprected"（只认 input / output /
+write / description / deprecated）」；同一份规则在 `capabilities_file` 路径上生效（`descrption` 同样被拒）；
+正确拼写的 `description/deprecated/write` 通过。单测 `TestCapabilityDeclUnknownKeyRejected` 三条断言。
+
 **边界**：`description` 来自 spec 原文，不做翻译、不重写（翻译属于呈现层）；截断到 120 字符时
 明确以 `…` 收尾；gRPC 反射通常拿不到注释，所以 `grpc:raw` 这段留空——**不编说明**。

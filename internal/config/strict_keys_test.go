@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -56,5 +58,66 @@ instances:
 	}
 	if len(f.Instances) != 1 {
 		t.Fatalf("instances=%d", len(f.Instances))
+	}
+}
+
+// TestCapabilityDeclUnknownKeyRejected（ADR-136）：能力级键也要 fail-closed。
+// `deprected: true` 这种拼写此前会被静默忽略——命令照常出现，只是永远不带"已废弃"
+// 标记，而写的人以为标上了。
+func TestCapabilityDeclUnknownKeyRejected(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	inline := write(`version: 1
+instances:
+  pets:
+    plugin: http:raw
+    capabilities:
+      http.list_pets:
+        input: {"type":"object","properties":{"limit":{"type":"string"}}}
+        deprected: true
+`)
+	if _, err := Load(inline); err == nil || !strings.Contains(err.Error(), "未知键 \"deprected\"") {
+		t.Fatalf("内联 capabilities 的拼错键未被拒绝: %v", err)
+	}
+
+	// capabilities_file 是同一个东西的另一个存放位置，同一份规则。
+	cf := filepath.Join(dir, "caps.yaml")
+	if err := os.WriteFile(cf, []byte(`capabilities:
+  http.list_pets:
+    input: {"type":"object"}
+    descrption: "拼错"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	viaFile := write(`version: 1
+instances:
+  pets:
+    plugin: http:raw
+    capabilities_file: ` + cf + "\n")
+	if _, err := Load(viaFile); err == nil || !strings.Contains(err.Error(), "未知键 \"descrption\"") {
+		t.Fatalf("capabilities_file 的拼错键未被拒绝: %v", err)
+	}
+
+	// 正确拼写必须通过（别把新键本身也挡掉）。
+	okPath := write(`version: 1
+instances:
+  pets:
+    plugin: http:raw
+    capabilities:
+      http.list_pets:
+        input: {"type":"object"}
+        description: "列出宠物"
+        deprecated: true
+        write: false
+`)
+	if _, err := Load(okPath); err != nil {
+		t.Fatalf("合法的新键被误挡: %v", err)
 	}
 }

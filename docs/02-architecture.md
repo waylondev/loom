@@ -3367,5 +3367,9 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   operation 与参数各自 deprecated）、`TestDeclaredCapDescriptionReachesHelpAndSchema`（Short、
   cobra 命令、schema 三处一致）、`TestYAMLDescriptionOmittedWhenEmpty`（空元数据不影响既有字节）；
   `acceptance-http-openapi.sh` 3.0a/3.0b（32 → **34** 条）。
+- **同批修掉的静默忽略**：能力级声明此前只校验实例级键，`deprected: true` 这种拼写会被无声忽略——
+  命令照常出现、只是永远不带"已废弃"标记，而写的人以为标上了。现 `input/output/write/description/deprecated`
+  之外一律解析期报错，内联 `capabilities:` 与 `capabilities_file` 两条路径共用同一份校验（它们是同一件
+  东西的两个存放位置，规则不一致等于只抓住一半）。
 - **真实读数**：petstore3 的 19 个命令在 `loom http --help` 里从此是
   `add-pet  Add a new pet to the store.` 这样的人话；Jira Cloud 的 631 个命令同理。

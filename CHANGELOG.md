@@ -31,6 +31,9 @@
   （不隐藏等于不替调用方做取舍）。参数级 `deprecated` 标在该 flag 的说明里。宿主只多一个展示字段，
   判定逻辑零改动；没有 summary 的 spec 生成字节与之前**逐字相同**。
   效果：petstore3 的 19 个命令、Jira Cloud 的 631 个命令在 `--help` 里从"能力名复读"变成人话。
+- **能力级键也 fail-closed（同 ADR-136）**：`capabilities:` 里除 `input/output/write/description/deprecated`
+  之外的键在解析期报错——`deprected: true` 这类拼写此前被静默忽略，"标了废弃但 help 里没有"只能靠猜。
+  内联与 `capabilities_file` 两条路径共用同一份校验。
 - **`--dry-run` 也不许取凭据**：oauth2 令牌与 Jenkins crumb 都是真网络往返——第一版"先 build 再截住"
   在 oauth2 实例上仍会打 `token_url`。现把 `dry` 传进 `buildRequest`，跳过这两处并把跳过的内容写进
   `result.credentials_skipped`（不写会被误读成"没配认证"）。
