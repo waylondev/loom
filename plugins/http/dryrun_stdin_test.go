@@ -84,10 +84,15 @@ func TestBodyDashReadsStdin(t *testing.T) {
 	old := os.Stdin
 	os.Stdin = r
 	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
-	if _, err := w.WriteString(payload); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	_ = w.Close()
+	// 写端必须在 goroutine 里写：管道缓冲区的大小是**平台相关**的（Linux 64 KiB，
+	// Windows 上 os.Pipe 默认更小）。在主 goroutine 里先写满一管再调用，Windows 上
+	// 会直接死锁——这条测试第一版就是在 windows-latest 上超时 10 分钟被抓出来的。
+	go func() {
+		if _, werr := w.WriteString(payload); werr != nil {
+			t.Logf("write: %v", werr)
+		}
+		_ = w.Close()
+	}()
 
 	if _, err := h.Invoke(context.Background(), "t", "http.send", map[string]any{
 		"method": "POST", "path": "/pets", "body": "-",
@@ -111,7 +116,8 @@ func TestBodyDashTooLargeFails(t *testing.T) {
 	}
 	old := os.Stdin
 	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
+	// 先关读端：写端在缓冲区满后会阻塞，读端不关它就一直挂着（goroutine 泄漏到后续用例）。
+	t.Cleanup(func() { os.Stdin = old; _ = r.Close(); _ = w.Close() })
 	go func() {
 		chunk := strings.Repeat("y", 1<<20)
 		for i := 0; i < stdinBodyLimit/(1<<20)+2; i++ {
