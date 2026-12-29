@@ -235,5 +235,30 @@ fi
 # SKIP 的意思是"条件没到"，在 STRICT 下必须变红；这一格永远不会有条件可给。
 na "5.2 语义错 → 1 GENERIC" "http 无命令语义；status 是数据（见 2.3/2.4）"
 
+# ---------- 5A. CLI 增强（ADR-135）：--dry-run / --body - ----------
+section "5A. --dry-run 与 --body -（ADR-135）"
+# 5A.1 dry-run 只算请求：结果自述 sent=false，且对端真的没被打到
+#      （对端计数由 5A.2 的"真发一次"反证：dry-run 那次不带 marker）
+assert "[E0:$BACKEND] 5A.1 --dry-run 回 dry_run:true / sent:false" 0 '"sent":false' -- \
+  L http get --instance app --path /ok --dry-run
+if L http get --instance app --path /ok --dry-run | grep -q 'loom-http-ok'; then
+  bad "5A.2 --dry-run 不得带回响应体" "--dry-run 把对端内容也拿回来了"
+else
+  ok "5A.2 --dry-run 不带响应体（没发网络）" ""
+fi
+# 5A.3 凭据脱敏：头只给名字，值一律 ***
+if L http get --instance app --path /ok --dry-run --headers '{"Authorization":"Bearer SECRET-XYZ"}' | grep -q 'SECRET-XYZ'; then
+  bad "5A.3 --dry-run 不得回显凭据" "响应里出现了 Authorization 原文"
+else
+  ok "5A.3 --dry-run 回显头名但不回显凭据" ""
+fi
+# 5A.4 --body - 从 stdin 读（curl 老约定）：对端 echo 回来的 marker 必须带 stdin 里的键
+BODY_OUT="$(printf '{"from":"stdin","n":7}' | L http send --instance app --method POST --path /echo --body -)"
+if [[ "$BODY_OUT" == *'loom-http-echo'* && "$BODY_OUT" == *'from'* ]]; then
+  ok "5A.4 --body - 把 stdin 原样当请求体发出" ""
+else
+  bad "5A.4 --body - 把 stdin 原样当请求体发出" "$(printf '%s' "$BODY_OUT" | head -c 300)"
+fi
+
 # ---------- 汇总 ----------
 lib_summary "http:raw" "验收通过：http:raw 与真实 HTTP 对端闭环"

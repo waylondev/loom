@@ -3303,3 +3303,37 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   `scripts/acceptance-http-spec-corpus.sh`（可指向任意 spec 目录）。
 - **回归**：单测 `TestSameNameDifferentLocationGetsLocationPrefix`（`id` + `query_id`）、
   `TestSameLocationDuplicateStillRejected`（仍报错）；7 份公开 spec 语料 28 条断言全绿（09 §8.101）。
+
+### ADR-135 请求预演与管道请求体：`--dry-run`、`--body -`（`http:raw` 0.7.0，2026-12-30）
+
+- **问题**：能力从 spec 派生之后，一个命令"要打到哪个 URL、带哪些头、body 多长"只有发出去才知道——
+  对着生产系统试错是错的；而 agent 拼大 JSON 时只能把整段塞进 `--body`，shell 引号与长度都很难受。
+- **决策**：每个 HTTP 能力（内建 `http.get`/`http.send` 与全部 spec 派生命令）都多两个通用修饰：
+  ① `--dry-run`：`buildRequest` 之后、发请求之前截住，返回
+  `{dry_run:true, sent:false, request:{method,url}, headers:{名:"***"}, body_bytes, max_bytes[, content_type], note}`；
+  ② `--body -`：请求体取标准输入，上限 `stdinBodyLimit = 16 MiB`，超限 `BAD_ARGUMENT`，不截断发送。
+- **依据**：I4（保真）——`--dry-run` 给的是"将要发出的请求"，不是"一次模拟响应"，所以响应态独有键
+  一个都不编；`headers` 只给名字、值统一 `***`，因为执行前核对不该顺手把凭据回显一遍（凭据脱敏已在
+  `request.url`、日志与审计里做过，这里是第四处，不能漏）。§3 分层——method/URL/body 的拼装只有驱动知道，
+  宿主不可能替它预演。命令变多但**没有变复杂**：两个旋钮对所有能力一视同仁，agent 只需知道一次。
+- **被否**：(a) 让 `--dry-run` 回一个假响应体（`status:0`/`body:""`）——那是编数据，且会把
+  "响应态必给"的键变成谎言；(b) 在宿主里做预演——宿主将被迫认识 HTTP 的 method/URL 语义（违反零号原则）；
+  (c) `--body @file`——文件读取比 stdin 更"Loom 特有"，管道是通用约定，agent 侧成本更低；
+  (d) 把 `--dry-run` 限制为"只对写操作"——读操作预演同样有用（核对路径参数是否拼错），且按方法分叉
+  会让旋钮变成"有时在有时不在"。
+- **出参 schema 的两态化（连带改动）**：`httpOutputSchema` 的 `required` 收窄为 `["request"]`，响应态独有键
+  （`status`/`headers`/`body`/`encoding`/`size`/`truncated`/`bytes_total`）降为 properties 并由
+  `description` 说明"响应态一定存在"。原因：JSON Schema 的 `required` 表达不了「两种态二选一必给」，
+  硬钉会让每次 `--dry-run` 吐一串"result 缺少 required 键"的假警报。代价如实记录：这些键的必给
+  从机检退到人读。
+- **影响面**：`plugins/http` 0.6.0 → **0.7.0**；`transport.go`（`stdinBodyLimit`、`dryRun()`、`do()` 拦截、
+  `--body -`）、`openapi_invoke.go`（`buildSpecRequest` 把 `dry_run` 带进新构造的 params——漏这一步
+  就是"flag 被静默吞掉"，而吞掉的正是"别发网络"）、`openapi_declare.go` + `main.go`（声明面与内建 schema
+  补 `dry_run`）。宿主零改动。
+- **回归**：`dryrun_stdin_test.go` 四条观察型断言（对端计数 0、凭据 `***`、stdin 逐字节一致、超限
+  `BAD_ARGUMENT` 且不发出）；`acceptance-http.sh` 5A.1–5A.4（14 → 18 条）；petstore3 / httpbin 真调
+  （`--dry-run` 回 URL 而 `--headers '{"Authorization":…}'` 只回 `***`；`printf … | --body -` 被 httpbin
+  原样回显）。
+- **一条教训**：`--dry-run` 第一版通过"结果里有 `dry_run:true`"的断言我以为是好的，实际对 spec 派生能力
+  **一次都没生效**——因为断言只看形状不看"对端有没有被打到"。凡是"不该发生的事"，断言必须落在观察点上
+  （计数、时间、字节），不能落在返回值上。

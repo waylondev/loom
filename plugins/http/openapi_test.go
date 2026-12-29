@@ -313,8 +313,10 @@ paths:
 			t.Fatalf("body 参数不该留成 flag: %+v", prm)
 		}
 	}
-	if len(op.Params) != 1 || op.Params[0].Flag != "dry_run" {
-		t.Fatalf("query 参数应保留 dry_run: %+v", op.Params)
+	// `dryRun` 现在与通用修饰 --dry-run 撞名（ADR-135 把 --dry-run 变成每个能力的旋钮），
+	// 于是走 ADR-133 的逃逸：加 p_ 前缀，线上名仍是 dryRun。
+	if len(op.Params) != 1 || op.Params[0].Flag != "p_dry_run" || op.Params[0].Wire != "dryRun" {
+		t.Fatalf("撞 --dry-run 的参数应改名为 p_dry_run 且保持线上名: %+v", op.Params)
 	}
 }
 

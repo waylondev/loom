@@ -32,7 +32,8 @@ func buildManifest() manifest {
     "path": {"type": "string", "description": "相对 base_url 的路径（以 / 开头，不能含 scheme）；可带 ?k=v 查询串，会解析进 query 而不是编码进路径"},
     "query": {"type": "object", "description": "查询参数（JSON 对象；值为字符串/数字/布尔或它们的数组）"},
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
-    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"}
+    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"},
+    "dry_run": {"type": "boolean", "description": "只计算请求并回显（method/url/头名/body 字节数），不发网络"}
   },
   "required": ["path"],
   "additionalProperties": false
@@ -46,7 +47,8 @@ func buildManifest() manifest {
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
     "body": {"type": "string", "description": "请求体原文（不重新编码；JSON 请自带引号与转义）"},
     "content_type": {"type": "string", "description": "请求 Content-Type；缺省且有 body 时按 application/json"},
-    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"}
+    "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"},
+    "dry_run": {"type": "boolean", "description": "只计算请求并回显（method/url/头名/body 字节数），不发网络"}
   },
   "required": ["method", "path"],
   "additionalProperties": false
@@ -80,9 +82,16 @@ var httpOutputSchema = json.RawMessage(`{
     "set_cookie": {"type": "array", "description": "响应的 Set-Cookie 原值数组（headers 里的同名项按 RFC 7230 用逗号合并，Set-Cookie 不可合并，做 cookie 串联看这里）", "items": {"type": "string"}},
     "request": {"type": "object", "description": "实际发出的请求（凭据已脱敏）",
       "properties": {"method": {"type": "string"}, "url": {"type": "string"}},
-      "required": ["method", "url"]}
+      "required": ["method", "url"]},
+    "dry_run": {"type": "boolean", "description": "--dry-run 时为 true：这次没有发网络，下面给的是「将要发出的请求」"},
+    "sent": {"type": "boolean", "description": "是否真的发出去了；--dry-run 时为 false"},
+    "body_bytes": {"type": "integer", "description": "--dry-run 时：将要发送的请求体的字节数"},
+    "max_bytes": {"type": "integer", "description": "--dry-run 时：本次生效的响应读取上限"},
+    "content_type": {"type": "string", "description": "--dry-run 时：将要发送的 Content-Type（没设则缺省）"},
+    "note": {"type": "string", "description": "--dry-run 时：一句话说明这次只算请求、不发网络"}
   },
-  "required": ["status", "headers", "body", "encoding", "size", "truncated", "bytes_total", "request"]
+  "required": ["request"],
+  "description": "两种态共用一个形状：响应态给 status/headers/body/encoding/size/truncated/bytes_total（这些键在响应态**一定**存在），--dry-run 态只给 request 与 dry_run/sent/body_bytes 等预演字段。为什么 required 只钉 request：JSON Schema 的 required 无法表达「必给其中之一」，把响应态独有的键也钉成 required 会让每次 --dry-run 都报「缺键」；形状与语义靠 properties 的 description 说清（ADR-135）"
 }`)
 
 func main() {

@@ -211,6 +211,20 @@ instances:
 > **4xx/5xx 是数据**：`status` 照实返回、`ok:true`——Nexus/Confluence 常用 401/404 遮掩未授权，
 > 把状态码当异常会让这类系统永远调不通。
 
+**发之前先看一眼 / 从管道喂 body（ADR-135，`http:raw` 0.7.0）**：每个能力（含 spec 派生的全部命令）
+都有 `--dry-run` 与 `--body -`。
+
+```bash
+loom http get-pet-by-id --pet-id 4 -i pets --dry-run      # 只算请求，不发网络
+# → {"dry_run":true,"sent":false,"request":{"method":"GET","url":"…/pet/4"},
+#    "headers":{},"body_bytes":0,"max_bytes":1048576,"note":"…"}
+
+printf '{"name":"doggie"}' | loom http send --method POST --path /pet -i pets --body -
+```
+
+`--dry-run` 的头只回名字、值一律 `***`（执行前核对不该顺手回显凭据）；`--body -` 上限 16 MiB，
+超限 `BAD_ARGUMENT` 而不是截断发送。两个旋钮对 spec 生成的上千个命令**一视同仁**，agent 只需学一次。
+
 ## 6.5 gRPC（`grpc:raw`，ADR-128）
 
 一份描述符集长出命令树：先反射（或喂 protoc 产物），再把 `capabilities` 段贴进实例。

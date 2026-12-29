@@ -155,6 +155,11 @@ func (in *instance) buildSpecRequest(op *specOp, params map[string]any) (map[str
 	if mb, ok := params["max_bytes"]; ok && mb != nil {
 		send["max_bytes"] = mb
 	}
+	if dr, ok := params["dry_run"]; ok && dr != nil {
+		// 通用请求修饰必须跟着走：send 是新构造的 map，漏掉它 = "flag 被静默吞掉"，
+		// 而静默吞掉的正是"别发网络"这个意图（ADR-135 的第一条教训）。
+		send["dry_run"] = dr
+	}
 	return send, nil
 }
 

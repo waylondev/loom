@@ -1,3 +1,36 @@
+## 0.7.0 — 2026-12-30
+
+这一轮全部落在 `http:raw`（0.7.0）与它的验收里，**宿主零改动**：新能力是"同一份声明能长出什么命令"
+这条主路的补完，而不是又一套机制。三段分别回答"真文档长不出命令""命令发出去之前能不能先看一眼""请求体怎么从管道喂进来"。
+
+- **第三方 spec 参数撞名不再拒整份文档（ADR-133，`http:raw` 0.5.0）**：参数与通用修饰
+  （`--query`/`--headers`/`--body`…）撞名时给参数加 `p_` 前缀、线上名不变、help 写明原名。
+  起因是 Jira Cloud 官方 OpenAPI 里有个参数就叫 `query`——修复前整份 631 个 operation 一个命令都长不出来，
+  修复后 631 个全出；Confluence Cloud 官方 spec 同类验证 130 个；公开语料另有 GitHub 1307 / k8s 1175 /
+  DigitalOcean 1011 / Stripe 612 / Slack 174 / petstore 20+19 个能力。
+- **同名参数不同位置按位置消歧（ADR-134，`http:raw` 0.6.0）**：k8s 官方的
+  `/pods/{name}/proxy/{path}` 在 query 与 path 各有一个 `path`，此前整份文档 588 条 path 全废；
+  现按 `path > query > header > cookie` 保留短名、其余加位置前缀（`query_path`），线上名不变；
+  同位置重名仍报错。新增 `scripts/acceptance-http-spec-corpus.sh` 与 CI job
+  `e2e-http-spec-corpus`（自带 petstore，零外网），7 份公开 spec 28 条断言全绿。
+- **`--dry-run`：发之前先看（ADR-135，`http:raw` 0.7.0）**：每个能力（内建 `http.get`/`http.send` 与
+  spec 派生的全部命令）都多一个 `--dry-run`——只算请求、**不发网络**，回 `{dry_run:true,sent:false,
+  request:{method,url},headers:{名:"***"},body_bytes,max_bytes[,content_type],note}`。
+  头只给名字与 `***`：执行前核对不该顺带把凭据回显一遍。为什么不是宿主的事——只有驱动知道
+  method/URL/body 是怎么拼出来的（§3 分层）。
+- **`--body -` 读标准输入（同 ADR-135）**：`printf … | loom http send --method POST --path /x --body -`
+  直接拿 stdin 当请求体（curl 的老约定），不重编码、不转义。上限 16 MiB，超限 `BAD_ARGUMENT`
+  **而不是截断发送**——发半截 JSON 换来的对端 400 只会让根因离调用方更远（ADR-088 同口径）。
+- **出参 schema 的两态化（ADR-135）**：`required` 只钉 `request`（两种态都有），响应态独有的
+  `status`/`body`/`encoding`/`size`/`truncated`/`bytes_total` 降为 properties——JSON Schema 的
+  `required` 表达不了"二选一必给"，硬钉下去会让每次 `--dry-run` 都吐一串"result 缺少 required 键"
+  的假警报。代价是这些键的"必给"从机检退到人读，写在 schema 的 `description` 里。
+- **一条真实教训**：`--dry-run` 第一版对 spec 派生能力**不生效**——`buildSpecRequest` 重新构造了一个
+  `params` map，把通用修饰漏掉了，flag 被静默吞掉，而吞掉的正是"别发网络"这个意图。修好后补了
+  观察型断言（对端计数为 0），而不是断言"结果里有个 true"。
+- **门禁**：`scripts/acceptance-http.sh` 14 → **18 条断言**（5A.1–5A.4：`--dry-run` 自述 `sent:false`、
+  不带响应体、凭据不回显、`--body -` 原样上送）；`plugins/http` 0.6.0 → **0.7.0**。
+
 ## 0.6.0 — 2026-12-18
 
 第二个协议、零行宿主改动（ADR-128），外加一处宿主噪音治理（ADR-127）。这两件事合在一起才是这一轮的重点：
@@ -39,16 +72,6 @@
   与 `YAML()`/`JSON()`/`SHA256File()`/`Abs()`/`Name()`/`Kebab()` 一处定义。`http:raw` 0.4.2 与
   `grpc:raw` 0.1.3 都改成别名 + 调用，两个插件的 `spec --yaml` 从此**逐字同形**（此前一个走 yaml 库
   编块状、一个手写内联 JSON）。协议知识仍留在各自插件里——`declare` 不认识 OpenAPI 也不认识 gRPC。
-- **第三方 spec 参数撞名不再拒整份文档（ADR-133，`http:raw` 0.5.0）**：参数与通用修饰
-  （`--query`/`--headers`/`--body`…）撞名时给参数加 `p_` 前缀、线上名不变、help 写明原名。
-  起因是 Jira Cloud 官方 OpenAPI 里有个参数就叫 `query`——修复前整份 631 个 operation 一个命令都长不出来，
-  修复后 631 个全出；Confluence Cloud 官方 spec 同类验证 130 个。
-- **同名参数不同位置按位置消歧（ADR-134，`http:raw` 0.6.0）**：k8s 官方的
-  `/pods/{name}/proxy/{path}` 在 query 与 path 各有一个 `path`，此前整份文档 588 条 path 全废；
-  现按 `path > query > header > cookie` 保留短名、其余加位置前缀（`query_path`），线上名不变；
-  同位置重名仍报错。新增 `scripts/acceptance-http-spec-corpus.sh` 与 CI job
-  `e2e-http-spec-corpus`（自带 petstore，零外网），7 份公开 spec（GitHub 1307 / k8s 1175 /
-  DigitalOcean 1011 / Stripe 612 / Slack 174 / petstore 20+19）28 条断言全绿。
 - **实例配置拼写 fail-closed（ADR-131，P1）**：`http:raw` 0.4.3 与 `grpc:raw` 0.1.4 显式列出自己认的
   `config:` 键，拼错即 `BAD_ARGUMENT` 并在 message 里给出认识的全表。此前 `spec_sha_256` 这类拼写会被
   静默忽略——**漂移检测没开而用户以为开着**。与 ADR-118（flag 层拼错不静默）同一口径。

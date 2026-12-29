@@ -24,6 +24,7 @@ var genericProps = map[string]string{
 	"body":         "--body（请求体原文）",
 	"content_type": "--content-type（请求 Content-Type）",
 	"max_bytes":    "--max-bytes（响应读取上限）",
+	"dry_run":      "--dry-run（只算请求不发网络）",
 }
 
 // declaration 是 `spec` 子命令的输出（宿主与用户都只读这一份）。
@@ -92,6 +93,7 @@ func (si *specIndex) declare() (declaration, error) {
 		// 旋钮透出来）。query/headers 与具名参数冲突时由运行期报错，不静默取舍。
 		props["query"] = map[string]any{"type": "object", "description": "附加查询参数（JSON 对象）"}
 		props["headers"] = map[string]any{"type": "object", "description": "附加请求头（JSON 对象）"}
+		props["dry_run"] = map[string]any{"type": "boolean", "description": "只计算请求并回显（method/url/头名/body 字节数），不发网络"}
 		if op.HasBody {
 			props["body"] = map[string]any{
 				"type":        "string",

@@ -3942,3 +3942,27 @@ ADR-134（k8s 的 `path` 在 query 与 path 两处同名 → 588 条 path 全废
 - DigitalOcean 的 `digitaloceanspaces.com` 直链在本机多次截断（3 MB 处 EOF），改用
   `github.com/digitalocean/openapi` 的镜像才拿到完整文件；这属于分发侧问题，不是解析器问题，
   但"下载完整性"值得以后在脚本里显式核（当前只报 yaml EOF）。
+
+### 8.102 0.7.0：请求预演与管道请求体（ADR-135，2026-12-30，云主机 + 真对端）
+
+**要证的事**：`--dry-run` 真的不发网络、也不回显凭据；`--body -` 真的把 stdin 原样当请求体。
+
+| # | 场景 | 读数 |
+|---|---|---|
+| 1 | `http get --path /ok --dry-run`（本地 + 真对端） | `ok:true`，`result.dry_run=true`、`sent=false`、`request.url=http://127.0.0.1:PORT/ok`、`body_bytes=0`；**响应体一个字节都没有**（对端内容没被拿回来） |
+| 2 | 同上带 `--headers '{"Authorization":"Bearer SECRET-XYZ"}'` | `result.headers={"Authorization":"***"}`，输出里搜不到 `SECRET-XYZ` |
+| 3 | `printf '{"from":"stdin","n":7}' \| http send --method POST --path /echo --body -` | `ok:true`，对端 echo 回 `{"marker":"loom-http-echo",…,"json":{"from":"stdin","n":7}}`；`Content-Type: application/json` 仍按缺省补上 |
+| 4 | petstore3 `get-pet-by-id --pet-id 4 --dry-run`（spec 派生，通用修饰 + 具名参数） | `ok:true`，`request.url=https://petstore3.swagger.io/api/v3/pet/4`、`sent=false`、**warnings 为空**（出参两态化后不再报"缺少 required 键"） |
+| 5 | 同上不带 `--dry-run` | `status=404`、`body=Pet not found` 原文——dry-run 那次确实没打对端（否则这里会看到缓存或第二个请求痕迹） |
+| 6 | `go test ./plugins/http` | 4 条新断言全绿：对端计数为 0、凭据 `***`、stdin 逐字节一致（4125 B）、超 `stdinBodyLimit` 时 `BAD_ARGUMENT` 且请求未发出 |
+
+**门禁**：`STRICT=1 bash scripts/acceptance-http.sh` → **18 PASS / 1 N/A**（原 14 条 + 5A.1–5A.4）。
+
+**这一轮抓到的真缺陷**：`--dry-run` 第一版对 spec 派生能力**不生效**——`buildSpecRequest` 重新构造
+params map 时漏了 `dry_run`，flag 被静默吞掉，实测 petstore3 那次照样打了对端（`duration_ms=1454`、
+`status=404`）。它逃过了"结果里有 `dry_run:true`"式的断言，只被"对端有没有被打到"抓住。教训已写进
+ADR-135：**不该发生的事，断言要落在观察点上**。
+
+**如实记录的边界**：`--dry-run` 只回答"将要发什么"，不校验对端是否接受（不做本地 schema 二次校验）；
+`--body -` 上限 16 MiB 是拍死值，没有 `--max-body` 之类的配套旋钮（真要大文件，那不是 CLI 的活）；
+`deprecated` 标注仍缺（`sdk/declare.Capability` 没有该字段，改动面在 SDK 而非 http 插件，留待需要时做）。

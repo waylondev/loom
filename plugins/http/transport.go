@@ -44,7 +44,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.6.0"
+	version = "0.7.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -721,6 +721,10 @@ func (in *instance) fetchToken(ctx context.Context) (string, time.Duration, erro
 }
 
 // ---- 请求执行 ----
+// stdinBodyLimit 是 `--body -` 允许读入的上限：16 MiB。
+// 比它大还走 stdin 的，通常是"把响应体又喂给下一个请求"的链式用法，那种场景应该落到文件。
+const stdinBodyLimit = 16 << 20
+
 func (in *instance) do(ctx context.Context, method string, params map[string]any) (any, error) {
 	maxBytes, err := maxBytesOf(params)
 	if err != nil {
@@ -729,6 +733,12 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	req, redacted, err := in.buildRequest(ctx, method, params)
 	if err != nil {
 		return nil, err
+	}
+
+	// --dry-run：把"将要发出的请求"当结果返回，不碰网络（ADR-135）。
+	// 为什么不是宿主的事：只有驱动知道 method/URL/body 是怎么拼出来的；宿主对协议零认知。
+	if truthy(params["dry_run"]) {
+		return in.dryRun(req, redacted, maxBytes), nil
 	}
 
 	retried := false // OAuth2 的 401 只允许重取+重发各一次
@@ -823,6 +833,44 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	return res, nil
 }
 
+// dryRun 组装"将要发出的请求"的描述。
+//
+// 头只给名字与脱敏值：`--dry-run` 是给 agent 与人在**执行前**核对用的，
+// 顺手把 Authorization 原文吐出来等于给凭据多开一条泄露路径。
+func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int) map[string]any {
+	names := make([]string, 0, len(req.Header))
+	for k := range req.Header {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	hdr := map[string]any{}
+	for _, k := range names {
+		hdr[k] = "***"
+	}
+	bodyLen := 0
+	if req.Body != nil && req.GetBody != nil {
+		if b, err := req.GetBody(); err == nil {
+			if n, cerr := io.Copy(io.Discard, b); cerr == nil {
+				bodyLen = int(n)
+			}
+			_ = b.Close()
+		}
+	}
+	out := map[string]any{
+		"dry_run":    true,
+		"sent":       false,
+		"request":    map[string]any{"method": req.Method, "url": redacted},
+		"headers":    hdr,
+		"body_bytes": bodyLen,
+		"max_bytes":  maxBytes,
+		"note":       "--dry-run 只计算请求、不发网络；去掉该 flag 才会真的调用（凭据值一律不回显）",
+	}
+	if ct := req.Header.Get("Content-Type"); ct != "" {
+		out["content_type"] = ct
+	}
+	return out
+}
+
 // buildRequest 把能力入参拼成 *http.Request，同时返回**脱敏后**的 URL 供结果回显。
 func (in *instance) buildRequest(ctx context.Context, method string, params map[string]any) (*http.Request, string, error) {
 	path, _ := params["path"].(string)
@@ -890,6 +938,20 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	// 不再按方法名静默丢弃 —— "驱动支持什么就发什么"。
 	var body io.Reader
 	bodyText, _ := params["body"].(string)
+	if bodyText == "-" {
+		// `--body -` 读标准输入（curl/-F - 的老约定）：管道里的大 JSON 不用先落盘再
+		// 拼成一行，agent 侧也少一次转义。上限 16 MiB，超了报错而不是截断发送——
+		// 发半截 JSON 换成"对端 400"更难查（ADR-088 同一条口径）。
+		raw, rerr := io.ReadAll(io.LimitReader(os.Stdin, stdinBodyLimit+1))
+		if rerr != nil {
+			return nil, "", types.E(types.ErrBadArgument, "读标准输入失败: "+rerr.Error())
+		}
+		if len(raw) > stdinBodyLimit {
+			return nil, "", types.E(types.ErrBadArgument, fmt.Sprintf(
+				"--body - 读到的标准输入超过 %d 字节上限（不在 stdin 里发大文件，用 --body 路径外的办法）", stdinBodyLimit))
+		}
+		bodyText = string(raw)
+	}
 	if bodyText != "" {
 		body = strings.NewReader(bodyText)
 	}
