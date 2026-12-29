@@ -116,3 +116,29 @@ func TestNameAndKebab(t *testing.T) {
 		t.Fatalf("Kebab = %q", got)
 	}
 }
+
+// TestYAMLDescriptionOmittedWhenEmpty（ADR-136）：没有 summary、没有废弃标记的 spec，
+// 生成的声明必须与 0.7.0 之前**逐字相同**——"optional 字段不影响既有字节"是这份
+// 手写 YAML 的核心承诺（否则每次加字段，所有用户手上的 capabilities 文件都得重生成）。
+func TestYAMLDescriptionOmittedWhenEmpty(t *testing.T) {
+	d := sample()
+	for _, line := range strings.Split(d.YAML(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "description:") ||
+			strings.HasPrefix(strings.TrimSpace(line), "deprecated:") {
+			t.Fatalf("空元数据不该出现在 YAML 里: %q", line)
+		}
+	}
+
+	// 有值时必须出现，且 description 是 JSON 字符串（YAML 的双引号标量，转义安全）。
+	c := d.Capabilities[d.Names()[0]]
+	c.Description = "含 \"引号\" 与\n换行"
+	c.Deprecated = true
+	d.Capabilities[d.Names()[0]] = c
+	y := d.YAML()
+	if !strings.Contains(y, `description: "含 \"引号\" 与\n换行"`) {
+		t.Fatalf("description 未按 JSON 字符串输出: %s", y)
+	}
+	if !strings.Contains(y, "deprecated: true") {
+		t.Fatalf("deprecated 未输出: %s", y)
+	}
+}

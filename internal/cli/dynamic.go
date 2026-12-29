@@ -49,6 +49,11 @@ type capabilitySpec struct {
 	write      bool
 	writeKnown bool
 
+	// desc / deprecated 是能力的**展示元数据**（ADR-136）：来自实例级声明的
+	// `description:` 与 `deprecated:`，只影响 help 与自省，不参与任何判定。
+	desc       string
+	deprecated bool
+
 	// boundaries 是插件声明的声明式边界列表（ADR-043，ADR-045 起支持一条能力
 	// 声明多个边界参数）。宿主只实现机制（pathroot 归一化 + 越界判定），边界
 	// 参数名归插件——宿主不再出现 `if kind == "file"`。
@@ -144,6 +149,9 @@ func newCapSpecFromDecl(kind, capName, pluginRef string, decl config.CapabilityD
 			spec.output = raw
 		}
 	}
+	// 展示元数据：有就说，没有就空——不替插件编说明。
+	spec.desc = decl.Description
+	spec.deprecated = decl.Deprecated
 	// 声明了 write 就是显式分类（writeKnown=true）；没声明则沿用后缀启发式（ADR-043）。
 	// 注意：这里**不能**把"没写 write: true"当成 writeKnown——那会让一个只声明了
 	// 部分能力的实例把兄弟插件的写分类一起改成"已知且非写"。
@@ -707,7 +715,7 @@ func (spec *capabilitySpec) command() *cobra.Command {
 		// 能力名是**声明键**（保持 snake，与 config/manifest 同一写法），命令名是**人按的**，
 		// 两者用同一条替换规则（_ → -）关联，不再有第二套命名约定。
 		Use:   flagName(spec.name),
-		Short: spec.capability,
+		Short: spec.short(),
 		// 能力命令的入参全部是 flag（ADR-041 由 schema 推导）。多余的位置参数
 		// 一律拒绝，且必须说清"这是多给的位置参数"——用 cobra.NoArgs 会报成
 		// `unknown command`，把"多写了一个词"说成"命令名拼错"（ADR-110 D-12）。
@@ -727,6 +735,22 @@ func (spec *capabilitySpec) command() *cobra.Command {
 		addFlag(cmd, flagName(name), spec.annotateProp(name, prop))
 	}
 	return cmd
+}
+
+// short 是命令在 help 里的一行说明（ADR-136）。
+//
+// 有 description 就用它（spec 派生能力在此之前只有 `http.get_pet_by_id` 这种"能力名复读"，
+// 相当于没说明）；废弃能力在最前面加标记——放在最前面是为了让 `--help` 的一列 Short
+// 对齐时一眼扫出来，而不是藏在句尾。
+func (spec *capabilitySpec) short() string {
+	s := spec.capability
+	if spec.desc != "" {
+		s = spec.desc
+	}
+	if spec.deprecated {
+		s = "【已废弃】" + s
+	}
+	return s
 }
 
 // annotateProp 为"只有部分兄弟插件声明"的入参补一句归属说明（ADR-117）。

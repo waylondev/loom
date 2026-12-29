@@ -154,6 +154,18 @@ L() { "$BIN" --home "$WORK" "$@"; }
 # 每次调用都显式带实例：loom 从不猜实例（哪怕本 kind 只有一个），所以脚本也不许省。
 LP() { "$BIN" --home "$WORK" "$@" --instance pets; }
 
+# 3.0a 展示元数据（ADR-136）：help 的一列说明来自 spec 的 summary，而不是能力名复读
+if L http --help 2>&1 | grep -q '列出宠物'; then
+  ok "3.0a 命令 Short 带 spec 的 summary（ADR-136）" "列出宠物"
+else
+  bad "3.0a 命令 Short 带 spec 的 summary（ADR-136）" "help 里没有 summary"
+fi
+if L schema http.list_pets 2>&1 | grep -q '"description":"列出宠物"'; then
+  ok "3.0b loom schema 也带 description" ""
+else
+  bad "3.0b loom schema 也带 description" "schema 里没有 description"
+fi
+
 if L http list-pets --help 2>&1 | grep -q -- '--limit'; then
   ok "3.1 命令树含 spec 派生的 flag" "--limit"
 else

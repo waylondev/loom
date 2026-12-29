@@ -171,7 +171,7 @@ func (si *specIndex) buildOp(doc map[string]any, method, rawPath string, pathPar
 		Leaf:    leaf,
 		Method:  strings.ToUpper(method),
 		Path:    rawPath,
-		Summary: firstLine(str(node["summary"])),
+		Summary: opTitle(node),
 	}
 	if d, _ := node["deprecated"].(bool); d {
 		op.Deprecated = true
@@ -333,6 +333,15 @@ func (si *specIndex) params(doc map[string]any, raw any) ([]opParam, error) {
 		}
 		if d, _ := node["description"].(string); d != "" && p.Schema["description"] == nil {
 			p.Schema["description"] = firstLine(d)
+		}
+		if truthy(node["deprecated"]) {
+			// 参数级废弃同样照实标注：spec 里同时留着 oldName 与 newName 时，
+			// 不标注 agent 就会一直用老的那个。
+			if prev, _ := p.Schema["description"].(string); prev != "" {
+				p.Schema["description"] = "【已废弃】" + prev
+			} else {
+				p.Schema["description"] = "【已废弃】（spec 标记该参数为 deprecated）"
+			}
 		}
 		if renamed {
 			note := "原参数名 " + wire + "（与通用请求修饰 --" + strings.ReplaceAll(strings.TrimPrefix(flag, "p_"), "_", "-") +

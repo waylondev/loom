@@ -3337,3 +3337,31 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **一条教训**：`--dry-run` 第一版通过"结果里有 `dry_run:true`"的断言我以为是好的，实际对 spec 派生能力
   **一次都没生效**——因为断言只看形状不看"对端有没有被打到"。凡是"不该发生的事"，断言必须落在观察点上
   （计数、时间、字节），不能落在返回值上。
+
+### ADR-136 能力声明带上"人话"与废弃标记：description / deprecated（`http:raw` 0.7.0，2026-12-30）
+
+- **问题**：spec 派生的命令在 `--help` 里只有 `http.add_pet` 这种"能力名复读"，agent 与人都没有
+  一句可读的说明；spec 里明写着 `deprecated: true` 的 operation 与参数也被无声吞掉——调用方在
+  一个正在退役的接口上建立工作流，而 loom 什么都没说。两者都是**事实已在上游、只是没搬过来**。
+- **决策**：声明形状加两个可选键——`description`（一句话人话）与 `deprecated`（布尔事实），
+  链路是「spec 的 summary/description 首行 + deprecated → 插件声明 → 宿主 config 的
+  `capabilities:` → 命令 Short 与 `loom schema`」。宿主侧只多一个展示字段，判定逻辑一行没动。
+- **依据**：这两个字段是**协议无关**的（OpenAPI 与 gRPC 都有"说明"和"废弃"的概念），所以放进
+  `sdk/declare` 与宿主不违反"宿主不认识协议"——宿主仍然不知道 operation、method、path 是什么。
+  `description` 只在真有时输出，因此**没有 summary 的 spec 生成字节与之前逐字相同**（"同形"
+  这件事还得由字节证明，不能靠"我加了 omitempty"的口头承诺）。
+- **被否**：(a) 把 `deprecated` 做成"隐藏该命令"——隐藏等于替调用方做取舍，且会让已写在脚本里的
+  调用突然变成"未知命令"（报错点离原因更远）；(b) 只在 `--help` 里标注、不进 `loom schema`——
+  程序化选能力的一侧就会漏掉这条事实，两处不一致比没有更糟；(c) 让宿主从 spec 里取 summary——
+  宿主将被迫认识 OpenAPI（零号原则）；(d) 把 description 截断的责任放宿主——那需要宿主猜
+  "一行能放多少字"，这是排版知识，属于输出侧。
+- **影响面**：`sdk/declare`（`Capability.Description/Deprecated` + YAML 两行可选输出）、
+  `internal/config`（`CapabilityDecl` 两个可选项）、`internal/cli`（`capabilitySpec.short()`、
+  `serviceSchema` 的 `description`/`deprecated`）、`plugins/http`（`opTitle()` 取 summary→description
+  首行、截 120 字符；参数级 deprecated 标在该 flag 的说明开头）。`deprecated` 只标注、不阻断。
+- **回归**：`TestDeclarationCarriesDescriptionAndDeprecated`（三种情形：有 summary / 只有 description /
+  operation 与参数各自 deprecated）、`TestDeclaredCapDescriptionReachesHelpAndSchema`（Short、
+  cobra 命令、schema 三处一致）、`TestYAMLDescriptionOmittedWhenEmpty`（空元数据不影响既有字节）；
+  `acceptance-http-openapi.sh` 3.0a/3.0b（32 → **34** 条）。
+- **真实读数**：petstore3 的 19 个命令在 `loom http --help` 里从此是
+  `add-pet  Add a new pet to the store.` 这样的人话；Jira Cloud 的 631 个命令同理。

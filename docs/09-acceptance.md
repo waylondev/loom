@@ -3966,3 +3966,18 @@ ADR-135：**不该发生的事，断言要落在观察点上**。
 **如实记录的边界**：`--dry-run` 只回答"将要发什么"，不校验对端是否接受（不做本地 schema 二次校验）；
 `--body -` 上限 16 MiB 是拍死值，没有 `--max-body` 之类的配套旋钮（真要大文件，那不是 CLI 的活）；
 `deprecated` 标注仍缺（`sdk/declare.Capability` 没有该字段，改动面在 SDK 而非 http 插件，留待需要时做）。
+
+### 8.103 0.7.0：声明带上人话与废弃标记（ADR-136，2026-12-30，云主机 + 真实 spec）
+
+| # | 场景 | 读数 |
+|---|---|---|
+| 1 | petstore3（19 命令）`loom http --help` | 首列不再全是能力名：`add-pet  Add a new pet to the store.`、`get-pet-by-id  Find pet by ID.` |
+| 2 | `loom schema http.get_pet_by_id` | 结果里多 `"description":"Find pet by ID."`（自省与 help 同源，不出现"一边有一边没有"） |
+| 3 | 只有 `description`、没有 `summary` 的 operation | 标题取首行，第二行不进标题（`opTitle`） |
+| 4 | `deprecated: true` 的 operation | 声明 `deprecated: true`，help 里 `【已废弃】…`，**仍可调用**（不隐藏） |
+| 5 | 参数级 `deprecated` | 该 flag 的说明以 `【已废弃】` 开头，同能力其它 flag 不受影响 |
+| 6 | 无 summary 的 spec | 生成的 YAML 与 0.7.0 之前逐字相同（没有 `description:` / `deprecated:` 行） |
+| 7 | 门禁 | `acceptance-http-openapi.sh` 3.0a/3.0b 新增（32 → **34 PASS**）；`go test ./...`（宿主 10 包 + 13 插件模块）、`./sdk/declare` 全绿 |
+
+**边界**：`description` 来自 spec 原文，不做翻译、不重写（翻译属于呈现层）；截断到 120 字符时
+明确以 `…` 收尾；gRPC 反射通常拿不到注释，所以 `grpc:raw` 这段留空——**不编说明**。

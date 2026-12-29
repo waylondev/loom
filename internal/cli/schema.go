@@ -290,6 +290,14 @@ func serviceSchema(name string, insts []map[string]any, spec *capabilitySpec) ma
 	if len(ci.req) > 0 {
 		sch["required"] = ci.req
 	}
+	// 展示元数据（ADR-136）：自省视图是 agent 的**目录**，废弃标注必须在这里也出现，
+	// 否则"用 --help 能看到、用 loom schema 看不到"会让程序化选能力的一侧漏掉这条事实。
+	if spec.desc != "" {
+		sch["description"] = spec.desc
+	}
+	if spec.deprecated {
+		sch["deprecated"] = true
+	}
 	// output：插件自述（ADR-041）。缺省 → 省略 output（仍合法 draft-07）。
 	if len(ci.output) > 0 {
 		var out map[string]any

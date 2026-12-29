@@ -27,6 +27,13 @@ import (
 type Capability struct {
 	Input  map[string]any `json:"input,omitempty"`
 	Output map[string]any `json:"output,omitempty"`
+	// Description 是这条能力的**人话**（OpenAPI 的 summary / gRPC 的 leading comment）。
+	// 它进宿主 help 的 Short——spec 派生出的上千个命令在此之前都只有 flag 没有说明，
+	// agent 只能靠命令名猜（ADR-136）。协议知识仍留在插件里：SDK 只搬运字符串。
+	Description string `json:"description,omitempty"`
+	// Deprecated 是"官方已标记废弃"的事实（OpenAPI 的 deprecated / gRPC 的 option）。
+	// 不隐藏该能力——隐藏等于替调用方做取舍；只在 help 与自省里写明，让选择成为有信息的选择。
+	Deprecated bool `json:"deprecated,omitempty"`
 	// Write 是审计分类（ADR-043）。协议自身没有读写动词时必须**显式**写出来，
 	// 让"为什么这条算写"成为可 review 的事实，而不是读代码才知道。
 	Write bool `json:"write,omitempty"`
@@ -76,6 +83,15 @@ func (d Declaration) YAML() string {
 		in, _ := json.Marshal(c.Input)
 		out, _ := json.Marshal(c.Output)
 		fmt.Fprintf(&b, "  %s:\n    input: %s\n    output: %s\n    write: %t\n", n, in, out, c.Write)
+		// 只在真有时才多写两行：没有 summary 的 spec 输出字节与 0.7.0 之前**逐字相同**
+		// （"同形"这件事还得由字节证明）。description 用 JSON 字符串，YAML 里是合法的双引号标量。
+		if c.Description != "" {
+			dj, _ := json.Marshal(c.Description)
+			fmt.Fprintf(&b, "    description: %s\n", dj)
+		}
+		if c.Deprecated {
+			b.WriteString("    deprecated: true\n")
+		}
 	}
 	return b.String()
 }

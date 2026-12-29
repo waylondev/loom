@@ -126,6 +126,14 @@ type CapabilityDecl struct {
 	// Write 声明该能力走写路径（写审计触发点②，与 manifest 的 write_capabilities 同义）。
 	// 不写 → 走能力名后缀启发式（ADR-043 的兼容期口径）。
 	Write bool `yaml:"write,omitempty"`
+
+	// Description 是这条能力的一句话说明（ADR-136）。它只进 help 与 `loom schema`，
+	// 不参与任何判定——宿主"不认识协议"的边界不因多一个展示字段而松动。
+	Description string `yaml:"description,omitempty"`
+
+	// Deprecated 表示上游（spec / 描述符）已把该能力标为废弃。宿主不隐藏它：
+	// 隐藏等于替调用方做取舍；标注让"我还该不该用"成为有信息的选择。
+	Deprecated bool `yaml:"deprecated,omitempty"`
 }
 
 // Load 读取并解析 config 文件。

@@ -233,6 +233,20 @@ func cookieBadChar(s string) rune {
 
 func str(v any) string { s, _ := v.(string); return s }
 
+// opTitle 取一条 operation 的"人话标题"（ADR-136）：summary 优先；大量 spec（尤其
+// Swagger 2）只有 description，那时取首行。截到 120 个字符——help 里一行说明要能占
+// 一行，超长文本会把 flag 列冲散。
+func opTitle(node map[string]any) string {
+	s := firstLine(str(node["summary"]))
+	if s == "" {
+		s = firstLine(str(node["description"]))
+	}
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120]) + "…"
+	}
+	return s
+}
+
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return strings.TrimSpace(s[:i])

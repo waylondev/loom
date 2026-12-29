@@ -25,6 +25,12 @@
   `status`/`body`/`encoding`/`size`/`truncated`/`bytes_total` 降为 properties——JSON Schema 的
   `required` 表达不了"二选一必给"，硬钉下去会让每次 `--dry-run` 都吐一串"result 缺少 required 键"
   的假警报。代价是这些键的"必给"从机检退到人读，写在 schema 的 `description` 里。
+- **声明带上人话与废弃标记（ADR-136，`http:raw` 0.7.0）**：`sdk/declare.Capability` 加两个可选键
+  `description`（spec 的 summary，没有则取 description 首行，截 120 字符）与 `deprecated`；
+  宿主把它们送进命令 `Short` 与 `loom schema`，废弃能力在 help 里以 `【已废弃】` 开头、仍可调用
+  （不隐藏等于不替调用方做取舍）。参数级 `deprecated` 标在该 flag 的说明里。宿主只多一个展示字段，
+  判定逻辑零改动；没有 summary 的 spec 生成字节与之前**逐字相同**。
+  效果：petstore3 的 19 个命令、Jira Cloud 的 631 个命令在 `--help` 里从"能力名复读"变成人话。
 - **一条真实教训**：`--dry-run` 第一版对 spec 派生能力**不生效**——`buildSpecRequest` 重新构造了一个
   `params` map，把通用修饰漏掉了，flag 被静默吞掉，而吞掉的正是"别发网络"这个意图。修好后补了
   观察型断言（对端计数为 0），而不是断言"结果里有个 true"。

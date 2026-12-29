@@ -121,6 +121,10 @@ func (si *specIndex) declare() (declaration, error) {
 			Output: outSchema,
 			// 写分类：GET/HEAD/OPTIONS 是读；其余按写（审计分类，不是授权）。
 			Write: op.Method != "GET" && op.Method != "HEAD" && op.Method != "OPTIONS",
+			// 人话与废弃标记（ADR-136）：spec 里写着，就照搬给宿主——spec 派生的一千多个
+			// 命令在此之前在 help 里只是"能力名复读"，agent 只能靠名字猜用途。
+			Description: op.Summary,
+			Deprecated:  op.Deprecated,
 		}
 	}
 	return d, nil
