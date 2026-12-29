@@ -91,7 +91,10 @@ func newSchemaCmd() *cobra.Command {
 						fmt.Sprintf("unknown capability %q（可用能力见 expected.commands）", svc),
 						envelope.ExitBadArgs, time.Since(start).Milliseconds())
 					hint := fmt.Sprintf("%s 不是本机已配置的能力；可用能力见 expected.commands", svc)
-					expected := map[string]any{"given": svc, "commands": names}
+					var expected map[string]any
+					var tail string
+					expected, tail, _ = withCommandList(map[string]any{"given": svc}, names, "")
+					hint += tail
 					if best, ok := nearestMatch(svc, names); ok {
 						hint = fmt.Sprintf("%s 不是本机已配置的能力；最接近的是 %s", svc, best)
 						expected["command"] = best

@@ -3373,3 +3373,24 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   东西的两个存放位置，规则不一致等于只抓住一半）。
 - **真实读数**：petstore3 的 19 个命令在 `loom http --help` 里从此是
   `add-pet  Add a new pet to the store.` 这样的人话；Jira Cloud 的 631 个命令同理。
+
+### ADR-137 候选清单要截断，但必须如实标注（宿主 0.7.0，2026-12-30）
+
+- **问题**：一个拼错的命令名会把 `expected.commands` 的全量清单塞进信封。1307 条能力的
+  GitHub 实例上，`loom http qery` 的信封是 **48 KB**——agent 的上下文被一个拼写错误占满；
+  `loom schema http` 的同类错误是 56 KB。清单的用途只是"指出最接近的那几个"，不是"证明我全都知道"。
+- **决策**：`expected.commands` 只列前 **40** 个，同时给 `commands_total`（真实总数）与
+  `commands_truncated:true`；**message 与 hint 两处都截**（只截 hint 等于省下来的字节从 message
+  漏回来），并在两处都指路"完整清单见 `<命令> --help`"。`nearestMatch`/`uniquePrefix` 仍在**全量**
+  名字上算——截断的是展示，不是推断。
+- **依据**：I4 保真——截断必须自述（与 `--max-bytes` 的 `truncated` 同一条口径：调用方要能
+  分辨"只有 40 个候选"和"候选有 1317 个、这里只列了 40 个"）。40 这个数字是排版判断，
+  不是协议知识：一行提示里 agent 真会读的候选不超过这个量级，多了等于没给。
+- **被否**：(a) 继续给全量——真实复现是 48 KB/56 KB，且随 spec 规模线性增长；(b) 只给"最接近的
+  一个"——`qery` 这类拼写能命中，但 `exec` 这种"同义词幻觉"就没有任何候选可看（ADR-109 的
+  原始诉求）；(c) 按 kind 分组输出——分组要靠猜业务方怎么分，ADR-134 已同理由否过。
+- **影响面**：`internal/cli`（`capNames` / `withCommandList` / `verbMessage` / `applyVerbHint` /
+  `schema.go` 的 unknown-capability 分支），宿主 0.7.0；无配置或声明格式变化。
+- **回归**：`TestCapNamesTruncatesAndReportsTotal`、`TestApplyVerbHintTruncatesBothHintAndMessage`
+  （200 个子命令下 message < 4 KB 且带完整清单入口）；实测 1307 能力实例上 `loom http qery`
+  48 KB → **3.7 KB**、`loom schema http` 56 KB → **2.1 KB**。

@@ -363,11 +363,20 @@ func attachGroupRunE(c *cobra.Command) {
 }
 
 // verbMessage 是"子命令/能力名不存在"的根因文案（message 与 hint 同源，ADR-109）。
+//
+// message 里的清单同样受 commandListLimit 约束（ADR-137）：hint 截了而 message 没截，
+// 等于"信封里省下的字节"又原样从另一处漏回来——一个拼错的命令名不该自带 48 KB。
 func verbMessage(c *cobra.Command, given string) string {
 	names := childNames(c)
 	avail := "（本层没有可用子命令）"
 	if len(names) > 0 {
-		avail = fmt.Sprintf("（可用: %s）", strings.Join(names, " "))
+		list, total, trunc := capNames(names)
+		if trunc {
+			avail = fmt.Sprintf("（可用: %s … 共 %d 个，完整清单见 %s --help）",
+				strings.Join(list, " "), total, c.CommandPath())
+		} else {
+			avail = fmt.Sprintf("（可用: %s）", strings.Join(list, " "))
+		}
 	}
 	return fmt.Sprintf("unknown command %q for %q%s", given, c.CommandPath(), avail)
 }
@@ -389,6 +398,36 @@ func childNames(c *cobra.Command) []string {
 //
 // 两条纯结构规则，不维护别名表——命令树就是能力名（db.query → `loom db query`）：
 // 编辑距离最近（`qery` → `query`）；唯一前缀（`q` → `query`）。
+// commandListLimit 是 expected.commands 的条数上限（ADR-137）。
+//
+// 一份 GitHub 官方 spec 能长出 1307 条命令，把它们全塞进**一个写错名字的错误信封**里
+// 就是 56 KB——agent 的上下文被一个拼写错误占满。候选清单的用途是"指出最接近的那几个"，
+// 不是"证明我全都知道"，所以只列前 40 个，并给出 commands_total 与完整清单的入口。
+const commandListLimit = 40
+
+// capNames 截断候选清单并回报总数（commands_total / commands_truncated）。
+//
+// 截断是**如实标注**的截断：总数与"被截了"都在信封里，调用方不会把 40 当成全部。
+func capNames(names []string) ([]string, int, bool) {
+	if len(names) <= commandListLimit {
+		return names, len(names), false
+	}
+	return names[:commandListLimit], len(names), true
+}
+
+// withCommandList 把（可能被截断的）候选清单写进 expected，并在截断时改 hint 尾巴。
+func withCommandList(expected map[string]any, names []string, tail string) (map[string]any, string, bool) {
+	list, total, trunc := capNames(names)
+	expected["commands"] = list
+	if trunc {
+		expected["commands_total"] = total
+		expected["commands_truncated"] = true
+		tail = fmt.Sprintf("；expected.commands 只列前 %d 个（共 %d 个，见 commands_total），完整清单用 <命令> --help",
+			commandListLimit, total)
+	}
+	return expected, tail, trunc
+}
+
 func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
 	names := childNames(c)
 	// 没有子命令可列时，"不是子命令"这句话本身就是错的（叶子上给位置参数、或
@@ -406,17 +445,19 @@ func applyVerbHint(c *cobra.Command, given string, env *envelope.Envelope) {
 	}
 
 	if best, ok := nearestMatch(given, names); ok {
-		env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；最接近的是 %s", given, where, best),
-			map[string]any{"given": given, "command": best, "commands": names})
+		exp, _, _ := withCommandList(map[string]any{"given": given, "command": best}, names, "")
+		hint := fmt.Sprintf("%s 不是 %s 下的子命令；最接近的是 %s", given, where, best)
+		env.WithHint(hint, exp)
 		return
 	}
 	if uniq := uniquePrefix(given, names); uniq != "" {
-		env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；你是不是指 %s（唯一前缀匹配）", given, where, uniq),
-			map[string]any{"given": given, "command": uniq, "commands": names})
+		exp, _, _ := withCommandList(map[string]any{"given": given, "command": uniq}, names, "")
+		hint := fmt.Sprintf("%s 不是 %s 下的子命令；你是不是指 %s（唯一前缀匹配）", given, where, uniq)
+		env.WithHint(hint, exp)
 		return
 	}
-	env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；可用子命令见 expected.commands", given, where),
-		map[string]any{"given": given, "commands": names})
+	exp, tail, _ := withCommandList(map[string]any{"given": given}, names, "")
+	env.WithHint(fmt.Sprintf("%s 不是 %s 下的子命令；可用子命令见 expected.commands%s", given, where, tail), exp)
 }
 
 // unknownVerb 在参数序列里找出"第一个无法匹配命令树的词"。

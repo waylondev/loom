@@ -43,6 +43,10 @@
 - **一条真实教训**：`--dry-run` 第一版对 spec 派生能力**不生效**——`buildSpecRequest` 重新构造了一个
   `params` map，把通用修饰漏掉了，flag 被静默吞掉，而吞掉的正是"别发网络"这个意图。修好后补了
   观察型断言（对端计数为 0），而不是断言"结果里有个 true"。
+- **候选清单截断且自述（ADR-137，宿主 0.7.0）**：`expected.commands` 只列前 40 个并给
+  `commands_total` / `commands_truncated`，message 与 hint 两处都截——1307 能力实例上
+  `loom http qery` 的信封从 48 KB 降到 3.7 KB，`loom schema http` 从 56 KB 降到 2.1 KB。
+  最近匹配/唯一前缀仍在全量名单上算（截断只影响展示）。
 - **门禁**：`scripts/acceptance-http.sh` 14 → **18 条断言**（5A.1–5A.4：`--dry-run` 自述 `sent:false`、
   不带响应体、凭据不回显、`--body -` 原样上送）；`plugins/http` 0.6.0 → **0.7.0**。
 

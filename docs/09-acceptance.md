@@ -3991,3 +3991,12 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 
 **边界**：`description` 来自 spec 原文，不做翻译、不重写（翻译属于呈现层）；截断到 120 字符时
 明确以 `…` 收尾；gRPC 反射通常拿不到注释，所以 `grpc:raw` 这段留空——**不编说明**。
+
+### 8.104 0.7.0：候选清单截断且自述（ADR-137，2026-12-30，云主机 + 1307 能力实例）
+
+| # | 场景 | 读数 |
+|---|---|---|
+| 1 | GitHub spec（1307 能力）实例上 `loom http qery` | 信封 **48 KB → 3.7 KB**；`message` 只列前 40 个 + `共 1309 个，完整清单见 loom http --help`；`expected.commands_total=1309`、`commands_truncated=true` |
+| 2 | 同实例 `loom schema http`（未知能力名） | **56 KB → 2.1 KB**；hint 指路 `--help`，`commands` 40 条 + `commands_total=1317` |
+| 3 | 小实例（petstore 19 能力）`loom http qery` | 不标截断：`commands` 全量 19 条、无 `commands_total`/`commands_truncated`（"没截断"不该多出两个字段） |
+| 4 | 最近匹配 | `qery` 仍指到最接近的名字（推断跑在全量名单上，截断只影响展示） |

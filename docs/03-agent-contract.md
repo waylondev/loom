@@ -232,7 +232,7 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
 | 场景 | code | `hint` | `expected` |
 | --- | --- | --- | --- |
 | flag 名写错（含下划线代替连字符） | `BAD_ARGUMENT` | 指向最接近的合法 flag | `{"given":"--max_rows","flag":"--max-rows"}`；无近似时给 `{"given":…,"flags":[…]}` |
-| 能力名写错 | `BAD_ARGUMENT` | 指向最近/唯一前缀命中的能力；都不中时给全量清单 | `{"given":"qery","command":"query","commands":["query","schema","write"]}` |
+| 能力名写错 | `BAD_ARGUMENT` | 指向最近/唯一前缀命中的能力；都不中时给候选清单（前 40 个 + `commands_total` / `commands_truncated`，ADR-137） | `{"given":"qery","command":"query","commands":["query","schema","write"]}` |
 | 实例名拼错 | `UNKNOWN_INSTANCE` | 指向最近实例 + 全量清单 | `{"given":"ape","instance":"app","instances":["app","beta",…]}` |
 
 约定：
