@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -128,5 +129,38 @@ func TestBodyDashTooLargeFails(t *testing.T) {
 	}
 	if pe := types.FromError(err); pe.Code != types.ErrBadArgument {
 		t.Fatalf("应为 BAD_ARGUMENT，实际 %s（%s）", pe.Code, pe.Message)
+	}
+}
+
+// TestDryRunSkipsCredentialFetch：oauth2 令牌与 Jenkins crumb 都是**真网络往返**。
+// 若 --dry-run 先 build 再截住，它在 oauth2 实例上仍会打 token_url——"不发网络"就成了
+// 一句谎话。这里让 token_url 指向同一个计数服务端，断言它一次都没被碰。
+func TestDryRunSkipsCredentialFetch(t *testing.T) {
+	var hit int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit++ }))
+	t.Cleanup(srv.Close)
+
+	in, err := newInstance(types.ConnConfig{Params: map[string]string{
+		"base_url":      srv.URL,
+		"auth":          "oauth2",
+		"token_url":     srv.URL + "/token",
+		"client_id":     "cid",
+		"client_secret": "csecret",
+	}})
+	if err != nil {
+		t.Fatalf("newInstance: %v", err)
+	}
+
+	res, err := in.do(context.Background(), "GET", map[string]any{"path": "/x", "dry_run": true})
+	if err != nil {
+		t.Fatalf("dry_run: %v", err)
+	}
+	if hit != 0 {
+		t.Fatalf("--dry-run 仍发了网络：对端被打了 %d 次", hit)
+	}
+	m := res.(map[string]any)
+	sk, ok := m["credentials_skipped"].([]string)
+	if !ok || len(sk) == 0 {
+		t.Fatalf("必须写明凭据前置往返被跳过: %v", m["credentials_skipped"])
 	}
 }

@@ -3334,6 +3334,10 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   `BAD_ARGUMENT` 且不发出）；`acceptance-http.sh` 5A.1–5A.4（14 → 18 条）；petstore3 / httpbin 真调
   （`--dry-run` 回 URL 而 `--headers '{"Authorization":…}'` 只回 `***`；`printf … | --body -` 被 httpbin
   原样回显）。
+- **同型问题的第二处（同 ADR-135）**：`--dry-run` 第一版是"先 build 再截住"，而 `buildRequest` 里
+  oauth2 会去打 `token_url`、Jenkins 会去取 CSRF crumb——两处都是**真网络往返**，于是"不发网络"在
+  oauth2 实例上是一句谎话。现改为把 `dry` 传进 `buildRequest`：跳过这两处，并把跳过了什么写进
+  `result.credentials_skipped`（不写会被误读成"这个实例没配认证"）。
 - **一条教训**：`--dry-run` 第一版通过"结果里有 `dry_run:true`"的断言我以为是好的，实际对 spec 派生能力
   **一次都没生效**——因为断言只看形状不看"对端有没有被打到"。凡是"不该发生的事"，断言必须落在观察点上
   （计数、时间、字节），不能落在返回值上。

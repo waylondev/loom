@@ -31,6 +31,9 @@
   （不隐藏等于不替调用方做取舍）。参数级 `deprecated` 标在该 flag 的说明里。宿主只多一个展示字段，
   判定逻辑零改动；没有 summary 的 spec 生成字节与之前**逐字相同**。
   效果：petstore3 的 19 个命令、Jira Cloud 的 631 个命令在 `--help` 里从"能力名复读"变成人话。
+- **`--dry-run` 也不许取凭据**：oauth2 令牌与 Jenkins crumb 都是真网络往返——第一版"先 build 再截住"
+  在 oauth2 实例上仍会打 `token_url`。现把 `dry` 传进 `buildRequest`，跳过这两处并把跳过的内容写进
+  `result.credentials_skipped`（不写会被误读成"没配认证"）。
 - **一条真实教训**：`--dry-run` 第一版对 spec 派生能力**不生效**——`buildSpecRequest` 重新构造了一个
   `params` map，把通用修饰漏掉了，flag 被静默吞掉，而吞掉的正是"别发网络"这个意图。修好后补了
   观察型断言（对端计数为 0），而不是断言"结果里有个 true"。

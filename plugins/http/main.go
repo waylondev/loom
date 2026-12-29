@@ -88,7 +88,8 @@ var httpOutputSchema = json.RawMessage(`{
     "body_bytes": {"type": "integer", "description": "--dry-run 时：将要发送的请求体的字节数"},
     "max_bytes": {"type": "integer", "description": "--dry-run 时：本次生效的响应读取上限"},
     "content_type": {"type": "string", "description": "--dry-run 时：将要发送的 Content-Type（没设则缺省）"},
-    "note": {"type": "string", "description": "--dry-run 时：一句话说明这次只算请求、不发网络"}
+    "note": {"type": "string", "description": "--dry-run 时：一句话说明这次只算请求、不发网络"},
+    "credentials_skipped": {"type": "array", "description": "--dry-run 时：为不发网络而**没做**的凭据前置往返（oauth2 令牌 / Jenkins crumb）；空则省略", "items": {"type": "string"}}
   },
   "required": ["request"],
   "description": "两种态共用一个形状：响应态给 status/headers/body/encoding/size/truncated/bytes_total（这些键在响应态**一定**存在），--dry-run 态只给 request 与 dry_run/sent/body_bytes 等预演字段。为什么 required 只钉 request：JSON Schema 的 required 无法表达「必给其中之一」，把响应态独有的键也钉成 required 会让每次 --dry-run 都报「缺键」；形状与语义靠 properties 的 description 说清（ADR-135）"

@@ -629,7 +629,7 @@ func TestPathFragmentRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := &instance{base: u}
-	if _, _, err := in.buildRequest(context.Background(), "GET", map[string]any{"path": "/a#frag"}); err == nil {
+	if _, _, _, err := in.buildRequest(context.Background(), "GET", map[string]any{"path": "/a#frag"}, false); err == nil {
 		t.Fatal("fragment 永远不会发给服务端，必须拒绝而不是静默丢弃")
 	}
 }

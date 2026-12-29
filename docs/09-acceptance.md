@@ -3954,7 +3954,8 @@ ADR-134（k8s 的 `path` 在 query 与 path 两处同名 → 588 条 path 全废
 | 3 | `printf '{"from":"stdin","n":7}' \| http send --method POST --path /echo --body -` | `ok:true`，对端 echo 回 `{"marker":"loom-http-echo",…,"json":{"from":"stdin","n":7}}`；`Content-Type: application/json` 仍按缺省补上 |
 | 4 | petstore3 `get-pet-by-id --pet-id 4 --dry-run`（spec 派生，通用修饰 + 具名参数） | `ok:true`，`request.url=https://petstore3.swagger.io/api/v3/pet/4`、`sent=false`、**warnings 为空**（出参两态化后不再报"缺少 required 键"） |
 | 5 | 同上不带 `--dry-run` | `status=404`、`body=Pet not found` 原文——dry-run 那次确实没打对端（否则这里会看到缓存或第二个请求痕迹） |
-| 6 | `go test ./plugins/http` | 4 条新断言全绿：对端计数为 0、凭据 `***`、stdin 逐字节一致（4125 B）、超 `stdinBodyLimit` 时 `BAD_ARGUMENT` 且请求未发出 |
+| 6 | oauth2 实例（`token_url` 指向计数服务端）跑 `--dry-run` | `ok:true`、对端计数 **0**（令牌没取）、`result.credentials_skipped` 写明跳过了 oauth2 令牌；不带 `--dry-run` 时才取令牌 |
+| 7 | `go test ./plugins/http` | 4 条新断言全绿：对端计数为 0、凭据 `***`、stdin 逐字节一致（4125 B）、超 `stdinBodyLimit` 时 `BAD_ARGUMENT` 且请求未发出 |
 
 **门禁**：`STRICT=1 bash scripts/acceptance-http.sh` → **18 PASS / 1 N/A**（原 14 条 + 5A.1–5A.4）。
 

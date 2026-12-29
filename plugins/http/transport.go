@@ -730,15 +730,19 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 	if err != nil {
 		return nil, err
 	}
-	req, redacted, err := in.buildRequest(ctx, method, params)
+	// --dry-run 必须在**取凭据之前**决定：oauth2 的令牌与 Jenkins crumb 都是真网络往返，
+	// 先 build 再截住会让"不发网络"变成一句谎话（ADR-135 第一条教训的同型问题）。
+	dry := truthy(params["dry_run"])
+
+	req, redacted, skipped, err := in.buildRequest(ctx, method, params, dry)
 	if err != nil {
 		return nil, err
 	}
 
-	// --dry-run：把"将要发出的请求"当结果返回，不碰网络（ADR-135）。
+	// 把"将要发出的请求"当结果返回，不碰网络。
 	// 为什么不是宿主的事：只有驱动知道 method/URL/body 是怎么拼出来的；宿主对协议零认知。
-	if truthy(params["dry_run"]) {
-		return in.dryRun(req, redacted, maxBytes), nil
+	if dry {
+		return in.dryRun(req, redacted, maxBytes, skipped), nil
 	}
 
 	retried := false // OAuth2 的 401 只允许重取+重发各一次
@@ -757,7 +761,7 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 		if len(used) > len("Bearer ") {
 			in.invalidateToken(strings.TrimPrefix(used, "Bearer "))
 		}
-		req2, redacted2, berr := in.buildRequest(ctx, method, params)
+		req2, redacted2, _, berr := in.buildRequest(ctx, method, params, false)
 		if berr != nil {
 			return nil, berr
 		}
@@ -837,7 +841,7 @@ func (in *instance) do(ctx context.Context, method string, params map[string]any
 //
 // 头只给名字与脱敏值：`--dry-run` 是给 agent 与人在**执行前**核对用的，
 // 顺手把 Authorization 原文吐出来等于给凭据多开一条泄露路径。
-func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int) map[string]any {
+func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int, skipped []string) map[string]any {
 	names := make([]string, 0, len(req.Header))
 	for k := range req.Header {
 		names = append(names, k)
@@ -868,18 +872,23 @@ func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int) map
 	if ct := req.Header.Get("Content-Type"); ct != "" {
 		out["content_type"] = ct
 	}
+	if len(skipped) > 0 {
+		// 凭据类前置往返在 --dry-run 下**没做**：这是事实，必须说出来，否则预演里少一个
+		// Authorization 头会被误读成"这个实例没配认证"。
+		out["credentials_skipped"] = skipped
+	}
 	return out
 }
 
 // buildRequest 把能力入参拼成 *http.Request，同时返回**脱敏后**的 URL 供结果回显。
-func (in *instance) buildRequest(ctx context.Context, method string, params map[string]any) (*http.Request, string, error) {
+func (in *instance) buildRequest(ctx context.Context, method string, params map[string]any, dry bool) (*http.Request, string, []string, error) {
 	path, _ := params["path"].(string)
 	if strings.TrimSpace(path) == "" {
-		return nil, "", types.E(types.ErrBadArgument, "缺少 path")
+		return nil, "", nil, types.E(types.ErrBadArgument, "缺少 path")
 	}
 	// base_url 是声明式边界（ADR-043/059）：path 只能拼在它后面，不允许自带 scheme 逃逸。
 	if strings.Contains(path, "://") {
-		return nil, "", types.E(types.ErrBadArgument, "path 必须是相对 base_url 的路径（不能包含 scheme）: "+path)
+		return nil, "", nil, types.E(types.ErrBadArgument, "path 必须是相对 base_url 的路径（不能包含 scheme）: "+path)
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -889,13 +898,13 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	// 失败得还很安静（真实 Jenkins 上表现为 404）。fragment 同理必须拒绝：
 	// 它永远不会发给服务端，留着只会让"我明明写了"变成一句空话（ADR-068）。
 	if i := strings.IndexByte(path, '#'); i >= 0 {
-		return nil, "", types.E(types.ErrBadArgument, "path 不能包含 fragment（# 后的内容不会发给服务端）: "+path)
+		return nil, "", nil, types.E(types.ErrBadArgument, "path 不能包含 fragment（# 后的内容不会发给服务端）: "+path)
 	}
 	pathQuery := url.Values{}
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		parsed, perr := url.ParseQuery(path[i+1:])
 		if perr != nil {
-			return nil, "", types.E(types.ErrBadArgument, "path 里的查询串无法解析: "+perr.Error())
+			return nil, "", nil, types.E(types.ErrBadArgument, "path 里的查询串无法解析: "+perr.Error())
 		}
 		pathQuery = parsed
 		path = path[:i]
@@ -903,12 +912,12 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 
 	q, err := encodeQuery(params["query"])
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	// 两处都写了同一个键：不猜哪个优先，直接报错（静默覆盖等于替 agent 做决定）。
 	for k := range q {
 		if _, dup := pathQuery[k]; dup {
-			return nil, "", types.E(types.ErrBadArgument,
+			return nil, "", nil, types.E(types.ErrBadArgument,
 				"查询参数 "+k+" 同时出现在 path 与 --query 里（请只写一处）")
 		}
 	}
@@ -944,10 +953,10 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 		// 发半截 JSON 换成"对端 400"更难查（ADR-088 同一条口径）。
 		raw, rerr := io.ReadAll(io.LimitReader(os.Stdin, stdinBodyLimit+1))
 		if rerr != nil {
-			return nil, "", types.E(types.ErrBadArgument, "读标准输入失败: "+rerr.Error())
+			return nil, "", nil, types.E(types.ErrBadArgument, "读标准输入失败: "+rerr.Error())
 		}
 		if len(raw) > stdinBodyLimit {
-			return nil, "", types.E(types.ErrBadArgument, fmt.Sprintf(
+			return nil, "", nil, types.E(types.ErrBadArgument, fmt.Sprintf(
 				"--body - 读到的标准输入超过 %d 字节上限（不在 stdin 里发大文件，用 --body 路径外的办法）", stdinBodyLimit))
 		}
 		bodyText = string(raw)
@@ -958,12 +967,12 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
-		return nil, "", types.E(types.ErrBadArgument, err.Error())
+		return nil, "", nil, types.E(types.ErrBadArgument, err.Error())
 	}
 
 	hdr, err := headerMap(params["headers"])
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	for k, v := range in.defHeaders { // instance 默认头：逐请求声明优先（请求后写覆盖）
 		req.Header.Set(k, v)
@@ -981,21 +990,28 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 	for k, v := range in.auth.header { // 认证头覆盖 agent 传入的同名头（凭据归插件）
 		req.Header.Set(k, v)
 	}
+	var skipped []string
 	if in.oauth != nil {
-		// 令牌在这里取（懒取 + 进程内缓存）；取不到就是本次调用的失败，绝不发一个没有凭据的请求。
-		tok, terr := in.token(ctx)
-		if terr != nil {
-			return nil, "", terr
+		if dry {
+			skipped = append(skipped, "oauth2 令牌（--dry-run 不取令牌：那是一次真网络往返）")
+		} else {
+			// 令牌在这里取（懒取 + 进程内缓存）；取不到就是本次调用的失败，绝不发一个没有凭据的请求。
+			tok, terr := in.token(ctx)
+			if terr != nil {
+				return nil, "", nil, terr
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
 		}
-		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
 	if in.preflight == "jenkins-crumb" && method != http.MethodGet && method != http.MethodHead {
-		if err := in.ensureCrumb(ctx, req); err != nil {
-			return nil, "", err
+		if dry {
+			skipped = append(skipped, "Jenkins CSRF crumb（--dry-run 不取 crumb）")
+		} else if err := in.ensureCrumb(ctx, req); err != nil {
+			return nil, "", nil, err
 		}
 	}
-	return req, in.redact(u.String()), nil
+	return req, in.redact(u.String()), skipped, nil
 }
 
 // preflightJar 决定本次 instance 的客户端是否带 cookie 容器（ADR-067）。
