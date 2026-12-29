@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# 同一个 ref 只保留最新一跑：连推几个 commit 时，旧的那些会一直排队并占住 runner，
+# 让人"等 CI 绿"的时间变成 O(提交数)。tag 的 release 走自己的 ref，不会被这里取消。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: lint (gofmt + vet)

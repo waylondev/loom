@@ -59,6 +59,9 @@ loom/  (module github.com/waylondev/loom)
 ## 3. CI 流水线（GitHub Actions 三平台）
 
 > 本节描述**仓库里实际运行的** `.github/workflows/ci.yml`。计划中但尚未接入流水线的项单独列在 §3.1，不得当作已生效门禁。
+>
+> **同一 ref 只保留最新一跑**（`concurrency: ci-${{ github.ref }}` + `cancel-in-progress`）：连推几个 commit 时
+> 旧的那些会排队占住 runner，"等 CI 绿"的时间从 O(1) 变成 O(提交数)。tag 触发的 release 走自己的 ref，不受影响。
 
 | Job | 内容 |
 |---|---|
