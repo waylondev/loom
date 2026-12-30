@@ -4029,3 +4029,28 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 - **缺口（如实记）**：只验了"单文件段 + 多文本段"；**多文件同字段**（同名多个 `{"file":…}`）当前
   形态不支持（一个键只能一个值，数组里放对象会被判为非标量）——真遇到（少数系统的多附件上传）
   需要再加形态，届时按 ADR 走；未验厂商托管系统（Jira/Nexus 真实例）上的端到端，理由同 §7 #8（需账号）。
+
+### 8.106 0.7.0：审计用量视图（ADR-139，2026-12-30，云主机 + 真对端）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 宿主 `0.7.0` · `http:raw` **0.8.0** ·
+  对端是本地 `ThreadingHTTPServer`（真 socket），经**真实宿主进程**产生审计。
+- **目的**：证明 `audit stats` 的数字与链里的事实**对得上**，并且"失败"不是从别处猜的。
+- **方法**：临时 home，两个实例——`app` 指向真对端、`dead` 指向 `127.0.0.1:1`（必连不上）；
+  跑 **5 次 `app` + 1 次 `dead`**，再 `audit stats` / `audit stats --since 1h --top 1` /
+  `audit verify` / `audit stats --since 0s`（坏值）。
+
+| 用例 | 读数 |
+|---|---|
+| `audit stats --top 5` | `records:12`（6 尝试 + 6 结果）、`records_in_window:12`；唯一一行 `http.get`：`calls:6` / `results:6` / `failures:1` / `avg_ms:13`；`error_codes:[{exit_code:5,count:1}]`；`chain_verified:false` + `note` 明说"下界而非账本" |
+| `audit stats --since 1h --top 1` | 同上，额外 `since:2026-12-30T08:54:41+08:00`；`commands_total:1`、`commands_truncated:false`（未超 `--top`，不谎报截断） |
+| `audit verify` | `valid:true` / `bad_line:0` / `records:12` / `pairing{attempt:6,result:6,attempt_only:0,result_only:0,balanced:true}` —— 与 stats 的 `calls/results` **逐数一致**（两个命令读的是同一份文件、同一口径） |
+| `audit stats --since 0s` | exit **2** `BAD_ARGUMENT`（与 `audit verify --since` 同一句文案，不新增第二套解析） |
+
+- **单测侧**（`internal/cli/audit_stats_test.go`，五格）：计数/均值/失败数/排序（同数按名字升序）、
+  `--top` 截断自述（`commands_total` + `commands_truncated`）、`--since` 双读数（整份 vs 窗口）、
+  缺文件给空视图（首启即查不报错）、坏行计入 `unparsable` 并出 warning。
+- **门禁**：`go vet ./...` / `go test ./...` 全绿；`audit` 及其子命令仍属**豁免命令**（自身不写审计），
+  新增子命令不改 `audit` 默认行为（无参仍是列最近 20 条原文）。
+- **缺口（如实记）**：`stats` 不验链（`chain_verified:false` 是刻意的，验链是 `verify` 的职责）；
+  审计是采样（ADR-114），因此 `calls` 在锁争用下是**下界**；未做按实例/插件的多维钻取与时间序列，
+  需要更多维度请用 `audit export` + 外部工具（归属划分同 05 §4.3）。

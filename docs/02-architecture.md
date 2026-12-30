@@ -3437,3 +3437,41 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   互斥/缺文件/拼错键的 fail-closed、GET 拒收、dry-run 字节对账、spec 派生能力的声明与调用）；
   `scripts/acceptance-http.sh` 新增 **5B**（6 条：文本段+文件段经真实宿主进程与真实对端、
   urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账），脚本 **18 → 24 PASS / 0 FAIL / 1 N/A**。
+
+### ADR-139 用量视图从审计链派生，不落第二份计数（宿主 0.7.0，2026-12-30）
+
+- **问题**：agent 在长会话里最常问的两件事是"这个实例上我平时用哪几条能力"和"哪几条最容易失败"。
+  这两件事的数据宿主**已经逐条记过**（05 §4 的哈希链），但只有"最近 N 条原文"（`audit` /
+  `audit list`）与"链是否完好"（`audit verify`）两种视图——要汇总就得自己 `jq` 一遍，
+  而 agent 侧做聚合等于把统计口径分散到每个调用方。
+- **决策**：新增 `loom audit stats [--top N] [--since 2h|RFC3339]`，扫一遍既有 `audit.jsonl`，
+  输出三块：能力用量（`calls` / `results` / `failures` / `avg_ms`）、失败分布（按 `exit_code`
+  直方图）、以及记录的规模读数（`records` / `records_in_window` / `unparsable`）。
+  **零新增状态**：不写第二份计数文件、不在写路径上加任何代价；删掉本命令不影响任何已有行为。
+- **口径（必须自述，否则数字会被读错）**：
+  - `calls` 数的是**尝试**事件（`invoke` / `write_invoke`），与 `audit verify` 的配对口径同源；
+    `failures` 只在**结果**事件上有意义（尝试事件没有 `exit_code`），因此 `failures ≤ results ≤ calls`。
+  - `error_codes` 用的是记录里真实存在的 `exit_code` 数字，**不**在这里重新定义 `error.code` 映射
+    （那是 03 §3.1 的事，重定义就有两套真值）。
+  - 排序：`calls` 降序、同数按能力名升序——同一份审计文件任何时候得到同一个顺序。
+  - `--top` 截断必须自述：给 `commands_total` 与 `commands_truncated`（ADR-137 同口径）。
+    `--top 0` = 全列。
+  - `--since` 复用 `audit verify` 的解析（正时长或 RFC3339），并且**整份文件行数
+    `records` 与窗口内行数 `records_in_window` 分开给**（ADR-114/115 同口径）。
+  - 解析不了的行不静默丢：计 `unparsable` 并出 warning——"这行读不懂"与"没有这条记录"是两件事。
+  - 结果里 `chain_verified: false` 与一条 `note` 是**刻意的**：本命令不验链（那是 `audit verify`
+    的职责），且审计是采样（ADR-114），所以这些数是**下界**，不是账本。想证明链完好另跑 verify。
+- **为什么不是别的**：
+  - **不写独立计数文件**（`stats.json` / 内存累加器）：第二份真值必然与审计链漂移（锁跳过、
+    崩溃半写、手改审计），而"两个数不一致时信哪个"没有答案。
+  - **不在写路径上累加**：审计已经在锁争用下尽力而为（ADR-114），再挂一个累加器只会放大争用。
+  - **不做时间序列 / 图表**：宿主输出结构化信封，画图是调用方的事（同 `audit export` 的归属划分）。
+  - **不做按实例/插件的多维钻取**：一份 home 的审计本来就按实例可筛（`--instance` 属于调用侧过滤，
+    且命令过多本来就是这样），先给最有用的两问；需要更多维度就用 `audit export` + 外部工具。
+  - **不改 `audit` 的默认行为**：`loom audit` 仍是"列最近 N 条原文"，stats 是独立子命令
+    （`audit` 家族整体豁免、自身不写审计）。
+- **代价**：`audit stats` 要读整份文件（8 MiB 单行上限 + 逐行 `json.Unmarshal`）。审计文件按
+  05 §4.3 由外部轮转，规模由使用者控制；本命令是 O(文件行数) 的一次性扫描，不进调用路径。
+- **验收**：`internal/cli/audit_stats_test.go` 五格（计数/均值/失败数/排序、`--top` 截断自述、
+  `--since` 双读数、缺文件空视图、坏行计入并告警）；真实后端 e2e 在 09 §8.106 留读数
+  （5 次真实 `http.get`，其中一个对端闭端口 → 1 条 `exit_code:5`，`avg_ms` 与直方图与手工核对一致）。

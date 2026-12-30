@@ -65,6 +65,15 @@
   只出现在 `http.send` 与**声明了 requestBody** 的 spec 派生能力上，并进入"通用修饰保留字"
   （第三方 spec 里叫 `form` 的参数按 ADR-133 加 `p_` 前缀，不再整份文档卡死）。
   `--dry-run` 增 `body_kind` 与精确 `body_bytes`（取自已构造的请求体，boundary 长度固定，预演与真发对得上）。
+- **用量视图从审计链派生（ADR-139，宿主 0.7.0）**：`loom audit stats [--top N] [--since 2h|RFC3339]`
+  扫一遍既有 `audit.jsonl`，回三块读数——能力用量（`calls`/`results`/`failures`/`avg_ms`，
+  按 `calls` 降序、同数按名字升序）、失败分布（`exit_code` 直方图）、规模（`records` 与
+  `records_in_window`）。**零新增状态**：不落第二份计数文件、不在写路径累加，删掉本命令不影响
+  任何已有行为；口径与 `audit verify` 同源（`calls` 数尝试事件、`failures` 只在结果事件上有意义），
+  `--top` 截断配 `commands_total`/`commands_truncated` 自述。因审计是采样（ADR-114），输出带
+  `chain_verified:false` 与一条 `note` 明说"这些数是下界而非账本"——不把观测值冒充账本。
+  真实读数（09 §8.106）：6 次真实 `http.get`、其中 1 次对端闭端口 → `calls:6 / failures:1 /
+  avg_ms:13 / error_codes:[{5,1}]`，与同文件的 `audit verify` 逐数一致。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

@@ -127,7 +127,7 @@ func newAuditCmd() *cobra.Command {
 	verify.Flags().String("since", "",
 		"配对统计的起算点：相对时长（1h/30m，表示最近这么久）或 RFC3339 时间（2026-12-13T00:00:00Z）；不填=整份文件")
 
-	root.AddCommand(list, verify, newAuditExportCmd())
+	root.AddCommand(list, verify, newAuditExportCmd(), newAuditStatsCmd())
 	attachGroupRunE(root)
 	return root
 }
