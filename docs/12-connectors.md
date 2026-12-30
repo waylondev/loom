@@ -7,7 +7,7 @@
 
 ```bash
 printf '%s' "$PGPASS" | loom login pg1 --plugin db:postgres \
-  --set dsn=postgres://app@db.internal:5432/app --secret password
+  --set dsn=postgres://app@db.internal:5432/app --secret password   # 口令不进 DSN：驱动用地址+用户名连，口令来自凭据
 loom db query -i pg1 --sql 'select 1'      # 之后所有调用复用
 ```
 

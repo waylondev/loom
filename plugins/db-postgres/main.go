@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -37,7 +38,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "postgres"
-	version    = "0.1.15"
+	version    = "0.1.16"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -104,6 +105,17 @@ func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, types.E(types.ErrBadArgument, sanitize(err.Error()))
 	}
+	// 分离式凭据（ADR-141 的 login 场景）：口令走密钥存处，不拼进 DSN 字符串。
+	// 规则统一为"DSN 有的以 DSN 为准，params 只补空缺"——否则同一条信息两个来源，
+	// 谁的优先级都得靠猜。
+	if pc.Password == "" {
+		if pw := cfg.Params["password"]; pw != "" {
+			pc.Password = pw
+		}
+	}
+	if u := cfg.Params["user"]; u != "" && !dsnHasUser(cfg.DSN) {
+		pc.User = u
+	}
 	// Params 透传（ADR-018）：DSN 承载 host/port/db/user/password 与 sslmode；
 	// 其余运行期参数经 Params 提供。未知键忽略，避免把拼写错误变成连接失败。
 	for k, v := range cfg.Params {
@@ -123,6 +135,23 @@ func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 	// 与 psql 一致。extended protocol 会把多语句判为非法。
 	pc.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	return pc, nil
+}
+
+// dsnHasUser 判断 DSN 自己有没有写用户名：URI 形态看 userinfo，keyword 形态看 `user=`。
+// pgx 会把缺省用户填成 OS 用户名，所以不能拿 pc.User 反推"DSN 里有没有"。
+func dsnHasUser(dsn string) bool {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		if u, err := url.Parse(dsn); err == nil && u.User != nil && u.User.Username() != "" {
+			return true
+		}
+		return false
+	}
+	for _, f := range strings.Fields(dsn) {
+		if strings.HasPrefix(strings.ToLower(f), "user=") {
+			return true
+		}
+	}
+	return false
 }
 
 // get 取 instance 连接（不存在 → UNKNOWN_INSTANCE）。

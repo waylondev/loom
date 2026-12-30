@@ -4162,3 +4162,32 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   - **行内注释前的多余空格可能被归一**（yaml 编码器的行为，不是丢注释）：注释文本与所属行不变。
   - 写钥匙串**只能在有桌面会话的机器上验**（CI 的 Linux runner 无 Secret Service）：单元测试用注入的
     读写函数验语义，真机可用性靠本节"默认 keyring → exit 4 且不写半条 config"这条反向读数覆盖。
+
+### 8.110 0.7.0：分离式凭据——"URL + 用户名 + 口令"分三次给（ADR-141 补完，2026-12-30，云主机 · 真 PG 16.4）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· 本地 PostgreSQL 16.4（`/home/user/backends/pg`，端口 5433，
+  `pg_hba.conf` 的 `127.0.0.1/32` 从 `trust` 改成 **`scram-sha-256`** 之后重载——口令**真的被校验**，
+  否则"连上了"证明不了任何事）。
+- **要证的事**：README / `login --help` 一直写 `--set dsn=postgres://app@db/app --secret password`，
+  可驱动侧只认 DSN 里的口令，照文档做只会得到 `password authentication failed`。这一节验的是
+  "文档承诺的写法现在真的能用"，以及**登录之后不用再给任何连接参数**。
+
+| 用例 | 读数 |
+|---|---|
+| 先证口令真的被校验：`PGPASSWORD=wrong psql -h 127.0.0.1 -p 5433 -U loom` | `FATAL: password authentication failed for user "loom"`；同一条用正确口令 → `select 1` 返回 1 |
+| `printf 'loompass' \| loom login pgp --plugin db:postgres --set dsn='postgres://loom@127.0.0.1:5433/postgres?sslmode=disable' --secret password --secret-store file --probe db.query --probe-arg sql='select 1 as one'` | `ok:true`；`config_created:true`；`config_keys:["dsn"]`（**没有口令**）；`credentials[0]={name:password, source:"file:/tmp/hpg/secrets/pgp-password", written:true, bytes:8}`；`connect:{ok:true,ms:51}`；`probe:{ok:true,ms:51}`；`next:"loom db query -i pgp --sql <sql>"` |
+| 紧接着 `loom db query -i pgp --sql 'select 42 as answer'` | `ok:true`，`rows:[[42]]`，`column_types:["int4"]`，**34 ms**——没有任何连接参数 |
+| `config.yaml` | `dsn: postgres://loom@127.0.0.1:5433/postgres?sslmode=disable` + `credentials: {password: file:…}`；**口令明文不在 config 里** |
+| 同一写法给错口令 | `CONNECT_FAILED`，message 是 PG 原文 `failed SASL auth: FATAL: password authentication failed`——错误来自服务端，不是"参数缺失" |
+| 单测（pg / mysql / redis 各一格） | PG：`dsn` 无口令 + `params.password/user` → `pc.Password/User` 补上且 host/db 不变；DSN 自带口令 → **DSN 赢**。MySQL：`applySplitCredentials` 拼出的 DSN 过 `mysql.ParseDSN` 后 `User/Passwd/DBName/ParseTime/MultiStatements` 全对，DSN 已带口令时**原字符串原样返回**（不让 `FormatDSN` 改写用户写的东西）。Redis：`buildClient` 后 `*redis.Client` 的 `Options().Password/Username` 补上，DSN 自带口令时 DSN 赢 |
+| 明文口令进 URL 的警告 | `login plainp --set dsn='postgres://loom:loompass@…' --no-probe` → `ok:true` + warning "config 的 dsn 里带了明文口令（URL userinfo），它会落进 …；口令可改用 --secret password" |
+| 整份后端验收（`PG_DSN=postgres://loom:loompass@127.0.0.1:5433/postgres?sslmode=disable bash scripts/acceptance-backend.sh postgres`） | **29 PASS / 0 FAIL**（2 SKIP 是本机没建低权限/错口令账号，非本节内容）；7.9–7.12 四格全过——自检真连、config 只有 `file:` 引用、登录后免参数查询、明文口令有警告 |
+| CI 门禁（`acceptance-backend.sh` §7.9–7.12，真 PG/MySQL/Redis 容器） | 从真实 DSN 用 `sed` 拆出"不带口令的 URL"与"口令"，照用户场景登录 → 自检真连、config 只有引用、登录后免参数查询、明文口令有警告；DSN 本来就没口令（CI 的 Redis）时如实 `SKIP` |
+
+- **缺口（如实记）**：
+  - Redis 的分离式凭据只有单测覆盖：本机没有 `redis-server` 可执行文件（只有 Python `fakeredis`，
+    它不校验 `AUTH`，验了也是假绿），CI 的 `REDIS_DSN` 又不带口令 → 那一格走 `SKIP`。要真验需一个
+    开了 `requirepass` 的实例。
+  - MySQL 同理：本机 `mysqld` 未起，只有单测；CI 的 `MYSQL_DSN` 带口令，§7.9 会在容器上真验。
+  - `user` 的"DSN 里有没有"按 DSN 自身判断（URI userinfo / keyword `user=`）。MySQL 的 DSN 是
+    `user:pass@tcp(...)` 形态，由 `ParseDSN` 给出 `User` 是否为空，语义一致。

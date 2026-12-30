@@ -91,6 +91,16 @@
   参数面 fail-closed：空 `--filter ""`（≠ 不带 flag）、负 `--limit`、无过滤却给 `--limit` 全 `BAD_ARGUMENT/2`。
   证据进了 CI：新增 job `e2e-schema-filter`（仓库内合成 120×2 规模的 spec，零外网），
   在真宿主 + 250 个能力上重验过滤/截断自述/参数面，**17 PASS / 0 FAIL**。
+- **分离式凭据：URL + 用户名 + 口令可以分开给（ADR-141 补完，db-postgres 0.1.16 / db-mysql 0.1.14 /
+  db-redis 0.6.7）**：`--set dsn=postgres://app@db.internal:5432/app --secret password` 这个写法从
+  `login` 的第一版就写在 README 与 `--help` 里，但驱动侧**从来没实现**——pgx / go-sql-driver / go-redis
+  都只认 DSN 里的口令，照文档做只会得到 `password authentication failed`。现在三个驱动在组装连接时用
+  params（`instance.config` + 凭据解析结果）的 `password`/`user` 补空缺，规则写死为
+  **DSN 有的以 DSN 为准、params 只补空缺**（同一条信息两个来源时优先级不能靠猜）；`user` 是否"DSN 里有"
+  按 DSN 自身判断（URI userinfo / keyword `user=`），不拿驱动填好的缺省值反推。真读数见 09 §8.110
+  （本地 PG 16.4 + `scram-sha-256`：登录 `connect.ok` 51 ms，之后 `select 42` 34 ms 且不再给任何参数）。
+  同一轮补了 **URL 里带明文口令的警告**：`--set dsn=postgres://u:p@h/db` 仍会成功（不拒绝），但信封
+  warnings 明说"口令会落进 config.yaml，可改用 `--secret password`"；口令走凭据时不出这条警告。
 - **接入一个新系统是一条命令（ADR-141，宿主 0.7.0）**：`loom login <id> --plugin db:postgres
   --set dsn=... --secret password`（密钥从 stdin 读）一次做完三件事——写实例声明（`yaml.Node` 只改
   `instances.<id>` 那一节点，用户注释/顺序/别人的实例不动；早期数组形态就地归一）、存密钥

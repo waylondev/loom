@@ -39,7 +39,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "redis"
-	version    = "0.6.6"
+	version    = "0.6.7"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -127,6 +127,18 @@ func buildClient(cfg types.ConnConfig) (redis.UniversalClient, string, error) {
 	opt, addrs, err := parseRedisDSN(cfg.DSN)
 	if err != nil {
 		return nil, "", types.E(types.ErrBadArgument, err.Error())
+	}
+	// 分离式凭据（ADR-141 的 login 场景）：DSN 里没有口令/用户名时用 params 补，
+	// 于是 `--set dsn=redis://host:6379/0 --secret password` 就能连上带 ACL 的实例。
+	if opt.Password == "" {
+		if pw := cfg.Params["password"]; pw != "" {
+			opt.Password = pw
+		}
+	}
+	if opt.Username == "" {
+		if u := cfg.Params["user"]; u != "" {
+			opt.Username = u
+		}
 	}
 	tcfg, mode, err := tlsFromParams(cfg.Params)
 	if err != nil {

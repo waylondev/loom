@@ -408,6 +408,72 @@ if [[ "$DRIVER" != "redis" ]]; then
   fi
 fi
 
+# ---------- 7.9 login：URL / 用户名 / 口令分三次给（ADR-141） ----------
+section "7.9 login：URL 不带口令，口令走密钥（ADR-141）"
+# 把真实 DSN 拆成"不带口令的 URL"与"口令"两半：模拟用户"我有地址、用户名、口令"的场景。
+case "$DRIVER" in
+  postgres|oracle)
+    NOPW="$(printf '%s' "$DSN" | sed -E 's#(://[^:/@]+):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$DSN" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]+:([^@]*)@.*#\1#p')"
+    ;;
+  mysql)
+    NOPW="$(printf '%s' "$DSN" | sed -E 's#^([^:@]+):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$DSN" | sed -nE 's#^[^:@]+:([^@]*)@.*#\1#p')"
+    ;;
+  redis)
+    NOPW="$(printf '%s' "$DSN" | sed -E 's#(://[^:/@]*):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$DSN" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]*:([^@]*)@.*#\1#p')"
+    ;;
+esac
+if [[ -z "$PW" ]]; then
+  skip "7.9 login 分离式凭据" "本次 $DRIVER 的 DSN 没带口令，这一格没条件验"
+else
+  LH="$WORK/home-login"; rm -rf "$LH"; mkdir -p "$LH/plugins"
+  cp "$PLUGDIR/loom-plugin-db-$DRIVER" "$LH/plugins/"
+  case "$DRIVER" in
+    redis) PROBE_SQL="PING" ;;
+    oracle) PROBE_SQL="SELECT 1 FROM DUAL" ;;
+    *) PROBE_SQL="select 1 as one" ;;
+  esac
+  out="$(printf '%s' "$PW" | "$BIN" --home "$LH" login splitp --plugin "db-$DRIVER" \
+        --set dsn="$NOPW" --secret password --secret-store file \
+        --probe db.query --probe-arg "sql=$PROBE_SQL" 2>&1)"; code=$?
+  if [[ "$code" == "0" ]] && printf '%s' "$out" | grep -q '"written":true'; then
+    ok "7.9 login：URL 不带口令 + 口令从 stdin（自检真连上了）" "$(printf '%s' "$out" | head -c 160)"
+  else
+    bad "7.9 login 分离式凭据（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 500)"
+  fi
+  if grep -qF "$PW" "$LH/config.yaml" 2>/dev/null; then
+    bad "7.10 config 里没有明文口令" "口令落进了 config.yaml"
+  elif grep -q 'password: file:' "$LH/config.yaml" 2>/dev/null; then
+    ok "7.10 config 里只有引用（password: file:…）"
+  else
+    bad "7.10 config 里只有引用" "$(head -c 300 "$LH/config.yaml" 2>/dev/null)"
+  fi
+  # 登录之后不再给任何连接参数
+  case "$DRIVER" in
+    redis) Q="PING" ;;
+    oracle) Q="SELECT 1 FROM DUAL" ;;
+    mysql) Q="SELECT 1 AS one" ;;
+    *) Q="select 1 as one" ;;
+  esac
+  out="$("$BIN" --home "$LH" db query --instance splitp --sql "$Q" 2>&1)"; code=$?
+  if [[ "$code" == "0" ]] && printf '%s' "$out" | grep -q '"ok":true'; then
+    ok "7.11 登录后不再给口令也能查询" "$(printf '%s' "$out" | head -c 140)"
+  else
+    bad "7.11 登录后不再给口令也能查询（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 400)"
+  fi
+  # 明文口令进 URL → 警告（不拒绝）
+  LH2="$WORK/home-login2"; rm -rf "$LH2"; mkdir -p "$LH2/plugins"
+  cp "$PLUGDIR/loom-plugin-db-$DRIVER" "$LH2/plugins/"
+  out="$("$BIN" --home "$LH2" login plainp --plugin "db-$DRIVER" --set dsn="$DSN" --no-probe 2>&1)"; code=$?
+  if [[ "$code" == "0" ]] && printf '%s' "$out" | grep -q '明文口令'; then
+    ok "7.12 DSN 带明文口令 → 仍然成功，但给一句警告"
+  else
+    bad "7.12 DSN 带明文口令的警告" "exit=$code | $(printf '%s' "$out" | head -c 300)"
+  fi
+fi
+
 # ---------- 8. 清理 ----------
 section "8. 清理"
 if [[ "$DRIVER" == "redis" ]]; then

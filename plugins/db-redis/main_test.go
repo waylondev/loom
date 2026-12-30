@@ -669,3 +669,36 @@ func TestTokenizeRejectsNestedQuotes(t *testing.T) {
 		t.Fatal("未闭合引号必须报错")
 	}
 }
+
+// 分离式凭据（ADR-141 的 login 场景）：DSN 只有地址，口令/用户名从 params 补。
+func TestBuildClientSplitCredentials(t *testing.T) {
+	c, addr, err := buildClient(types.ConnConfig{
+		DSN:    "redis://127.0.0.1:6379/0",
+		Params: map[string]string{"password": "s3cr3t", "user": "acluser"},
+	})
+	if err != nil {
+		t.Fatalf("buildClient: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	rc, ok := c.(*redis.Client)
+	if !ok {
+		t.Fatalf("单机应给 *redis.Client，得到 %T", c)
+	}
+	if rc.Options().Password != "s3cr3t" || rc.Options().Username != "acluser" {
+		t.Errorf("凭据没补进来: user=%q pass=%q", rc.Options().Username, rc.Options().Password)
+	}
+	if addr != "127.0.0.1:6379" {
+		t.Errorf("addr=%q", addr)
+	}
+	// DSN 自带口令 → DSN 赢
+	c2, _, err := buildClient(types.ConnConfig{
+		DSN: "redis://:fromdsn@127.0.0.1:6379/0", Params: map[string]string{"password": "fromstore"},
+	})
+	if err != nil {
+		t.Fatalf("buildClient: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	if c2.(*redis.Client).Options().Password != "fromdsn" {
+		t.Errorf("DSN 口令必须优先: %q", c2.(*redis.Client).Options().Password)
+	}
+}

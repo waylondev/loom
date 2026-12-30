@@ -3541,6 +3541,13 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
     宿主不认识它的语义——因此这仍是"把文件送到驱动手里"，不是宿主在替用户拼协议参数。
     写绝对路径指向用户工程目录时，那个目录一被搬走实例就悄悄失效；拷进 `--home` 才会跟着走。
 - **口径**：
+  - **分离式凭据**（`dsn` 不含口令，口令走凭据存处）：`login` 的示例一直这么写
+    （`--set dsn=postgres://app@db/app --secret password`），但**驱动侧此前没实现**——
+    pgx/go-sql-driver/go-redis 都只认 DSN 里的口令，于是照文档做会得到"password authentication failed"。
+    现在 db-postgres / db-mysql / db-redis 在组装连接时用 params（= `instance.config` 平面化 +
+    凭据解析结果）里的 `password`/`user` 补空缺：**DSN 里有的以 DSN 为准，params 只补空缺**
+    （同一条信息两个来源时优先级必须写死，不靠猜）。`user` 是否"DSN 里有"按 DSN 自身判断
+    （URI 看 userinfo、keyword 形看 `user=`），不拿驱动填好的缺省值反推。
   - 多密钥：stdin 只够一个（`--secret<name>`，值从标准输入读），第二个起用
     `--secret-file name=<文件>`；同一个名字给两次（含与 `--cred` 之间）在**写任何东西之前**就报
     `BAD_ARGUMENT/2`。

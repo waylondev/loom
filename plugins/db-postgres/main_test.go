@@ -228,3 +228,34 @@ func TestSummarizeCompleted(t *testing.T) {
 		})
 	}
 }
+
+// 分离式凭据（ADR-141 的 login 场景）：口令从密钥存处来，DSN 里不带口令。
+func TestBuildConnConfigSplitCredentials(t *testing.T) {
+	pc, err := buildConnConfig(types.ConnConfig{
+		DSN:    "postgres://db.internal:5432/app?sslmode=disable",
+		Params: map[string]string{"password": "s3cr3t", "user": "alice"},
+	})
+	if err != nil {
+		t.Fatalf("buildConnConfig: %v", err)
+	}
+	if pc.Password != "s3cr3t" {
+		t.Errorf("password 没从 params 补进来: %q", pc.Password)
+	}
+	if pc.User != "alice" {
+		t.Errorf("user 没从 params 补进来: %q", pc.User)
+	}
+	if pc.Host != "db.internal" || pc.Database != "app" {
+		t.Errorf("DSN 其余部分被破坏: host=%q db=%q", pc.Host, pc.Database)
+	}
+	// DSN 自己带了口令 → 以 DSN 为准（显式写的赢，不覆盖）
+	pc2, err := buildConnConfig(types.ConnConfig{
+		DSN:    "postgres://u:fromdsn@h/db",
+		Params: map[string]string{"password": "fromstore", "user": "other"},
+	})
+	if err != nil {
+		t.Fatalf("buildConnConfig: %v", err)
+	}
+	if pc2.Password != "fromdsn" || pc2.User != "u" {
+		t.Errorf("DSN 里的凭据必须优先: user=%q pass=%q", pc2.User, pc2.Password)
+	}
+}

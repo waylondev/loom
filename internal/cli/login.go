@@ -258,6 +258,20 @@ func newLoginCmd() *cobra.Command {
 				capsRef = rel
 			}
 
+			// 3.6) URL 里带明文口令是最常见的泄漏形态（`postgres://u:p@h/db` 会被原样写进
+			//      config.yaml，也会进 shell history）。宿主不认识协议，只认 URI userinfo 这个
+			//      通用形态，给一句警告而不是拒绝——拒绝会挡住"我就是想这么写"的合法场景。
+			for _, k := range sortedCopy(cfgVals) {
+				if creds[k] != "" {
+					continue
+				}
+				if sv, ok := cfgVals[k].(string); ok && userinfoHasPassword(sv) {
+					warnings = append(warnings, fmt.Sprintf(
+						"config 的 %s 里带了明文口令（URL userinfo），它会落进 %s；口令可改用 --secret password，"+
+							"驱动会用 DSN 里的地址与用户名去连", k, env.cfgPath))
+				}
+			}
+
 			// 4) 声明落地（保留注释/顺序；写入前自检可读回）。
 			created, replaced, werr := config.UpsertInstance(env.cfgPath, config.InstanceSpec{
 				ID: id, Plugin: pluginFlag, Config: cfgVals, Credentials: creds,
@@ -447,6 +461,35 @@ func storeKind(s string) string {
 //
 // 为什么不吃 argv：argv 会进 shell history、会出现在 ps 里、会被 agent 的日志
 // 原样带走。stdin 是唯一"给了但没留痕"的通道。
+// userinfoHasPassword 判断值里是否出现 `<scheme>://<user>:<pass>@` 形态（不解析、不联网）。
+func userinfoHasPassword(v string) bool {
+	i := strings.Index(v, "://")
+	if i <= 0 || !isScheme(v[:i]) {
+		return false
+	}
+	rest := v[i+3:]
+	at := strings.IndexByte(rest, '@')
+	if at <= 0 {
+		return false
+	}
+	userinfo := rest[:at]
+	j := strings.IndexByte(userinfo, ':')
+	return j >= 0 && j < len(userinfo)-1 // 用户名可空（`redis://:pass@h` 也是明文口令）
+}
+
+// isScheme 判 URI scheme（字母开头、字母数字与 +-.）。
+func isScheme(s string) bool {
+	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z') {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
 // duplicateCredName 返回第一个重复给出的凭据名（没有则空串）。
 func duplicateCredName(secrets, secretFiles, credRefs []string) string {
 	seen := map[string]bool{}

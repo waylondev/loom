@@ -384,3 +384,49 @@ func TestLoginSecretFileForSecondCredential(t *testing.T) {
 		}
 	}
 }
+
+// URL 里带明文口令：登录仍成功，但必须警告（这条路径会把口令写进 config 与 shell history）。
+// 口令走 --secret 时不该有这条警告——警告本身不能变成噪音。
+func TestLoginWarnsPlaintextPasswordInDSN(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		stdin   string
+		wantHit bool
+	}{
+		{"dsn 带口令", []string{"--set", "dsn=postgres://u:p@h:5432/db"}, "", true},
+		{"口令走凭据", []string{"--set", "dsn=postgres://u@h:5432/db", "--secret", "password", "--secret-store", "file"}, "p\n", false},
+		{"URL 里没有 userinfo", []string{"--set", "url=http://h:8080/api"}, "", false},
+	} {
+		home := newTestHome(t)
+		installPlugin(t, home, "echo")
+		args := append([]string{"--home", home, "login", "w1", "--plugin", "echo:echo", "--no-probe"}, tc.args...)
+		out, code := runCLIStdin(tc.stdin, args...)
+		if code != 0 {
+			t.Fatalf("%s: exit=%d: %s", tc.name, code, out)
+		}
+		hit := strings.Contains(out, "明文口令")
+		if hit != tc.wantHit {
+			t.Errorf("%s: warning=%v (want %v): %s", tc.name, hit, tc.wantHit, out)
+		}
+	}
+}
+
+// userinfoHasPassword 的边界：只认 `<scheme>://<user>:<pass>@`，不认 `://` 之外的冒号。
+func TestUserinfoHasPassword(t *testing.T) {
+	for v, want := range map[string]bool{
+		"postgres://u:p@h/db":      true,
+		"redis://:p@h:6379/0":      true,
+		"postgres://u@h/db":        false,
+		"postgres://h/db":          false,
+		"http://h:8080/api":        false, // 端口不是口令
+		"loom:loom@tcp(h:3306)/db": false, // 没有 scheme
+		"C:/data/app.db":           false,
+		"file:/tmp/x":              false,
+		"mysql://u:@h/db":          false, // 空口令不算
+	} {
+		if got := userinfoHasPassword(v); got != want {
+			t.Errorf("userinfoHasPassword(%q)=%v (want %v)", v, got, want)
+		}
+	}
+}

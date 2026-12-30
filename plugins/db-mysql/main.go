@@ -35,7 +35,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "mysql"
-	version    = "0.1.13"
+	version    = "0.1.14"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -87,7 +87,11 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if cfg.DSN == "" {
 		return types.E(types.ErrBadArgument, "dsn 必须提供（instance config dsn 或 credentials.dsn）")
 	}
-	db, err := sql.Open("mysql", cfg.DSN)
+	dsn, err := applySplitCredentials(cfg)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return types.E(types.ErrConnectFailed, err.Error())
 	}
@@ -102,6 +106,31 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	i.conn[instanceID] = &engine{db: db}
 	return nil
+}
+
+// applySplitCredentials 支持"URL + user + password 分开给"（ADR-141 的 login 场景）：
+// 规则与其它驱动一致：DSN 里有的以 DSN 为准，params/credentials 只补空缺。
+// 口令因此能走密钥存处，不落 argv、不落 config 明文。
+func applySplitCredentials(cfg types.ConnConfig) (string, error) {
+	mc, err := mysql.ParseDSN(cfg.DSN)
+	if err != nil {
+		return "", types.E(types.ErrBadArgument, err.Error())
+	}
+	changed := false
+	if mc.Passwd == "" {
+		if pw := cfg.Params["password"]; pw != "" {
+			mc.Passwd = pw
+			changed = true
+		}
+	}
+	if u := cfg.Params["user"]; u != "" && mc.User == "" {
+		mc.User = u
+		changed = true
+	}
+	if !changed {
+		return cfg.DSN, nil // 原样返回：不让 FormatDSN 改写用户写的 DSN
+	}
+	return mc.FormatDSN(), nil
 }
 
 // intParam 取整数参数（缺省 0 = 不限）。

@@ -144,3 +144,41 @@ func TestSchemaDeclaresTruncated(t *testing.T) {
 		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
 	}
 }
+
+// 分离式凭据（ADR-141 的 login 场景）：mysql 的 DSN 是 user:pass@tcp(...)，
+// 口令走密钥存处时这里把它拼成驱动能吃的 DSN，且不动用户的其它参数。
+func TestApplySplitCredentials(t *testing.T) {
+	got, err := applySplitCredentials(types.ConnConfig{
+		DSN:    "alice@tcp(127.0.0.1:3306)/app?parseTime=true&multiStatements=true",
+		Params: map[string]string{"password": "s3cr3t"},
+	})
+	if err != nil {
+		t.Fatalf("applySplitCredentials: %v", err)
+	}
+	mc, err := mysql.ParseDSN(got)
+	if err != nil {
+		t.Fatalf("ParseDSN(%q): %v", got, err)
+	}
+	if mc.User != "alice" || mc.Passwd != "s3cr3t" || mc.DBName != "app" || !mc.ParseTime || !mc.MultiStatements {
+		t.Fatalf("拼出来的 DSN 不对: %+v (%s)", mc, got)
+	}
+	if strings.Contains(got, "s3cr3t") == false {
+		t.Fatalf("口令没进去: %s", got)
+	}
+	// DSN 已带口令：不覆盖；并且原字符串原样返回（不让 FormatDSN 改写用户写的东西）
+	orig := "alice:pw@tcp(h:3306)/app?loc=UTC"
+	got2, err := applySplitCredentials(types.ConnConfig{DSN: orig, Params: map[string]string{"password": "other"}})
+	if err != nil || got2 != orig {
+		t.Fatalf("已带口令时应原样返回: %q (%v)", got2, err)
+	}
+	// DSN 没写 user → 用 params 补（DSN 写了则以 DSN 为准，见上一条）
+	got3, err := applySplitCredentials(types.ConnConfig{
+		DSN: "tcp(h:3306)/app", Params: map[string]string{"user": "alice"},
+	})
+	if err != nil {
+		t.Fatalf("applySplitCredentials: %v", err)
+	}
+	if mc3, _ := mysql.ParseDSN(got3); mc3.User != "alice" {
+		t.Errorf("user 补空缺失败: %q", mc3.User)
+	}
+}
