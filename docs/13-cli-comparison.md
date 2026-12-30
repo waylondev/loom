@@ -12,7 +12,10 @@
 | **restish** | 运行时把 OpenAPI 变成 CLI（不生成代码） | 与 loom 的 `http:raw` 是同一条路，它踩过的坑就是我们的坑 |
 | **AWS CLI** | 数千命令的生成式 CLI | `--dry-run` / `--cli-input-json` / `--generate-cli-skeleton` 的老祖宗 |
 | **kubectl** | 声明式资源 + `-o jsonpath` | `--dry-run=client\|server` 把"预演"做成了两档 |
-| **mcp2cli / Speakeasy / wirecat** | 生成 CLI 项目 + MCP server | 生态的另一种取向：把接口一次性烤成代码与工具 |
+| **mcp2cli**（2.4k★） | 运行时把 MCP / OpenAPI / GraphQL 变成 CLI，零 codegen | 与 loom 同一条路里做得最全的一个：完整 OAuth（授权码 + PKCE、令牌缓存、自动 refresh）、`--schema`、`--dry-run`、会话复用、按调用次数给工具排序 |
+| **cli-printing-press**（5.2k★） | 一个 API 一个 CLI，靠 skills 驱动生成 + 本地 SQLite 镜像 | 另一条路：把接口烤成独立项目，复合查询靠镜像库回答 |
+| **octo-cli**（0.9k★） | OpenAPI 内嵌进二进制、启动即注册命令树、单二进制 | 理念与 loom 最接近（metadata-driven、非交互、结构化输出），但它只服务自家 SaaS、无插件/多协议 |
+| **open-connector / mcpo / cortex** | 连接器网关 / MCP↔OpenAPI 代理 / OpenAPI→typed SDK+MCP | 解决的是"目录 + 认证托管 + 多形态分发"，不是本地 CLI 契约 |
 
 ## 2. 逐项对比
 
@@ -29,8 +32,14 @@
 | **废弃标注** | `gh` 在 help 里写 deprecated | 声明 `deprecated` → `【已废弃】` 前缀、仍可调用 | **已做**（ADR-136） |
 | **多协议接入** | restish 只做 OpenAPI；mcp2cli 做 OpenAPI+GraphQL+MCP | `http:raw`（OpenAPI/Swagger）、`grpc:raw`（反射/描述符集）、db/mq/file 等 13 个插件 | **已做**；GraphQL 未做——它不是声明式 schema（自省要发查询），与"一份 spec 长命令树"不同形，需要单独 ADR |
 | **命令太多怎么办** | restish 按 OpenAPI tag 分组；`gh api` 只暴露一个万能命令 | 全平铺（1307 个能力 → 1307 个命令） | **不做分组**。用户已明确"命令太多本来就是这样"。真实用法是**查**不是读：`loom http --help | grep`、`loom schema`、声明文件用 `jq` 当索引；按 tag 分组反而要求 agent 先猜业务方怎么分组 |
-| **MCP 桥** | `restish mcp serve`、`mcp2cli` 把同一份 spec 也当 MCP 工具 | 无 | **不做（当前）**。loom 的定位是"agent 直接调 CLI"，一次调用一个进程、stdout 一个信封；MCP 需要常驻服务与生命周期，是另一种运行时（ADR 已否掉常驻 daemon）。要做也应该是**独立项目**读同一份声明 |
+| **MCP 桥** | `restish mcp serve`、`mcp2cli` 把同一份 spec 也当 MCP 工具 | 无 | **不做（当前）**。见下表「MCP 消费 / 暴露」一行：要做也应该是**独立项目**读同一份声明 |
 | **任务形状 vs 接口 1:1** | Atlassian 的 Jira MCP v2 只用 5 个 task-shaped 工具覆盖 28,000+ 接口 | 严格 1:1：一个 operation 一个命令 | **不做 task-shaped 封装**。任务形状是**领域知识**（"把 issue 从 A 挪到 B"由几次调用组成），loom 的边界是协议与传输，把领域知识塞进驱动会让每个插件都要懂业务；这件事该发生在调用方或上层 agent |
+
+| **交互式 OAuth（授权码 + PKCE）** | mcp2cli 起本地回调、写令牌缓存 `~/.cache/…`、自动 refresh；无 TTY 时退 3 并打印登录命令 | 只有 `oauth2`（`token_url`/`client_id`/`client_secret`/`scope`，client_credentials 形态），令牌只活在本次调用里 | **未做，待 ADR**。这条不是"拒绝"，而是与"一次调用一个进程、不跨调用留状态"直接冲突：要缓存就必然有一个会被读写的令牌文件。可行的折中是两条独立命令——`loom auth login -i <inst>`（一次性，写缓存，人工跑）与调用侧只读缓存、过期即失败（不自动 refresh，避免静默延长会话）；headless 时同样退 3 并打印登录命令。落点必须在 `http` 驱动，不动宿主 |
+| **用量感知的命令排序** | mcp2cli `--list --top N --sort recent`，本地统计调用次数 | 无排序，命令树按声明顺序平铺 | **可做，但不必新增状态**：宿主已有审计哈希链（谁调了哪条能力逐条在链上），`audit stats` 从既有审计派生"最常用能力"即可，不引入第二份计数文件 |
+| **一 API 一个 CLI** | cli-printing-press 给每个 API 生成独立项目 | 一个宿主 + 13 个插件，spec 是运行期数据 | **不做**。用户的真实诉求是"一个入口调所有系统"，不是"N 个仓库各自 install"; 每个 API 一份二进制还会把"同一份信封契约"复制成 N 份 |
+| **连接器目录 / 托管 OAuth** | open-connector 1,000+ providers、托管认证 | 实例声明在 `config.yaml`，凭据走 provider 链，无服务端目录 | **不做（宿主层）**。目录是运营资产、托管认证要有人保管密钥；loom 的边界是本机声明与传输。真要接目录，应是外部工具生成 `config.yaml` |
+| **MCP 消费 / 暴露** | mcpo 把 MCP 代理成 OpenAPI；cortex 出 typed SDK + MCP | 无 | **不做（同 MCP 桥）**。同一条理由：MCP 需要常驻与生命周期，与进程模型互斥 |
 
 ## 3. loom 不跟的三条界线
 
@@ -60,3 +69,7 @@
    "按 tag 分组成子命令"，只是 help 的显示过滤。当前 1307 能力的 help 是 1311 行。
 3. **spec 漂移的自动对账**：`instanceKeys` 手工枚举、`spec_sha256` 手工粘贴；可以做
    `loom doctor --check-spec` 列出"声明与磁盘 spec 不一致"的实例。属于可用性，不是能力面。
+4. **`loom audit stats`（最常用能力排行）**：从既有审计哈希链派生，零新增状态。价值是给 agent
+   一个"这个实例平时用哪几条"的入口，等价于 mcp2cli 的 usage ranking，但不写第二份计数文件。
+5. **交互式 OAuth（授权码 + PKCE）**：见 §2「交互式 OAuth」一行。需要 ADR，且必须落在
+   `http` 驱动（宿主不认识协议）；优先级取决于真实用户是否被"只能 client_credentials"挡住。

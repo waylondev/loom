@@ -132,7 +132,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 宿主空载体积 | **不设阈值**（ADR-085 撤销 N3 体积门禁，I9 只保留进程模型）。当前实测 linux/amd64：`CGO_ENABLED=0 -s -w` → **15,245,474 B ≈ 14.54 MiB**；发布形态（`-trimpath` + 版本注入）→ **15,495,330 B ≈ 14.78 MiB**（2026-12-09，Go 1.26.11，`version=0.5.2`）。ADR-085 前的基线 7,232,000 B ≈ 6.90 MiB（Windows/amd64，自研 wire 客户端时期），涨约 2 倍即「把协议交还给官方库」的确定成本。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
+| 宿主空载体积 | **不设阈值**（ADR-085 撤销 N3 体积门禁，I9 只保留进程模型）。当前实测 linux/amd64：`CGO_ENABLED=0 go build -ldflags="-s -w"` → **15,868,169 B ≈ 15.13 MiB**；发布形态（`-trimpath` + 版本注入）→ **15,650,978 B ≈ 14.93 MiB**（2026-12-30，Go 1.26.12，`version=0.7.0`）。数值随版本变化，重测即照 `scripts/release-package.sh` 的构建参数跑一次 `stat`，不要凭记忆抄旧数。ADR-085 前的基线 7,232,000 B ≈ 6.90 MiB（Windows/amd64，自研 wire 客户端时期），涨约 2 倍即「把协议交还给官方库」的确定成本。**本节是全仓库唯一的体积权威，其余文档一律引用本节，不另记数值** |
 | 宿主测试 | `go vet ./...` + `go test ./...` 全绿 ✅ |
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.62 的实测行（**54 PASS / 0 FAIL / 0 SKIP / 0 N/A**） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
@@ -140,16 +140,16 @@
 | M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 13 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
-| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 十二 job：lint / fuzz-smoke / build-vet-test 三平台 / plugin-scaffold / plugin-scaffold-external / e2e-backends / e2e-mq / e2e-mq-security / e2e-file / e2e-oracle；job 清单与本行由 `TestDocsBackendStatus` 对齐，09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42） |
+| 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 全量 job，清单以 07 §3.1 门禁表为准并由 `TestDocsBackendStatus` 对齐，本行不再枚举，避免 job 增减时两处打架；09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42）· 后续版本见 `CHANGELOG.md`（当前 `0.7.0`：声明式能力 + `http`/`grpc` 协议族，ADR-125～137） |
 | 扩展性 | 加驱动 / 加能力 / 加 kind **零宿主改动**（ADR-041 元驱动 + ADR-043 声明化，§8.2/§8.6 实证）；剩余天花板只在"表达力"（§8.3），不是宿主限制 |
 
 ## 2. 环境与产物
 
 | 项 | 值 |
 |---|---|
-| 宿主二进制 | `dist/consistency/loom.exe` = **7,232,000 bytes**（`-ldflags="-s -w"`，`CGO_ENABLED=0`，Go 1.26.11，2026-11-30 重建；与 §1 体积行同源） |
+| 宿主二进制 | 体积见 §1 体积行（本节不重复数值，避免两份事实互相漂移）；构建参数 `CGO_ENABLED=0` + `-ldflags="-s -w"`，发布另加 `-trimpath` 与版本注入 |
 | 体积 | 只记录不设门禁（ADR-085）；当前见 §1 体积行 |
-| 插件 | 全部 10 个 module：`echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind）、`db-file`、`db-postgres`、`db-mysql`、`db-oracle`、`db-redis`、`mq-kafka`、`mq-mqtt`、`file-sftp` |
+| 插件 | 全部 13 个 module：`echo`（测试 kind）、`cache-memory`（首个非 db/mq/file 生态 kind）、`db-file`、`db-postgres`、`db-mysql`、`db-oracle`、`db-redis`、`db-mongo`、`mq-kafka`、`mq-mqtt`、`file-sftp`、`http`、`grpc` |
 | golden | `testdata/golden/version.json`、`echo.json`（`metrics.duration_ms` 归一化） |
 | 本机可用服务 | SQLite（文件型，零依赖）；**无 PG / Redis / Kafka 服务端** |
 

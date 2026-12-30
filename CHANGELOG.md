@@ -47,6 +47,13 @@
   `commands_total` / `commands_truncated`，message 与 hint 两处都截——1307 能力实例上
   `loom http qery` 的信封从 48 KB 降到 3.7 KB，`loom schema http` 从 56 KB 降到 2.1 KB。
   最近匹配/唯一前缀仍在全量名单上算（截断只影响展示）。
+- **文档与代码重新对齐（同一版）**：`docs/09` §1 的"全仓唯一体积权威"行还是 0.5.2 的读数
+  （15,245,474 / 15,495,330 B），§2 又并列留着自研 wire 时期的 `7,232,000 B`——两处互相矛盾且都自称现状。
+  现改为本轮实测（2026-12-30，Go 1.26.12，`0.7.0`）：`-s -w` **15,868,169 B ≈ 15.13 MiB**、
+  发布形态 **15,650,978 B ≈ 14.93 MiB**，§2 只引用不再重复数值；§2 插件清单 10 → 13 个 module；
+  §1 里程碑行不再枚举 `ci.yml` 的 job（改指 07 §3.1 门禁表），job 增减不会再有第二处打架。
+  `docs/13` 补入本轮调研的同类项目（mcp2cli / cli-printing-press / octo-cli / open-connector / mcpo / cortex）
+  与四条"为什么不抄"，并把交互式 OAuth 写成**未做待 ADR**而不是"拒绝"，附上无状态约束下的折中形态。
 - **门禁**：`scripts/acceptance-http.sh` 14 → **18 条断言**（5A.1–5A.4：`--dry-run` 自述 `sent:false`、
   不带响应体、凭据不回显、`--body -` 原样上送）；`plugins/http` 0.6.0 → **0.7.0**。
 
