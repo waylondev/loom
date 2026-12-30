@@ -11,6 +11,12 @@
   `status --check` `ms:76`；错口令 → `CONNECT_FAILED` + SASL `[58]`，去掉 `--attach tls_ca` → `x509: certificate signed by
   unknown authority`（证明 CA 真被用上）。踩坑：`keytool -certreq` 不带 `-ext SAN=…` 会丢 SAN，Go 不认 CN 回落（09 §8.112）。
   仍未取证的两格如实记：SFTP 私钥（本机无 sshd）、Kafka `scram-sha-*`（broker 只配了 PLAIN）。
+- **SFTP 私钥认证有一次真的登进去了（补格）**：此前 `private_key` 只有"文件读不到/解析不了"的负向单测，
+  CI 的 `e2e-file` 用的是 atmoz/sftp 的**口令**账号。现在 `plugins/file-sftp` 的测试起一个**只认公钥的真 sshd**
+  （同一套 `x/crypto/ssh` + `sftp.NewServer` jail），客户端只给 `private_key`（`ssh.MarshalPrivateKey` 写出的
+  OpenSSH PEM，与 `ssh-keygen` 同形）→ 真的 `file.mkdir` 出目录；换一把钥匙 → `CONNECT_FAILED`（服务端拒的）。
+  顺带把 09 §8.112 的口径改正：**Kafka 的 SASL_SSL/SCRAM 早已被 CI 的 `e2e mq security` 覆盖**（09 §8.38），
+  本机 broker 只配 PLAIN 是因为 SCRAM 用户库得建在 broker 侧，不是没验。
 
 - **`loom status --check`：通不通问得出来（宿主 0.7.0，ADR-142）**：`doctor` 明说不连目标系统、`status` 只做静态自省、
   `login` 只在登录那一刻握手——"上周接的那个实例今天还通不通"此前无处可问，只能真发一条业务请求（可能写数据）

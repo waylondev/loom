@@ -4261,8 +4261,14 @@ broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.
 - **一条命令带两样材料**：`--secret-file` 给第二个凭据（stdin 只够一个）、`--attach` 把 CA 拷进
   `--home/files/` 并在 config 写拷贝后的路径。两个键名都是驱动读的 config 键（`sasl_user`/`sasl_password`/`tls_ca`），
   宿主不认识它们的语义。
-- **缺口（如实记）**：本机仍有两条没做端到端读数——
-  - **SFTP 私钥登录**：本机没有 `sshd`（`scripts/acceptance-file.sh` 在 CI 用 `atmoz/sftp` 容器验，
-    但那格用的是口令），私钥路径只有单测。
-  - **Kafka `scram-sha-*`**：本机 broker 只配了 `PLAIN`；scram 需要 broker 侧用户库（`kafka-configs --alter --add-config`），
-    机制层由 kafka-go 提供，未单独取证。
+- **哪些已经验过、哪些没有（口径要分清）**：
+  - **Kafka 的 SASL_SSL / SCRAM**：CI job `e2e mq security (kafka sasl_ssl / mqtt auth)` 早就用真 TLS +
+    `PLAIN` + `SCRAM-SHA-256` + `StandardAuthorizer`（无 ACL → 7）覆盖过（09 §8.38），本格只是把
+    "`login` 的两样材料同一次给清"补上；本机 broker 只配了 `PLAIN`，因为 SCRAM 的用户库要在 broker 侧建。
+  - **SFTP**：口令认证在 CI job `e2e sftp file backend (real sshd)`（atmoz/sftp 容器）覆盖；
+    **私钥认证**原先是只有"读文件失败/解析失败"的负向单测，现在补了一格正向——`plugins/file-sftp`
+    的 `startServerPubKey` 起一个**只认公钥的真 sshd**（同一套 `x/crypto/ssh` + `sftp.NewServer` jail），
+    客户端只给 `private_key`（`ssh.MarshalPrivateKey` 写出的 OpenSSH PEM，与 `ssh-keygen` 同形）就能登进去
+    并真的 `file.mkdir` 出目录；换一把钥匙 → `CONNECT_FAILED`（服务端真的拒了，不是本地短路）。
+    仍没有的：`login --attach private_key` 走容器 sshd 的宿主级闭环（机械上与 Kafka 的 `--attach tls_ca`
+    同一路径，后者已有真读数）。

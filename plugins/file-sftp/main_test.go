@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/gob"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"os"
@@ -552,5 +553,109 @@ func TestSFTPRootIsSubdirOfSessionCwd(t *testing.T) {
 		}
 	} else {
 		t.Error("root 之外的路径应当被拒绝")
+	}
+}
+
+// startServerPubKey 起一个**只认公钥**的真实 sshd（同一个真线协议 + sftp.NewServer jail），
+// 用来验 `private_key` 这条认证路径——CI 的 e2e-file 用的是 atmoz/sftp 的口令认证，
+// 私钥路径此前只有"读文件失败/解析失败"的负向断言，没有一次真的用私钥登进去。
+func startServerPubKey(t *testing.T, authorized ssh.PublicKey) *testServer {
+	t.Helper()
+	dir := t.TempDir()
+	signer := newSigner(t)
+	want := authorized.Marshal()
+
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() == "loom" && bytes.Equal(key.Marshal(), want) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("unknown public key for %q", c.User())
+		},
+	}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveSSH(nc, cfg, dir)
+		}
+	}()
+	return &testServer{
+		addr:       ln.Addr().String(),
+		dir:        dir,
+		root:       path.Clean("/" + filepath.ToSlash(dir)),
+		hostKeyB64: base64.StdEncoding.EncodeToString(ssh.MarshalAuthorizedKey(signer.PublicKey())),
+	}
+}
+
+// writeOpenSSHKey 把私钥写成 OpenSSH PEM（与用户 `ssh-keygen -t ed25519` 的产物同形）。
+func writeOpenSSHKey(t *testing.T, dir string) (string, ssh.PublicKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatalf("marshal private key: %v", err)
+	}
+	p := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(p, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pubKey, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, pubKey
+}
+
+// TestSFTPPrivateKeyAuth 私钥认证端到端：只给 private_key（不给口令）也能登进真 sshd 并干活。
+func TestSFTPPrivateKeyAuth(t *testing.T) {
+	keyDir := t.TempDir()
+	keyPath, pubKey := writeOpenSSHKey(t, keyDir)
+	ts := startServerPubKey(t, pubKey)
+	i := connect(t, ts, map[string]string{"password": "", "private_key": keyPath})
+
+	if _, err := i.Invoke(context.Background(), "demo", "file.mkdir", map[string]any{
+		"path": ts.root + "/bykey",
+	}); err != nil {
+		t.Fatalf("mkdir with private key: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(ts.dir, "bykey")); err != nil || !st.IsDir() {
+		t.Fatalf("服务端没建出目录: %v", err)
+	}
+}
+
+// TestSFTPPrivateKeyRejected 私钥不匹配 → CONNECT_FAILED（服务端真的拒了，不是本地短路）。
+func TestSFTPPrivateKeyRejected(t *testing.T) {
+	_, serverPub := writeOpenSSHKey(t, t.TempDir())
+	ts := startServerPubKey(t, serverPub)
+	// 客户端用另一把钥匙
+	clientKeyPath, _ := writeOpenSSHKey(t, t.TempDir())
+
+	i := &impl{conns: map[string]*conn{}}
+	host, port, err := net.SplitHostPort(ts.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = i.Connect(context.Background(), "demo", types.ConnConfig{Params: map[string]string{
+		"host": host, "port": port, "user": "loom", "root": ts.root,
+		"private_key": clientKeyPath,
+	}})
+	if err == nil {
+		t.Fatal("错钥匙不该连上")
+	}
+	if pe, ok := err.(*types.PluginError); !ok || pe.Code != types.ErrConnectFailed {
+		t.Fatalf("应 CONNECT_FAILED，实得 %#v", err)
 	}
 }
