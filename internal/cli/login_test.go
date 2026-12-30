@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -114,7 +115,7 @@ func TestLoginStoresSecretAndNeverEchoesIt(t *testing.T) {
 	if string(b) != secret {
 		t.Errorf("密钥文件内容不对: %q", b)
 	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(path); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("密钥文件权限必须是 0600: %v", st.Mode().Perm())
 	}
 	res := loginResultOf(t, out)
@@ -361,7 +362,7 @@ func TestLoginSecretFileForSecondCredential(t *testing.T) {
 		if string(b) != want {
 			t.Errorf("%s = %q (want %q)", name, b, want)
 		}
-		if st, _ := os.Stat(filepath.Join(home, "secrets", name)); st.Mode().Perm() != 0o600 {
+		if st, _ := os.Stat(filepath.Join(home, "secrets", name)); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 			t.Errorf("%s 权限必须是 0600: %o", name, st.Mode().Perm())
 		}
 	}

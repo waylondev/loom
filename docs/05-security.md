@@ -93,10 +93,12 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 引用语法原本只有**读**（`Resolve`）。`loom login` 补上**写**：一句命令把实例声明写进 config、
 把密钥写进 `keyring:`/`file:`，于是"登录一次、之后所有调用复用"在 loom 侧闭环。
 
-- **只从标准输入读密钥**（`--secret <name>`）：argv 会进 shell history、`ps` 输出与 agent 日志，
+- **只从标准输入读密钥**（`--secret <name>`；第二个及以后的密钥用 `--secret-file name=<文件>`）：argv 会进 shell history、`ps` 输出与 agent 日志，
   是"看得见的泄漏"。信封只报 `bytes`（长度），不报值——判断"贴对了吗"够用，且不落任何可读副本。
 - **存处二选一**：`keyring`（默认，service `loom`，account `<id>-<name>`）或
   `file:<home>/secrets/<id>-<name>`（`--secret-store file`）。文件恒 0600、父目录 0700、临时文件 + rename。
+  **Windows 上 0600 只映射到只读位**（`Mode().Perm()` 恒 0666），实际保护来自 NTFS ACL 与用户目录
+  隔离，仓库里的权限断言只在 POSIX 上跑（CI 的 windows leg 跳过该断言，其余照验）——不假装它成立。
 - **不自动降级**（ADR-003 同一条）：写不进钥匙串（服务器/容器/CI 无 Secret Service）⇒
   `SERVICE_NOT_AVAILABLE`(4) + 明确提示改用 `--secret-store file`；**不会**悄悄改成落盘。
 - **拒绝的写入**：`env:`（由运行环境提供，写它等于改别人的环境）、空值与含换行的值（单行 secret 是唯一

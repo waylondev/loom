@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -25,14 +26,15 @@ func TestWriteFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	// Windows 的 chmod 只映射到只读位，Mode().Perm() 恒 0666/0777：权限断言只在 POSIX 上成立
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("权限必须是 0600，得到 %o", st.Mode().Perm())
 	}
 	if b, _ := os.ReadFile(path); string(b) != "s3cr3t" {
 		t.Errorf("内容 = %q", b)
 	}
 	// 父目录按 0700 建（凭据文件不该被同机其他用户列目录）
-	if d, _ := os.Stat(filepath.Dir(path)); d.Mode().Perm() != 0o700 {
+	if d, _ := os.Stat(filepath.Dir(path)); runtime.GOOS != "windows" && d.Mode().Perm() != 0o700 {
 		t.Errorf("父目录权限 = %o", d.Mode().Perm())
 	}
 

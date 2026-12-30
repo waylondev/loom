@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,7 +34,7 @@ func TestUpsertInstanceCreatesFile(t *testing.T) {
 	if len(f.Instances) != 1 || f.Instances[0].ID != "fresh" || f.Instances[0].Plugin != "db:file" {
 		t.Fatalf("instances = %+v", f.Instances)
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Errorf("新建 config 必须是 0600（权限语义与凭据同口径）: %v %v", st, err)
 	}
 }
