@@ -3690,3 +3690,25 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   随后请求带 Bearer / 真 TCP 回调 / `state` 不匹配拒且不打 token 端点 / 过期与缺失 exit 7 / 非授权码实例报
   `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（38 条，真 302 回调 + 真 PKCE 换码 + logout + `client_auth` 三值各走一遍），
   CI `e2e-http` job 第二步；真实读数见 09 §8.113。
+
+### ADR-144 `loom doctor --check-spec`：只比摘要，不解析 spec
+
+- **问题**：`config.spec_sha256` 是"声明与 spec 是同一份"的承诺，但兑现点只在**下一次真调用**——
+  `http:raw` 在取 operation 索引时才发现摘要不符、fail-closed。也就是说漂移是"跑到一半才知道"，
+  而 agent 那时已经在执行任务。缺一个**提前、离线、一次问遍所有实例**的入口。
+- **决策**：`loom doctor` 加可选档 `--check-spec`。对每个同时配了 `spec` 与 `spec_sha256` 的实例：
+  读该文件 → 算 `sha256` → 与 `spec_sha256` 比字符串。三种结局：一致（绿，报两个摘要）、
+  不一致（红，报 `declared_sha256` 与磁盘实值，并给重生成声明的命令）、文件读不到（红）。
+  未写 `spec_sha256` 的实例**绿但自述"未做漂移对账"**——合法配置，但 doctor 不能把"没查"说成"查过"。
+- **边界（为什么这条不破薄包装）**：算摘要不需要懂任何协议，宿主读的是**字节**，不是 `paths`/`protos`。
+  "operation 还在不在、入参有没有改"仍由插件在调用期按自己的索引 fail-closed，宿主不做这件事——
+  这也是 ADR-125 的立场：宿主不认识 OpenAPI，`file:`/`db:`/`mq:` 实例天然没有 `spec` 键，自动跳过。
+- **默认不跑**：`--check-spec` 是加档，因为它真的会读磁盘（有的实例 spec 在网络盘、共享目录）。
+  裸 `doctor` 的检查集与耗时不变；这一档只在被要求时出现，check 名统一为 `instance_spec:<id>`，
+  `verifies: "spec_file_digest_matches_declaration"` 把射程写在结果里。
+- **代价**：每个 spec 实例读一遍整份 spec（大 spec 几十 MB 时会慢，所以不默认跑）；相对路径按**当前工作目录**
+  解析（与插件进程一致），换目录跑可能报"读不到"——detail 里带的是原始字符串，看得见。
+- **验收**：`internal/cli/doctor_spec_test.go` 五格（一致绿 / 不一致红且两个摘要都在 / 文件没了红 /
+  无摘要绿但自述未对账 / 不带 flag 一个都不出现）。
+  真读数（09 §8.116）：本机 `pets`（petstore3）与 `bin`（httpbin）两个 spec 实例都 `ok:true` 且两个摘要相等；
+  不带 `--check-spec` 时 `instance_spec:*` 条数为 0。

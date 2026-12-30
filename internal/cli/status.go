@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,8 @@ import (
 // newDoctorCmd: `loom doctor`（豁免命令）自检环境与集成。
 // 不依赖插件运行；只检查宿主环境（config/plugin-dir/二进制发现/stdout 纪律）。
 func newDoctorCmd() *cobra.Command {
-	return &cobra.Command{
+	var checkSpec bool
+	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "自检宿主环境（不连目标系统）",
 		Args:  noPositional,
@@ -102,6 +104,13 @@ func newDoctorCmd() *cobra.Command {
 					}
 					checks = append(checks, credentialCheck(inst.ID, inst.Credentials))
 				}
+			}
+
+			// 5b. spec 摘要对账（`--check-spec`，默认不跑）：只比"声明时记下的摘要"与"磁盘上这份文件"
+			// 是否还是同一份，**不解析 spec、不判断 operation 是否还在**——宿主不认识 OpenAPI，
+			// 那属于插件的事（`http:raw` 在调用期按 operation 索引 fail-closed）。
+			if checkSpec && cfg != nil {
+				checks = append(checks, specDigestChecks(cfg)...)
 			}
 
 			// 4. 插件目录内容
@@ -191,6 +200,75 @@ func newDoctorCmd() *cobra.Command {
 			}, time.Since(start).Milliseconds()))
 			return nil
 		},
+	}
+	// `--check-spec` 是**可选加档**：默认的 doctor 不读任何 spec 文件（有些实例的 spec 在
+	// 网络盘/共享目录上，默认跑会慢）。加了这一档也只做一件事——算摘要比字符串。
+	cmd.Flags().BoolVar(&checkSpec, "check-spec", false,
+		"额外核对每个实例的 config.spec 与 config.spec_sha256 是否仍是同一份文件（只算摘要，不解析 spec）")
+	return cmd
+}
+
+// specDigestChecks 对声明了 `spec` + `spec_sha256` 的实例做摘要对账（ADR-144）。
+//
+// 为什么是这条粒度：`spec_sha256` 存在的意义就是"声明与 spec 是同一份"的**承诺**，
+// 而漂移只在**下一次真调用**时才被插件 fail-closed 抓到——那时 agent 已经在跑任务了。
+// 这里提前、一次、离线地把所有实例问一遍，且**只碰文件字节**：算 sha256 不需要懂 OpenAPI/proto，
+// 所以薄包装没被破（宿主仍然不认识任何协议）。
+//
+// 对账不了的（路径是相对的、文件不在、没写 spec 键）都如实写在 detail 里，不假装通过。
+func specDigestChecks(cfg *config.File) []map[string]any {
+	out := []map[string]any{}
+	for _, inst := range cfg.Instances {
+		path := strings.TrimSpace(stringValue(inst.Config["spec"]))
+		want := strings.TrimSpace(stringValue(inst.Config["spec_sha256"]))
+		if path == "" {
+			continue // 不是 spec 派生的实例（手写声明的 http 实例、db/mq/file 实例），没有可对的东西
+		}
+		c := map[string]any{
+			"name":     "instance_spec:" + inst.ID,
+			"verifies": "spec_file_digest_matches_declaration",
+			"spec":     path,
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			c["ok"] = false
+			c["detail"] = "spec 文件读不到（声明还在，文件已不可用）: " + err.Error()
+			out = append(out, c)
+			continue
+		}
+		got := fmt.Sprintf("%x", sha256.Sum256(raw))
+		c["sha256"] = got
+		if want == "" {
+			// 没写摘要 = 漂移检测没开。这不是错误（合法配置），但 doctor 必须说出来，
+			// 否则"检查过了"会被读成"对账过了"。
+			c["ok"] = true
+			c["detail"] = "未声明 spec_sha256，未做漂移对账（插件在调用期仍会按 operation 索引 fail-closed）"
+			out = append(out, c)
+			continue
+		}
+		c["declared_sha256"] = want
+		if !strings.EqualFold(want, got) {
+			c["ok"] = false
+			c["detail"] = fmt.Sprintf("spec 与声明不是同一份：config.spec_sha256=%s，磁盘现在是 %s（重新生成声明：loom-plugin-http-raw spec --file %s，或把 config.spec_sha256 改成磁盘值）", want, got, path)
+			out = append(out, c)
+			continue
+		}
+		c["ok"] = true
+		out = append(out, c)
+	}
+	return out
+}
+
+// stringValue 把 config 里的标量都读成字符串：YAML 里 `spec_sha256: 8039bfb7…` 可能被解析成字符串，
+// 也可能是别的标量（数字/布尔）。这里不猜类型，只取"用户写下的那串字符"。
+func stringValue(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	default:
+		return fmt.Sprintf("%v", t)
 	}
 }
 

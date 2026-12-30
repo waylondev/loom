@@ -4362,3 +4362,21 @@ curl/redis-cli/gh 各有一套参数与输出形状，agent 每接一个系统�
 - 不证明"更省 token"：字节数不等于 token 数，这里只报字节，不乘系数；
 - 覆盖面那行是**本测量环境**（1 插件）的真读数，不是 13 插件全量——想要全量就照着本节的跑法把插件装齐再跑一遍；
 - 对照里 `gh` / `redis-cli` 没有进表：它们各自要求的参数和这个 HTTP 任务不是同一件事，硬拉进表就是造数。
+
+### 8.116 `loom doctor --check-spec` 的读数（ADR-144）
+
+`schema` 一侧的"声明与 spec 是否同一份"此前只在**调用期**才被抓住（`http:raw` 取 operation 索引时
+fail-closed，见 09 §8.99）。这一档把它提前到自检：`loom doctor --check-spec` 只算文件摘要比字符串。
+
+| 用例 | 读数 |
+|---|---|
+| 本机真实 home：`pets`（petstore3.json） | `ok:true`；`declared_sha256` 与磁盘实值均为 `00441c05…5c82` |
+| 本机真实 home：`bin`（httpbin.json） | `ok:true`；两边均为 `f31c8bef…edab` |
+| 同一 home 不加 `--check-spec` | `instance_spec:*` 条数 **0**（可选加档，默认行为不变） |
+| 单测：声明摘要与磁盘不符 | check `ok:false`，`detail` 含"不是同一份"，`declared_sha256` 与 `sha256` 都给出 |
+| 单测：spec 文件被删 | check `ok:false`，`detail` 含"读不到" |
+| 单测：实例没写 `spec_sha256` | check `ok:true`，`detail` 含"未做漂移对账"（不把"没查"说成"查过"） |
+| 单测：`db:`/`mq:`/`file:` 等无 `spec` 键的实例 | 不产生任何 `instance_spec` 条（没有可对的东西） |
+
+- **没验的**：没有拿一份**真在漂移中的远端 spec**（网络盘/CI 产物）跑过——本机两份 spec 都是本地的、稳定的；
+  路径解析这件事的边界（相对路径按当前目录算）只有单测覆盖，没在真实网络盘上撞过。
