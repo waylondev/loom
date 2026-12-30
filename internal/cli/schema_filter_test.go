@@ -7,6 +7,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -65,15 +66,23 @@ func TestFilterServicesNoMatch(t *testing.T) {
 	}
 }
 
-// 排序可预测：同一份索引任何时候给出同一个顺序（按能力名字典序）。
+// 顺序可预测：同一份索引任何时候给出同一个顺序。
+//
+// 视图是 map（Go 的 map 迭代无序），调用方看到的顺序来自 **encoding/json 对对象键的排序**——
+// 所以这里断言的是"序列化后的键序为字典序"（agent 实际读到的形态），而不是 map 迭代序。
 func TestFilterServicesOrderIsStable(t *testing.T) {
 	view, _ := filterServices(fakeServices(), "http.", 0)
-	names := make([]string, 0, len(view))
-	for n := range view {
-		names = append(names, n)
+	if len(view) != 2 {
+		t.Fatalf("应命中 2 条: %v", view)
 	}
-	if len(names) != 2 || !strings.HasPrefix(names[0], "http.issues") {
-		t.Fatalf("顺序应按字典序: %v", names)
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("序列化: %v", err)
+	}
+	first := strings.Index(string(raw), "http.issues_add_assignees")
+	second := strings.Index(string(raw), "http.repos_upload_release_asset")
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("序列化后的键序应为字典序: %s", raw)
 	}
 }
 
