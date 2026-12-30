@@ -202,7 +202,9 @@
         <div class="tag">规模 · 实测</div>
         <h3>几百上千条也能挂得上</h3>
         <p>petstore3 <b>19</b> 条、Jira 官方 swagger <b>632</b> 条、GitHub REST <b>1307</b> 条；
-          生成 0.9–1.5 s，挂载后 <code>--help</code> 约 1 s 列出，说明列直接来自 spec 的 summary。</p>
+          生成 0.9–1.5 s，挂载后 <code>--help</code> 约 1 s 列出，说明列直接来自 spec 的 summary。
+          上千条也不靠 <code>grep</code> 找：<code>loom schema --filter upload</code> 只列名字或说明命中的那几条，
+          <code>matched_total</code> / <code>truncated</code> 自述有没有被截断。</p>
       </div>
       <div class="card">
         <div class="tag">安全 · ADR-135</div>
