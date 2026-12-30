@@ -76,3 +76,27 @@ func TestFilterServicesOrderIsStable(t *testing.T) {
 		t.Fatalf("顺序应按字典序: %v", names)
 	}
 }
+
+// 空过滤、负 limit、无过滤却给 limit：三种"写了但没写对"都必须 fail-closed。
+// 串默认值（空串=全量、负数=不截断）会让调用方以为自己过滤了，比报错更难查。
+func TestSchemaFilterArgsFailClosed(t *testing.T) {
+	home := t.TempDir()
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"空 filter", []string{"--filter", ""}, "--filter 需要一个非空子串"},
+		{"负 limit", []string{"--filter", "x", "--limit", "-1"}, "--limit 不能为负"},
+		{"只给 limit", []string{"--limit", "3"}, "--limit 只与 --filter 同用"},
+	}
+	for _, c := range cases {
+		out, code := runCLI(append([]string{"--home", home, "schema"}, c.args...)...)
+		if code != 2 {
+			t.Fatalf("%s: exit=%d，应为 2（%s）", c.name, code, out)
+		}
+		if !strings.Contains(out, c.want) {
+			t.Fatalf("%s: message 没说明怎么改（%s）", c.name, out)
+		}
+	}
+}

@@ -32,6 +32,26 @@ func newSchemaCmd() *cobra.Command {
 			// 是自省面上最贵的一种失败。两种写法同义，同时给则明确报错，不猜。
 			filter, _ := cmd.Flags().GetString("filter")
 			limit, _ := cmd.Flags().GetInt("limit")
+			// 空值与负数是"写了但没写对"：`--filter ""` 会被读成全量、`--limit -1` 会被读成不截断，
+			// 两种都让调用方以为自己在过滤（ADR-140 fail-closed，不静默改语义）。
+			if cmd.Flags().Changed("filter") && filter == "" {
+				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+					"--filter 需要一个非空子串；看全量索引请不要带 --filter",
+					envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+				return nil
+			}
+			if limit < 0 {
+				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+					fmt.Sprintf("--limit 不能为负（收到 %d）；0 表示全列，正数表示最多列几条", limit),
+					envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+				return nil
+			}
+			if cmd.Flags().Changed("limit") && filter == "" {
+				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+					"--limit 只与 --filter 同用（无过滤的索引视图就是全量）",
+					envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+				return nil
+			}
 			if filter != "" && (len(args) > 0 || capFlagOf(cmd) != "") {
 				// 过滤是"看索引"的动作，单能力查询已是精确视图：两者同给说明调用方在猜，
 				// 猜的结果（被过滤掉的精确查询）比报错更难查。

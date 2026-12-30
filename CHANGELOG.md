@@ -87,6 +87,7 @@
   agent 的上下文，而它真正想问的是"有没有跟 issue/runner 相关的接口"。无匹配是 `ok:true` + warning
   （不是错误）；`--filter` 与能力名同给 → `BAD_ARGUMENT`（不猜你要过滤还是精确查）。
   实测：`--filter issue --limit 5` → `matched_total:90 / truncated:true`，端到端 1.57 s（09 §8.108）。
+  参数面 fail-closed：空 `--filter ""`（≠ 不带 flag）、负 `--limit`、无过滤却给 `--limit` 全 `BAD_ARGUMENT/2`。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

@@ -4091,6 +4091,7 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | `loom schema --filter upload` | 名字与说明双通道命中（说明命中例：`http.repos_upload_release_asset` 的 `description="Upload a release asset"`） |
 | `loom schema --filter zzzz-nothing` | `ok:true` / `matched_total:0` / warning「没有能力名或说明包含 "zzzz-nothing"（本机共 1317 个能力；不带 --filter 看全量）」 |
 | `loom schema http.get --filter a` | exit **2** `BAD_ARGUMENT`（过滤视图与精确查询同给 → 不猜） |
+| `--filter ""` / `--limit -1` / 只给 `--limit 3` | 三条均 exit **2** `BAD_ARGUMENT`，message 各自说清正确写法（空串≠不带 flag、0=全列、`--limit` 只与 `--filter` 同用） |
 | 单条 `loom schema http.repos_upload_release_asset` | `description: "Upload a release asset"`（说明来自 spec summary，ADR-136 已有） |
 
 - **单测侧**（`internal/cli/schema_filter_test.go` 四格）：名字/说明/大小写三通道、截断时
