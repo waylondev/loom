@@ -113,6 +113,8 @@ func collectAuditStats(path string, since time.Time, top int) (map[string]any, e
 	}
 	defer f.Close()
 
+	// 分组键是"能力 + 实例"：同一能力在两个实例上是两行——只按能力名合并、再塞一个
+	// 首个见到的实例名，就是拿 A 的读数为 B 的调用背书（读数会指错机器）。
 	rows := map[string]*auditStatsRow{}
 	codes := map[string]int{}
 	total, inWindow, unparsable := 0, 0, 0
@@ -135,19 +137,20 @@ func collectAuditStats(path string, since time.Time, top int) (map[string]any, e
 		}
 		inWindow++
 
+		key := r.Command + "\x00" + r.Instance
 		switch r.Event {
 		case audit.EventInvoke, audit.EventWriteInvoke:
-			row := rows[r.Command]
+			row := rows[key]
 			if row == nil {
 				row = &auditStatsRow{Command: r.Command, Instance: r.Instance}
-				rows[r.Command] = row
+				rows[key] = row
 			}
 			row.Calls++
 		case audit.EventInvokeResult, audit.EventWriteResult:
-			row := rows[r.Command]
+			row := rows[key]
 			if row == nil {
 				row = &auditStatsRow{Command: r.Command, Instance: r.Instance}
-				rows[r.Command] = row
+				rows[key] = row
 			}
 			row.Results++
 			if r.ExitCode != nil && *r.ExitCode != 0 {
@@ -188,7 +191,13 @@ func collectAuditStats(path string, since time.Time, top int) (map[string]any, e
 		if ca != cb {
 			return ca > cb
 		}
-		return a["command"].(string) < b["command"].(string)
+		if a["command"].(string) != b["command"].(string) {
+			return a["command"].(string) < b["command"].(string)
+		}
+		// 同能力跨实例：按实例名升序，仍保证同一份文件任何时刻同一顺序。
+		ia, _ := a["instance"].(string)
+		ib, _ := b["instance"].(string)
+		return ia < ib
 	})
 	commandsTotal := len(list)
 	truncated := false

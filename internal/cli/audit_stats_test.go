@@ -171,3 +171,32 @@ not-json
 		t.Fatalf("缺 warning: %v", out["warnings"])
 	}
 }
+
+// 同一能力在两个实例上调用：必须两行，而不是合并成一行再标上"首个见到的实例"。
+// 只按能力名合并 = 拿 A 的读数为 B 的调用背书，读数会把 agent 指到错的机器上。
+func TestAuditStatsSplitsByInstance(t *testing.T) {
+	now := time.Now()
+	recs := []audit.Record{
+		{Time: now, Event: audit.EventInvoke, Command: "http.get", Instance: "a"},
+		{Time: now, Event: audit.EventInvokeResult, Command: "http.get", Instance: "a", ExitCode: intPtr(0)},
+		{Time: now, Event: audit.EventInvoke, Command: "http.get", Instance: "b"},
+		{Time: now, Event: audit.EventInvokeResult, Command: "http.get", Instance: "b", ExitCode: intPtr(5)},
+	}
+	p := writeAuditFile(t, recs)
+	out, err := collectAuditStats(p, time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	list := out["commands"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("应拆成 2 行（每实例一行），实际 %d：%v", len(list), list)
+	}
+	first, second := list[0].(map[string]any), list[1].(map[string]any)
+	// 同 calls（各 1）时按实例名升序：a 在前，且失败数各自独立。
+	if first["instance"] != "a" || first["failures"].(int) != 0 {
+		t.Fatalf("第一行应是实例 a 且 0 失败: %v", first)
+	}
+	if second["instance"] != "b" || second["failures"].(int) != 1 {
+		t.Fatalf("第二行应是实例 b 且 1 失败: %v", second)
+	}
+}

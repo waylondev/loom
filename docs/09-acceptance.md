@@ -4046,7 +4046,8 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | `audit verify` | `valid:true` / `bad_line:0` / `records:12` / `pairing{attempt:6,result:6,attempt_only:0,result_only:0,balanced:true}` —— 与 stats 的 `calls/results` **逐数一致**（两个命令读的是同一份文件、同一口径） |
 | `audit stats --since 0s` | exit **2** `BAD_ARGUMENT`（与 `audit verify --since` 同一句文案，不新增第二套解析） |
 
-- **单测侧**（`internal/cli/audit_stats_test.go`，五格）：计数/均值/失败数/排序（同数按名字升序）、
+- **单测侧**（`internal/cli/audit_stats_test.go`，六格）：计数/均值/失败数/排序（同数按名字升序）、
+  **跨实例拆分**（同一能力两个实例 → 两行，失败数各自独立）、
   `--top` 截断自述（`commands_total` + `commands_truncated`）、`--since` 双读数（整份 vs 窗口）、
   缺文件给空视图（首启即查不报错）、坏行计入 `unparsable` 并出 warning。
 - **门禁**：`go vet ./...` / `go test ./...` 全绿；`audit` 及其子命令仍属**豁免命令**（自身不写审计），

@@ -72,8 +72,9 @@
   任何已有行为；口径与 `audit verify` 同源（`calls` 数尝试事件、`failures` 只在结果事件上有意义），
   `--top` 截断配 `commands_total`/`commands_truncated` 自述。因审计是采样（ADR-114），输出带
   `chain_verified:false` 与一条 `note` 明说"这些数是下界而非账本"——不把观测值冒充账本。
-  真实读数（09 §8.106）：6 次真实 `http.get`、其中 1 次对端闭端口 → `calls:6 / failures:1 /
-  avg_ms:13 / error_codes:[{5,1}]`，与同文件的 `audit verify` 逐数一致。
+  分组键是"能力 + 实例"（同一能力在两个实例上给两行，不合并不冒充）；真实读数（09 §8.106）：
+  6 次真实 `http.get`、其中 1 次对端闭端口 → `calls:6 / failures:1 / avg_ms:13 /
+  error_codes:[{5,1}]`，与同文件的 `audit verify` 逐数一致。
 - **multipart 同名多文件段（`http:raw` 0.8.1，ADR-138 形态补完）**：`--multipart` 的数组元素也可以是
   文件对象——`'{"attachments":[{"file":"a.log"},{"file":"b.log","filename":"renamed.log"}]}'` 发**同名两段**，
   每段用自己对象里的 `filename`/`content_type`。此前数组里放对象被判为非标量直接报错，
