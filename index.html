@@ -194,6 +194,8 @@
     <h2>一份 spec，就是一个插件</h2>
     <p class="section-sub">把 OpenAPI / Swagger 文档交给 <code>http</code> 插件的 <code>spec</code> 子命令，每个 operation 变成一条带 flag 的命令；
       宿主全程不知道 HTTP 存在——它只是把命令树转发给插件。</p>
+    <p class="section-sub">认证按实例独立配置，覆盖 none / basic / bearer / 自定义头 / query 参数 /
+      oauth2（client_credentials）/ mTLS 双向证书 / 企业代理 / Jenkins CSRF crumb；凭据写 <code>credentials:</code> 引用（<code>env:</code> / <code>file:</code> / <code>keyring:</code>），不进命令行参数。</p>
     <div class="grid3">
       <div class="card">
         <div class="tag">规模 · 实测</div>
@@ -255,6 +257,16 @@ echo '{"name":"loom-dog"}' | loom http send --instance bin --method POST --path 
           <h3>不设能力天花板</h3>
           <p>loom 不判断"这条语句该不该执行"。授权在目标系统：想只读，就给一个只读账号。
              目标系统已有的机制，我们不再叠一层更弱的替身。</p>
+        </div>
+      </div>
+      <div class="why-item">
+        <div class="num">5</div>
+        <div>
+          <h3>证据在 CI 里，不在文案里</h3>
+          <p>"宿主零协议库"是 <code>scripts/check-host-deps.sh</code> 的<b>门禁断言</b>，不是承诺；
+             13 个插件对上真服务端跑 e2e：MySQL / Redis / Oracle / Kafka / MQTT / 真 sshd，PostgreSQL 在云上真实实例验收（Neon）；
+             7 份<b>公开 spec</b>（Jira 632、GitHub 1307、k8s 1175…）有独立 job 断言"确实能长出命令"。
+             本页录屏由 <code>scripts/record-demo.py</code> 真终端录制，可自己复跑。</p>
         </div>
       </div>
     </div>
