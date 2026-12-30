@@ -22,6 +22,7 @@ Agent 不需要理解任何方言：只发一条命令、只解析一个信封�
 上面这张图点开就是 56 秒录屏（`assets/demo/loom-demo.mp4`）：真敲命令、真发网络，
 对端是公开的 petstore3 与 httpbin。画面来自 pty 里 bash + loom 的真实输出，没有画界面、没有剪接假数据。
 宣传页（[index.html](index.html)）里有同一段录屏与逐功能截图。
+录制脚本是 [scripts/record-demo.py](scripts/record-demo.py)（pty + pyte + ffmpeg），可以自己重录一遍对账。
 
 ---
 
