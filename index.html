@@ -265,6 +265,15 @@ echo '{"name":"loom-dog"}' | loom http send --instance bin --method POST --path 
       <div class="why-item">
         <div class="num">5</div>
         <div>
+          <h3>接一个新系统是一条命令</h3>
+          <p><code>loom login &lt;id&gt; --plugin db:postgres --set dsn=… --secret password</code> 一次做完三件事：
+             写实例声明（<b>你手写 config 的注释与顺序不动</b>）、存密钥（只从 stdin 读，默认进系统钥匙串）、
+             真连一次并回一条<b>能直接跑</b>的下一条命令。密钥不走 argv，也不出现在信封里（只报长度）。</p>
+        </div>
+      </div>
+      <div class="why-item">
+        <div class="num">6</div>
+        <div>
           <h3>证据在 CI 里，不在文案里</h3>
           <p>"宿主零协议库"是 <code>scripts/check-host-deps.sh</code> 的<b>门禁断言</b>，不是承诺；
              13 个插件对上真服务端跑 e2e：MySQL / Redis / Oracle / Kafka / MQTT / 真 sshd，PostgreSQL 在云上真实实例验收（Neon）；
@@ -299,7 +308,11 @@ echo '{"name":"loom-dog"}' | loom http send --instance bin --method POST --path 
 tar -xzf loom-0.7.0-linux-amd64.tar.gz &amp;&amp; sudo install loom /usr/local/bin/loom
 loom init                                        <span class="c"># 生成 $LOOM_HOME/config.yaml + plugins/</span>
 loom version &amp;&amp; loom status
-loom db query -i app --sql <span class="s">"SELECT id, name FROM users LIMIT 3"</span></pre>
+
+<span class="c"># 接一个新系统：一条命令写实例声明 + 存密钥 + 真连一次（之后调用复用）</span>
+printf <span class="s">'%s'</span> <span class="s">"$PGPASS"</span> | loom login prod-pg --plugin db:postgres \
+  --set dsn=postgres://app@db.internal:5432/app --secret password
+loom db query -i prod-pg --sql <span class="s">"SELECT id, name FROM users LIMIT 3"</span></pre>
   </div>
 </section>
 

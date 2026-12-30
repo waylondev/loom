@@ -1,0 +1,245 @@
+package cli
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/waylondev/loom/internal/config"
+)
+
+// runCLIStdin 与 runCLI 同形，额外把标准输入换成给定内容（`--secret` 只从 stdin 读）。
+func runCLIStdin(stdin string, args ...string) (string, int) {
+	var buf bytes.Buffer
+	oldOut, oldIn := os.Stdout, os.Stdin
+	r, w, _ := os.Pipe()
+	inR, inW, _ := os.Pipe()
+	os.Stdout, os.Stdin = w, inR
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
+	go func() {
+		_, _ = inW.WriteString(stdin)
+		_ = inW.Close()
+	}()
+	code := Run(args)
+	_ = w.Close()
+	os.Stdout, os.Stdin = oldOut, oldIn
+	<-done
+	_ = r.Close()
+	_ = inR.Close()
+	return strings.TrimSpace(buf.String()), code
+}
+
+// login 的结果解析成 map（result 字段的形状在 03 §2 里是 any）。
+func loginResultOf(t *testing.T, out string) map[string]any {
+	t.Helper()
+	m := parseEnv(t, out)
+	res, ok := m["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("result 不是对象: %v", m["result"])
+	}
+	return res
+}
+
+// 核心路径：一条命令接进一个新实例，之后调用直接复用（无需再给参数）。
+func TestLoginCreatesInstanceAndIsReusable(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	out, code := runCLIStdin("", "--home", home, "login", "probe", "--plugin", "echo:echo")
+	if code != 0 {
+		t.Fatalf("login 失败(%d): %s", code, out)
+	}
+	m := parseEnv(t, out)
+	if m["command"] != "login" {
+		t.Errorf("command=%v", m["command"])
+	}
+	// 豁免命令：instance/plugin 字段留空，真实名字只在 result 里
+	if v, has := m["instance"]; has && v != nil && v != "" {
+		t.Errorf("login 的 instance 字段应为空: %v", v)
+	}
+	res := loginResultOf(t, out)
+	if res["instance"] != "probe" || res["plugin"] != "echo:echo" {
+		t.Errorf("result 定位不对: %v", res)
+	}
+	if res["config_created"] != true {
+		t.Errorf("首次登录应报 config_created=true: %v", res)
+	}
+	connect, ok := res["connect"].(map[string]any)
+	if !ok || connect["ok"] != true {
+		t.Errorf("连接自检没跑或没通过: %v", res["connect"])
+	}
+	next, _ := res["next"].(string)
+	if !strings.HasPrefix(next, "loom echo ") || !strings.Contains(next, "-i probe") {
+		t.Errorf("next 提示不像一条能跑的命令: %q", next)
+	}
+
+	// 配置能被读回来，且 instance 立即可用
+	f, err := config.Load(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(f.Instances) != 1 || f.Instances[0].ID != "probe" {
+		t.Fatalf("instances=%+v", f.Instances)
+	}
+	echoOut, echoCode := runCLIStdin("", "--home", home, "echo", "hi", "--instance", "probe")
+	if echoCode != 0 {
+		t.Fatalf("登录后的实例不可用(%d): %s", echoCode, echoOut)
+	}
+}
+
+// 密钥：从 stdin 读、写 0600 文件、config 里只留 ref、输出里永不出现明文。
+func TestLoginStoresSecretAndNeverEchoesIt(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	const secret = "p@ssw0rd-must-not-leak"
+	out, code := runCLIStdin(secret+"\n", "--home", home, "login", "s1",
+		"--plugin", "echo:echo", "--secret", "password", "--secret-store", "file", "--no-probe")
+	if code != 0 {
+		t.Fatalf("login 失败(%d): %s", code, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Fatal("信封里出现了密钥明文")
+	}
+	path := filepath.Join(home, "secrets", "s1-password")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("密钥文件没写出来: %v", err)
+	}
+	if string(b) != secret {
+		t.Errorf("密钥文件内容不对: %q", b)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Errorf("密钥文件权限必须是 0600: %v", st.Mode().Perm())
+	}
+	res := loginResultOf(t, out)
+	creds, ok := res["credentials"].([]any)
+	if !ok || len(creds) != 1 {
+		t.Fatalf("credentials=%v", res["credentials"])
+	}
+	c0 := creds[0].(map[string]any)
+	if c0["source"] != "file:"+path || c0["written"] != true {
+		t.Errorf("credential view 不对: %v", c0)
+	}
+	if c0["bytes"] != float64(len(secret)) {
+		t.Errorf("bytes 应报密钥长度（贴对了吗的唯一安全信号）: %v", c0["bytes"])
+	}
+	f, err := config.Load(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Instances[0].Credentials["password"] != "file:"+path {
+		t.Errorf("config 里应只留 ref: %+v", f.Instances[0].Credentials)
+	}
+}
+
+// 已存在的实例默认不动；--force 才覆盖（且不产生第二条）。
+func TestLoginRefusesExistingUnlessForced(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	if _, code := runCLIStdin("", "--home", home, "login", "dup", "--plugin", "echo:echo", "--no-probe"); code != 0 {
+		t.Fatalf("首次登录失败(%d)", code)
+	}
+	out, code := runCLIStdin("", "--home", home, "login", "dup", "--plugin", "echo:echo", "--no-probe")
+	if code != 2 {
+		t.Fatalf("重复登录应 exit 2，得到 %d: %s", code, out)
+	}
+	if m := parseEnv(t, out); m["error"].(map[string]any)["code"] != "BAD_ARGUMENT" {
+		t.Errorf("code=%v", m["error"])
+	}
+	out, code = runCLIStdin("", "--home", home, "login", "dup", "--plugin", "echo:echo", "--no-probe", "--force")
+	if code != 0 {
+		t.Fatalf("--force 应成功(%d): %s", code, out)
+	}
+	if res := loginResultOf(t, out); res["config_replaced"] != true {
+		t.Errorf("--force 应报 config_replaced=true: %v", res)
+	}
+	f, _ := config.Load(filepath.Join(home, "config.yaml"))
+	if len(f.Instances) != 1 {
+		t.Fatalf("--force 后应仍只有一条: %+v", f.Instances)
+	}
+}
+
+// 参数面 fail-closed：都在写盘之前报 BAD_ARGUMENT（exit 2）。
+func TestLoginArgsFailClosed(t *testing.T) {
+	home := newTestHome(t)
+	cases := [][]string{
+		{"login"},                              // 没有实例名
+		{"login", "x"},                         // 没有 --plugin
+		{"login", "x", "--plugin", "nonsense"}, // plugin 引用坏
+		{"login", "x", "--plugin", "echo:echo", "--set", "a=1", "--set", "a=2"}, // 重复键
+		{"login", "x", "--plugin", "echo:echo", "--set", "novalue"},             // 不是 k=v
+		{"login", "x", "--plugin", "echo:echo", "--cred", "k=plain"},            // ref 不是三种源
+		{"login", "x", "--plugin", "echo:echo", "--secret", "a", "--secret", "b"},
+		{"login", "x", "--plugin", "echo:echo", "--secret", "a", "--secret-store", "vault"},
+	}
+	for _, args := range cases {
+		out, code := runCLIStdin("s\n", append([]string{"--home", home}, args...)...)
+		if code != 2 {
+			t.Errorf("%v: exit=%d (want 2): %s", args, code, out)
+			continue
+		}
+		m := parseEnv(t, out)
+		if m["error"].(map[string]any)["code"] != "BAD_ARGUMENT" {
+			t.Errorf("%v: code=%v", args, m["error"])
+		}
+	}
+	// 空 stdin 的密钥也不是合法状态
+	out, code := runCLIStdin("\n\n", "--home", home, "login", "x", "--plugin", "echo:echo", "--secret", "pw")
+	if code != 2 || !strings.Contains(out, "空") {
+		t.Errorf("空密钥应 exit 2 并说清原因: %d %s", code, out)
+	}
+	// 一条都没走到写盘：config 不应存在
+	if _, err := os.Stat(filepath.Join(home, "config.yaml")); !os.IsNotExist(err) {
+		t.Error("参数错误路径不应写出 config")
+	}
+}
+
+// 自检失败：要求 (1) 明确报错 (2) 说清"实例已写入"，别让 agent 以为要重登录。
+func TestLoginProbeFailureStillReportsWritten(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	out, code := runCLIStdin("", "--home", home, "login", "pf", "--plugin", "echo:echo",
+		"--probe", "echo.nope")
+	if code == 0 {
+		t.Fatalf("不存在的自检能力不应成功: %s", out)
+	}
+	m := parseEnv(t, out)
+	if m["ok"] != false {
+		t.Fatalf("ok=%v", m["ok"])
+	}
+	expected, _ := m["error"].(map[string]any)["expected"].(map[string]any)
+	if expected["written"] != true || expected["instance"] != "pf" {
+		t.Errorf("失败信封必须交代「配置已写」: %v", expected)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config.yaml")); err != nil {
+		t.Errorf("实例应已写入 config: %v", err)
+	}
+}
+
+// 插件不在时：--no-probe 仍把声明与密钥写下来（登录不该被"没装插件"挡住），
+// 但 next 提示缺失要在 warnings 里说出来。
+func TestLoginWithoutPluginStillWritesConfig(t *testing.T) {
+	home := newTestHome(t)
+	out, code := runCLIStdin("", "--home", home, "login", "nopl", "--plugin", "db:file",
+		"--set", "dsn=/tmp/x.db", "--no-probe")
+	if code != 0 {
+		t.Fatalf("--no-probe 时应成功(%d): %s", code, out)
+	}
+	m := parseEnv(t, out)
+	if warns, _ := m["warnings"].([]any); len(warns) == 0 {
+		t.Errorf("插件缺失时应给 warning（next 提示拼不出来）: %v", m["warnings"])
+	}
+	f, err := config.Load(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if f.Instances[0].Config["dsn"] != "/tmp/x.db" {
+		t.Errorf("--set 没有落进 instance.config: %+v", f.Instances[0])
+	}
+}

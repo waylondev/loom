@@ -22,6 +22,14 @@ import (
 // keyringService 是系统凭据环中的服务名（`keyring:<name>` 的 name 作为账号）。
 const keyringService = "loom"
 
+// 凭据环读写走两个可替换的函数变量：CI 的 Linux runner 上没有 D-Bus / Secret Service，
+// keyring.Set 会直接失败，而"写进去再读回来"是这条命令的核心语义——不注入就没法验
+// （真机上的可用性由 09 §8.109 的手工记录覆盖，不在 CI 里假装验过）。
+var (
+	keyringGet = keyring.Get
+	keyringSet = keyring.Set
+)
+
 // Source 是一个命名凭据的源字符串（如 "env:PROD_PG_DSN"）。
 type Source struct {
 	Raw  string
@@ -69,7 +77,7 @@ func Resolve(src Source) (string, error) {
 		return readSecretFile(p)
 
 	case "keyring":
-		v, err := keyring.Get(keyringService, src.Ref)
+		v, err := keyringGet(keyringService, src.Ref)
 		if err != nil {
 			if errors.Is(err, keyring.ErrNotFound) {
 				return "", fmt.Errorf("credential keyring:%s not found in system keyring (service %s)",
@@ -140,4 +148,72 @@ func ResolveAll(m map[string]string) (map[string]string, error) {
 		out[name] = v
 	}
 	return out, nil
+}
+
+// Write 把凭据值写入**可写**的源（file / keyring）。env: 不可写。
+//
+// 为什么需要写：`credentials:` 的三种源此前只有**读**（Resolve）。于是"登录一次、之后所有调用复用"
+// 这件事在 loom 侧只完成了一半——值得用户自己塞进钥匙串或文件。这条路径把"塞"也接过来，
+// 且**从标准输入读**（不经命令行参数，避免进 shell history 与进程列表）。
+//
+// fail-closed（与读取同一口径）：
+//   - env: 明确报错——它由运行环境提供，写它等于改别人的环境，不是本命令的职责；
+//   - 值是空串或含换行 → 报错（单行 secret 是唯一被支持的形态；多行会让文件/钥匙串语义含糊）；
+//   - file: 目标若是符号链接 → 拒绝（与审计文件同一条防线，防止写到 link 指向的别处）；
+//     父目录不存在时按 0700 建（默认落在 home 下的 loom 目录里），写入走临时文件 + rename，
+//     落盘权限恒 0600（不受 umask 影响）。
+func Write(src Source, value string) error {
+	if value == "" {
+		return fmt.Errorf("credential value is empty")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("credential value must be a single line (got %d bytes with a newline)", len(value))
+	}
+	switch src.Kind {
+	case "env":
+		return fmt.Errorf("credential source %q: env: 由运行环境提供，不能用它写入（改环境变量或换 file:/keyring:）", src.Raw)
+	case "file":
+		return writeSecretFile(expandPath(src.Ref), value)
+	case "keyring":
+		if err := keyringSet(keyringService, src.Ref, value); err != nil {
+			return fmt.Errorf("credential keyring:%s: write failed: %w（无桌面会话/无 Secret Service 时请改用 file:）", src.Ref, err)
+		}
+		return nil
+	}
+	return fmt.Errorf("credential source %q: unknown kind", src.Raw)
+}
+
+// writeSecretFile 原子写一个 0600 的凭据文件（拒绝符号链接目标）。
+func writeSecretFile(path, value string) error {
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("credential file %s is a symlink；拒绝写入（目标可能在你以为之外）", path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("credential file %s: %w", path, err)
+	}
+	if dir := filepath.Dir(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("credential file %s: create dir: %w", path, err)
+		}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".loom-cred-*")
+	if err != nil {
+		return fmt.Errorf("credential file %s: temp: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // rename 成功后这里删不到东西；失败路径不会留残骸
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("credential file %s: chmod: %w", path, err)
+	}
+	if _, err := tmp.WriteString(value); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("credential file %s: write: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("credential file %s: close: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("credential file %s: rename: %w", path, err)
+	}
+	return nil
 }

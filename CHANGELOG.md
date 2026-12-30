@@ -91,6 +91,19 @@
   参数面 fail-closed：空 `--filter ""`（≠ 不带 flag）、负 `--limit`、无过滤却给 `--limit` 全 `BAD_ARGUMENT/2`。
   证据进了 CI：新增 job `e2e-schema-filter`（仓库内合成 120×2 规模的 spec，零外网），
   在真宿主 + 250 个能力上重验过滤/截断自述/参数面，**17 PASS / 0 FAIL**。
+- **接入一个新系统是一条命令（ADR-141，宿主 0.7.0）**：`loom login <id> --plugin db:postgres
+  --set dsn=... --secret password`（密钥从 stdin 读）一次做完三件事——写实例声明（`yaml.Node` 只改
+  `instances.<id>` 那一节点，用户注释/顺序/别人的实例不动；早期数组形态就地归一）、存密钥
+  （默认钥匙串 `keyring:<id>-<name>`，或无桌面会话时 `--secret-store file` 落 0600）、做一次真实
+  连接自检（`--probe db.query --probe-arg sql='select 1'` 可再真查一次），并回一条从 manifest 里挑出的
+  `result.next` 命令。此前的三步手工里，任何一步写错都在**另一步**报错（ref 拼错 → 调用时报
+  `CREDENTIAL_NOT_FOUND`，看起来像"密码不对"），而 agent 没有"我在哪一层错了"的直觉。
+  口径：密钥永不走 argv（会进 history/`ps`/日志），信封只报 `bytes`；先写凭据后写 config
+  （config 引用的 ref 必须此刻取得到值），config 落地前先 `config.Load` 校验临时文件再 rename
+  （失败时原文件一字节不动）；同名默认不动、`--force` 才覆盖；自检失败用 `expected.written:true`
+  交代"配置已写"，别让 agent 退回重登录；写不进钥匙串 → `SERVICE_NOT_AVAILABLE/4` + 指 `file:`，
+  不自动降级。实测：SQLite 实例 `login` 后紧跟 `db query` 直接出 `[[42]]`（19 ms），config 235 B/0600。
+  证据进了 CI：新增 job `e2e-login`（宿主 + echo 驱动，零外部依赖），**34 PASS / 0 FAIL**（09 §8.109）。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

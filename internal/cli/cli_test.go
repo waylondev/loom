@@ -134,6 +134,8 @@ func TestExemptCommandsNoInstanceNoPlugin(t *testing.T) {
 		{[]string{"plugin", "list"}, "plugin.list"},
 		{[]string{"schema"}, "schema"},
 		{[]string{"schema", "db.query"}, "schema.db.query"},
+		// ADR-141：login 是"接入一个实例"，不是"用某个实例"，信封定位字段同样留空。
+		{[]string{"login", "exempt", "--plugin", "echo:echo", "--no-probe"}, "login"},
 	}
 	for _, c := range cases {
 		args := append([]string{"--home", home}, c.args...)

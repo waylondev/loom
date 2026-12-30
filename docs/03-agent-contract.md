@@ -480,6 +480,27 @@ loom schema --filter upload       # 索引视图里只保留名字/说明含该�
 
 判定依据**只有插件自述**（`config_schemas` 的 `enum`/`minimum`/`maximum`）：宿主不发明取值范围，也不因为"看着危险"就拒绝（§1.1 零号原则）。声明没写的边界，宿主一句话都不多说。
 
+### 5.6 接入一个新系统（`loom login`，ADR-141）
+
+```bash
+printf '%s' "$PGPASS" | loom login prod-pg --plugin db:postgres \
+  --set dsn=postgres://app@db.internal:5432/app --secret password
+loom db query -i prod-pg --sql 'select 1'        # 之后所有调用复用这次登录
+```
+
+- **一条命令做三件事**：写实例声明（`instances.<id>`，保留用户 config 的注释/顺序）、存密钥
+  （默认钥匙串 `keyring:<id>-<name>`，或 `--secret-store file` 落 `<home>/secrets/` 0600）、
+  做一次连接自检（插件 `Connect`；`--probe <capability>` 再真实调一次）。
+- **密钥只从 stdin 读**：永不走 argv。`result.credentials[].bytes` 报长度供核对，信封里没有明文。
+- **回一条 next**：`result.next` 是从驱动 manifest 里挑的第一条**读**能力拼成的命令（必填入参补成
+  `--flag <占位>`），可以照着直接跑。
+- **幂等**：实例已存在 → `BAD_ARGUMENT/2`（提示换名或 `--force`）；`--force` 才覆盖，且不产生第二条。
+- **自检失败 ≠ 没登录**：实例与密钥已落地，失败信封的 `error.expected` 带
+  `{"written":true,"config_path":…,"instance":…}`——修凭据后直接调用即可，不必重登录。
+- **不可写的源**：`env:`（改环境不是本命令的职责）、空值/多行值、符号链接目标。写不进钥匙串
+  （无桌面会话）→ `SERVICE_NOT_AVAILABLE/4` + 指向 `--secret-store file`，**不自动降级**。
+- **豁免命令**：信封 `instance`/`plugin` 字段留空，真实名字在 `result` 里（03 §2.3）。
+
 ## 6. 契约演进规则（稳定性承诺）
 
 **只承诺最新版本。** loom 不做多版本共存、不设弃用期、不产生 `deprecated` 标记或"两套形状并行"的过渡态——项目年轻，存量消费方没有需要被照顾的历史形状，任何过渡期都只会变成第二份真相（AGENTS §1）。变异只有两种：**兼容新增**（旧读法照样成立）与**破坏性变更**（一次切换，旧形状同版本即消失）。

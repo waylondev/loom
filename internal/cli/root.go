@@ -768,6 +768,7 @@ stdout 只输出 JSON 信封；人类可读信息经 LOOM_HUMAN=1 走 stderr。`
 		newVersionCmd(),
 		newInitCmd(),
 		newConfigCmd(),
+		newLoginCmd(),
 		newDoctorCmd(),
 		newStatusCmd(),
 		newSchemaCmd(),

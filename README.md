@@ -60,7 +60,18 @@ loom init && loom version
 go build -ldflags="-s -w" -o loom.exe ./cmd/loom
 ```
 
-配一个实例（`$LOOM_HOME/config.yaml`，规范形态是 `kind:driver`）：
+接一个新系统：一条命令写声明、存密钥、自检连接，之后所有调用复用它。
+
+```bash
+printf '%s' "$PGPASS" | loom login prod-pg --plugin db:postgres \
+  --set dsn=postgres://app@db.internal:5432/app --secret password
+loom db query -i prod-pg --sql 'select 1'     # 不再给连接参数
+```
+
+密钥只从标准输入读（不走 argv、不回显），默认进系统钥匙串，`--secret-store file` 时落 0600 文件；
+`--probe db.query --probe-arg sql='select 1'` 可在登录时就真查一次。手写 config 的注释与顺序不动。
+
+也可以直接手写实例（`$LOOM_HOME/config.yaml`，规范形态是 `kind:driver`）：
 
 ```yaml
 version: 1
@@ -93,6 +104,7 @@ loom schema  db.write                                     # 出参形状由插�
 | `file` | `list` / `open` / `write` / `delete` / `stat` / `rename` / `mkdir` / `chmod` |
 | `http` | `get` / `send`（任意方法；4xx/5xx 是数据，不是错误）；**外加一份 OpenAPI/Swagger spec 派生出来的业务命令**（见下） |
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall` |
+| `login` | `<id>`：把一个新系统接进来（写实例声明 + 存密钥 + 连接自检，一条命令） |
 | `schema` `status` `audit` `config` `init` `doctor` `version` `echo` | 自省 / 状态 / 审计 / 配置 / 自检 |
 
 > `db query` 与 `db write` 的区别是**结果形态**（`columns+rows` vs `affected`），不是权限。

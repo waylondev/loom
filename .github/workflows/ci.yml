@@ -908,6 +908,24 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-schema-filter.sh
 
+  # ADR-141：接入一个新系统是一条命令，不是三步手工。
+  # 这里验的是单测覆盖不到的三件事：登录后立刻能用、用户 config 的注释不被重写、
+  # 密钥只从 stdin 来且信封里绝不出现明文。驱动用 echo（零外部依赖），任何 runner 可跑。
+  e2e-login:
+    name: e2e login (declare + secret + self-check, echo driver)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: login acceptance (写声明 / 存密钥 / 自检 / 幂等 / 参数 fail-closed)
+        shell: bash
+        run: STRICT=1 bash scripts/acceptance-login.sh
+
   # ADR-128：能力可以是**数据**的第二个证明——同一套声明面撑起 gRPC。
   # 这里不起 docker、也不依赖外网：testserver 是仓库里的 Go 程序（手搓 FileDescriptorProto），
   # 所以"服务反射 → 描述符集 → 声明 → 命令树 → 线上消息"整条链在 CI 上是可复现的。

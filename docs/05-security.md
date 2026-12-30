@@ -88,6 +88,23 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
 - **`file:` 权限校验**：读取前校验 0600；非 0600 ⇒ 拒绝读取（fail-closed）；`credentials.strict_perms=false` 时降级为告警（Windows 恒为 best-effort）。
 - **Windows 内联明文告警**：Windows 无真 0600，内联明文 DSN 默认告警，引导改用 `file:`/`keyring:`；`credentials.allow_inline_plaintext=true` 才静默。
 
+### 3.1.1 写入面：`loom login`（ADR-141）
+
+引用语法原本只有**读**（`Resolve`）。`loom login` 补上**写**：一句命令把实例声明写进 config、
+把密钥写进 `keyring:`/`file:`，于是"登录一次、之后所有调用复用"在 loom 侧闭环。
+
+- **只从标准输入读密钥**（`--secret <name>`）：argv 会进 shell history、`ps` 输出与 agent 日志，
+  是"看得见的泄漏"。信封只报 `bytes`（长度），不报值——判断"贴对了吗"够用，且不落任何可读副本。
+- **存处二选一**：`keyring`（默认，service `loom`，account `<id>-<name>`）或
+  `file:<home>/secrets/<id>-<name>`（`--secret-store file`）。文件恒 0600、父目录 0700、临时文件 + rename。
+- **不自动降级**（ADR-003 同一条）：写不进钥匙串（服务器/容器/CI 无 Secret Service）⇒
+  `SERVICE_NOT_AVAILABLE`(4) + 明确提示改用 `--secret-store file`；**不会**悄悄改成落盘。
+- **拒绝的写入**：`env:`（由运行环境提供，写它等于改别人的环境）、空值与含换行的值（单行 secret 是唯一
+  被支持的形态）、目标是符号链接的 `file:`（等于往 link 指向处写密）。
+- **顺序**：先写密钥、再写 config（config 引用的 ref 必须此刻可取值），config 落地前先
+  `config.Load` 校验临时文件再 rename——失败时原文件一个字节不动。
+- **与运行时分离**：写入成功后调用链仍然只读；写入路径坏了不会让已经能用的实例变得不能用。
+
 ### 3.2 读取时机与传播
 
 - 凭据在**宿主进程内解析**，只通过 RPC 传给插件连接参数（一次性），不缓存到磁盘。

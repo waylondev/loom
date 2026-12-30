@@ -3,6 +3,18 @@
 每个驱动是独立插件 module，参数按 `config:` 平铺传给插件；凭据走 `credentials:` 引用
 （`env:` / `file:` / `keyring:` / 内联明文）。安装与通用配置见 [11-getting-started.md](11-getting-started.md)。
 
+**接一个新系统不用手写 YAML**（ADR-141）：`loom login` 一条命令写声明、存密钥、自检连接。
+
+```bash
+printf '%s' "$PGPASS" | loom login pg1 --plugin db:postgres \
+  --set dsn=postgres://app@db.internal:5432/app --secret password
+loom db query -i pg1 --sql 'select 1'      # 之后所有调用复用
+```
+
+`--set` 的键就是下面各节的 `config:` 键（哪个键叫 `dsn`、`brokers` 是驱动的事，宿主原样透传）；
+`--secret <name>` 的值从 stdin 读，默认进系统钥匙串，服务器/容器上没有 Secret Service 时加
+`--secret-store file`（0600 文件）。已存在的实例要覆盖才加 `--force`。
+
 ## 1 用免费云端实例验证（无需本机装中间件）
 
 本机没有 Docker / 数据库时，可以用各家免费额度把真实链路跑通。下表按**当前插件的实际能力**给出结论，

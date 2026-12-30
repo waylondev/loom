@@ -4110,3 +4110,44 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 - **缺口（如实记）**：只做子串匹配，不做语义检索、不做 tag 分组、不缓存索引（每次重建目录）；
   过滤只覆盖 `description`（spec 没给 summary 的能力只能按名字命中）；`--filter` 不与 `plugin <ref>`
   形态组合（插件 manifest 是另一份视图，需要时直接读它）。
+
+### 8.109 0.7.0：接入一个新系统（ADR-141，2026-12-30，云主机 · `db:file`(SQLite) 真后端）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 宿主 `0.7.0`。
+  驱动用 `db:file`（SQLite，真 SQL 引擎）：`login` 之后能直接 `db query` 才叫"接进来了"，
+  只验到"config 写进去了"不算。
+- **目的**：证明"一条命令接进一个新系统、之后所有调用复用"这件事在真宿主上成立，
+  且成立所需的三个承诺（用户文件不被重写 / 密钥不落 argv 与信封 / 连接自检真跑）都成立。
+
+| 用例 | 读数 |
+|---|---|
+| `printf … \| loom login pg1 --plugin db:file --set dsn=/tmp/s109.db --secret password --secret-store file --probe db.query --probe-arg sql='select 1 as one'` | `ok:true`；`config_created:true`；`config_keys:["dsn"]`；`credentials[0] = {name:password, source:"file:/tmp/s109/secrets/pg1-password", written:true, bytes:N}`；`connect:{ok:true, ms:29}`；`probe:{ok:true, ms:29}`；**端到端 30–63 ms** |
+| `result.next` | `loom db query -i pg1 --sql <sql>`（必填入参补成占位，可照着直接跑） |
+| 紧随其后的 `loom db query -i pg1 --sql 'select 42 as answer'` | `ok:true`，`rows:[[42]]`，**19 ms**——不再给任何连接参数 |
+| 落盘 | `config.yaml` **235 B / 0600**；`secrets/pg1-password` **0600**（父目录 0700） |
+| 重复 `login pg1`（不带 `--force`） | exit **2** `BAD_ARGUMENT`，`expected:{"instance":"pg1","existing_plugin":"db:file"}`，config 未改动 |
+| `--force` 重登 | `config_replaced:true`，config 里仍只有一条 `pg1` |
+| 已有带注释的 config 追加新实例 | `diff before after` **只有追加的 4 行**（+ 一行行内注释前的多余空格被 yaml 编码器归一）；头注释与其它实例逐字节不变 |
+| 早期数组形态 + `login` | 就地归一为映射形态，旧实例 `legacy` 与新实例都可用（`loom echo/… -i legacy` 正常） |
+| 无 Secret Service 的机器（本机即如此）走默认 `keyring` | exit **4** `SERVICE_NOT_AVAILABLE`，message 带系统原文 `org.freedesktop.secrets was not provided by any .service files`，hint 指 `--secret-store file`，**config 未被写一半**（文件仍不存在） |
+| `--probe echo.nope`（不存在的自检能力） | exit **4**，`error.expected:{"instance":…,"config_path":…,"written":true,"probe_code":…}`——交代"配置已写入"，避免 agent 退回重登录 |
+| 参数面（缺实例名 / 缺 `--plugin` / plugin 引用坏 / 重复 `--set` 键 / `--cred` ref 不成源 / 两次 `--secret`） | 六格全部 exit **2** `BAD_ARGUMENT`，且都没写出 config（fail-closed 在写盘之前） |
+
+- **单测侧**：`internal/config/write_test.go` 六格（新建 0600 / 注释与邻居保留 / 同名替换 /
+  数组归一 / 坏文件与不可加载内容都不动原文件 / root+凭据原样写）；`internal/credentials/
+  credentials_write_test.go` 五格（0600 与父目录 0700、空值与含换行拒绝、symlink 拒绝、`env:` 拒绝、
+  钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏且 `bytes`
+  正确、幂等与 `--force`、参数面、自检失败仍交代落地、缺插件时 `--no-probe` 仍写声明并给 warning）。
+- **CI 门禁**：新增 job `e2e-login`（`scripts/acceptance-login.sh`，宿主 + echo 驱动，零外部依赖、
+  零 cgo、任何 runner 可跑）——**34 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
+  `next` 可执行、密钥 0600 且信封无明文、`config show` 仍遮蔽、幂等与 `--force`、注释/权限/邻居保留、
+  数组归一、参数面六格、自检失败 `expected.written:true`、缺插件仍写声明。
+- **缺口（如实记）**：
+  - **不做 OAuth 3LO**：授权码流程需要浏览器 + 回跳 + 跨调用留存令牌，天然不是一次调用；本轮明确搁置，
+    另立 ADR 时再谈。`login` 覆盖的是"凭据能一次给清"的系统（PG/MySQL/Redis/Kafka/SFTP、Jira/Confluence
+    的 API Token + Basic、GitHub PAT、Nexus Basic、Jenkins user+crumb）。
+  - **不做 `instance rm/list/set` 整套 CRUD**：删改一行 YAML 用户自己会做，且 `loom status` 已能列实例；
+    真正高频易错的是"第一次接进来"。
+  - **行内注释前的多余空格可能被归一**（yaml 编码器的行为，不是丢注释）：注释文本与所属行不变。
+  - 写钥匙串**只能在有桌面会话的机器上验**（CI 的 Linux runner 无 Secret Service）：单元测试用注入的
+    读写函数验语义，真机可用性靠本节"默认 keyring → exit 4 且不写半条 config"这条反向读数覆盖。

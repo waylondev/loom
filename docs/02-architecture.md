@@ -3512,3 +3512,55 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   摘要校验）；`description` 为空的能力只能按名字命中（spec 没给 summary 时事实就是没有，不编）。
 - **验收**：`internal/cli/schema_filter_test.go` 四格（名字/说明/大小写、截断自述、无匹配空视图、
   顺序稳定）；真实 1317 能力实例读数见 09 §8.108。
+
+### ADR-141 接入一个新系统是一条命令：`loom login`（宿主 0.7.0，2026-12-30）
+
+- **问题**：把一台新数据库、一条消息队列、一个 HTTP 服务接进 loom，此前是**三步手工**：
+  ①在 `config.yaml` 里写一条 `instances.<id>`；②把密码塞进钥匙串或 0600 文件；③自己拼一条调用
+  验证它真的能用。三步里任何一步写错，报错都出现在**另一步**——wire 对不上时看到的是
+  "dsn 必须提供"，凭据 ref 拼错时看到的是 `CREDENTIAL_NOT_FOUND`（像"密码不对"），
+  而真正的原因（我把 `keyring:pg-password` 写成了 `keyring:pg-pwd`）藏在配置文件里。
+  对 agent 更要紧：**它没有"我知道自己在哪一层错了"的直觉**，只会按报错文本去改表面那一层。
+- **决策**：`loom login <id> --plugin kind:driver [--set k=v]... [--secret <name>] ...` 把三步收成一条：
+  1. **写声明**：只改 `instances` 下面那一个节点（`yaml.Node`），用户的注释、顺序、空行、
+     别人的实例一律不动；早期数组形态就地归一为映射形态（写入已在改文件，不留两套形态）；
+  2. **存密钥**：`--secret <name>` 的值**只从标准输入**读，写进系统钥匙串（默认，service=`loom`，
+     account=`<id>-<name>`）或 `<home>/secrets/<id>-<name>`（0600，`--secret-store file`）；
+     `config` 里只留 `keyring:`/`file:` 引用；
+  3. **自检**：拉起插件做一次 `Connect`（插件自己的握手，宿主不解释协议），
+     `--probe <capability> [--probe-arg k=v]` 再补一次**真实能力调用**——"能连"与"能查"是两件事；
+  4. **回下一步**：从驱动 manifest 里挑第一条**读**能力，拼成 `loom <kind> <cap> -i <id>`（必填入参
+     补成 `--flag <占位>`），让"登录完该敲什么"不必再问一次。
+- **口径**：
+  - 密钥永不走 argv（会进 shell history / `ps` / agent 日志），信封里报 `bytes` 而不是值——
+    "贴对了吗"这件事用长度就能回答，够用且不泄漏。
+  - 写入顺序是**先凭据、后 config**：config 里引用的 ref 必须此刻已经取得到值。反过来会让实例
+    "看起来配好了"，直到下一次调用才炸——那正是本命令要消除的错位。
+  - config 落地前先 `config.Load` 校验**临时文件**，通过才 `rename`：宁可这次登录失败，
+    也不要把用户原来能用的 config 换成一个起不来的（`${VAR}` 未定义、`plugin` 引用坏都在这一步拦下）。
+  - 已存在的实例默认不动（`--force` 才覆盖）：`login` 是"接入"，不是"覆盖工具"，同名静默替换
+    会让"我以为加了一条，其实改了一条"成为可能。
+  - 自检失败**不是**"没登录成功"：实例与密钥已落地，失败信封里用 `expected.written:true` +
+    `expected.config_path` 交代这条事实，agent 才不会退回"那就再 login 一次"。
+  - 写不进钥匙串（无桌面会话/无 Secret Service 的服务器、容器、CI）→ `SERVICE_NOT_AVAILABLE/4`
+    + 明确指向 `--secret-store file`。**不自动降级**（ADR-003：任何源都不得自动换）：
+    静默把密钥落到磁盘，是用户没同意的安全后果。
+- **为什么不是别的**：
+  - **不做 `--password <明文>` flag**：见上。默认值串难查，命令行的密钥是"看得见的泄漏"。
+  - **不让宿主认识 `url`/`user`/`password` 这些键**：`--set k=v` 只是键值，原样落进
+    `instance.config`；哪个键叫 `dsn`、`brokers` 是驱动的事（02 §1.1 宿主零驱动）。
+    一旦宿主替用户拼 DSN，就同时背上了每种协议的连接字符串语法。
+  - **不做交互式问答（REPL 式向导）**：loom 的调用方多数是 agent 与脚本，交互等于不可自动化；
+    一次调用把参数给全，比"逐步问"更适合自动化，也没有"问了一半失败"的中间态。
+  - **不做 OAuth 3LO 登录**：授权码流程需要浏览器 + 回跳 + 跨调用留存令牌，天然不是"一次调用"；
+    本轮明确搁置（另立 ADR 时再谈），`login` 只覆盖"凭据一次给清"的系统。
+  - **不做 `loom instance rm/list/set` 一整套 CRUD**：删改一行 YAML 用户自己会做（且能看懂 diff）；
+    真正高频、真正容易错的是"第一次接进一个新系统"，那才是命令的落点。`loom status` 已能列出实例。
+- **代价**：`internal/config` 从此有**写入**面（`UpsertInstance`），`internal/credentials` 有**写入**面
+  （`Write`）。两者都只对"声明/密钥"这两类**用户私有数据**负责，不进运行时路径：
+  调用链仍然只读（Resolve）——写入失败不会让已经能用的实例变得不能用。
+- **验收**：`internal/config/write_test.go` 六格（新建/注释保留/同名替换/数组归一/坏文件不动/100% 0600）、
+  `internal/credentials/credentials_write_test.go` 五格（0600 与父目录 0700、空行值拒绝、symlink 拒绝、
+  env: 拒绝、钥匙串服务名与失败提示）、`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏、
+  幂等/覆盖、参数面、自检失败仍交代落地、缺插件仍写声明）；CI 门禁 `e2e-login` 34 条断言；
+  真实读数见 09 §8.109。
