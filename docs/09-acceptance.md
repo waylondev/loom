@@ -4136,8 +4136,8 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 - **单测侧**：`internal/config/write_test.go` 六格（新建 0600 / 注释与邻居保留 / 同名替换 /
   数组归一 / 坏文件与不可加载内容都不动原文件 / root+凭据原样写）；`internal/credentials/
   credentials_write_test.go` 五格（0600 与父目录 0700、空值与含换行拒绝、symlink 拒绝、`env:` 拒绝、
-  钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏且 `bytes`
-  正确、幂等与 `--force`、参数面、自检失败仍交代落地、缺插件时 `--no-probe` 仍写声明并给 warning）。
+  钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 八格（登录后立刻可用、密钥不泄漏且 `bytes`
+  正确、幂等与 `--force`、参数面、自检失败仍交代落地、缺插件时 `--no-probe` 仍写声明并给 warning、`--capabilities` 拷文件且是实例同级键 / `--attach` 拷文件 / `next` 指向读业务命令 / 两条同键冲突）。
 - **spec 派生实例（`--capabilities` + `--attach`，真 `http:raw` + 官方 petstore）**：
   `spec --file petstore.yaml --yaml` 生成声明（15 个能力）→ `login petstore2 --plugin http:raw
   --set base_url=http://127.0.0.1:1 --attach spec=<petstore 路径> --capabilities <声明>` →

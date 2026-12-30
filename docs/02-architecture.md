@@ -3568,8 +3568,8 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **代价**：`internal/config` 从此有**写入**面（`UpsertInstance`），`internal/credentials` 有**写入**面
   （`Write`）。两者都只对"声明/密钥"这两类**用户私有数据**负责，不进运行时路径：
   调用链仍然只读（Resolve）——写入失败不会让已经能用的实例变得不能用。
-- **验收**：`internal/config/write_test.go` 七格（新建/注释保留/同名替换/数组归一/坏文件不动/100% 0600）、
+- **验收**：`internal/config/write_test.go` 六格（新建/注释与邻居保留/同名替换/数组归一/坏文件不动/root+凭据原样）、
   `internal/credentials/credentials_write_test.go` 五格（0600 与父目录 0700、空行值拒绝、symlink 拒绝、
-  env: 拒绝、钥匙串服务名与失败提示）、`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏、
-  幂等/覆盖、参数面、自检失败仍交代落地、缺插件仍写声明）；CI 门禁 `e2e-login` 34 条断言；
+  env: 拒绝、钥匙串服务名与失败提示）、`internal/cli/login_test.go` 八格（登录后立刻可用、密钥不泄漏、
+  幂等/覆盖、参数面、自检失败仍交代落地、缺插件仍写声明、spec 派生实例接线、`--set`/`--attach` 同键冲突）；CI 门禁 `e2e-login` 34 条断言；
   真实读数见 09 §8.109。
