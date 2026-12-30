@@ -249,10 +249,20 @@ func credentialCheck(instanceID string, refs map[string]string) map[string]any {
 // 生命周期"spawned→serving"属于请求期（运行时拉起进程），
 // status 只报告可判定部分（discovered/ready/error），04 §6 明示进程在宿主生命周期内保持。
 func newStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var check bool
+	var onlyInstance string
+	c := &cobra.Command{
 		Use:   "status",
 		Short: "列出实例与插件生命周期状态",
-		Args:  noPositional,
+		Long: `列出实例与插件生命周期状态（静态自省：不拉起进程）。
+
+加 --check 才会真的连一次目标系统：对每个实例拉起驱动、解析凭据、Connect，
+报 connect 的毫秒数与失败分类。它只读、不改 config、不写密钥——回答的是
+"上周接进来的那个系统现在还通不通"，而不是"配置合不合法"（那是 doctor）。
+
+  loom status --check
+  loom status --check --instance jira-prod`,
+		Args: noPositional,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			env := loadEnv(cmd)
@@ -321,6 +331,35 @@ func newStatusCmd() *cobra.Command {
 				instances = append(instances, entry)
 			}
 
+			// --check：真的连一次（只读）。
+			// 放在"静态状态已经算出来"之后：连接失败的实例仍要能看见它的 ready/error 判定，
+			// 否则"插件没问题、只是连不上"会被误读成"插件不可用"。
+			checked, unhealthy := 0, []string{}
+			if check {
+				for _, inst := range cfg.Instances {
+					if onlyInstance != "" && inst.ID != onlyInstance {
+						continue
+					}
+					kind, driver, perr := parseRef(inst.Plugin)
+					if perr != nil {
+						continue // 静态段已经把 error 写在条目里
+					}
+					view := loginProbe(cmd, kind, driver, inst.ID, "", nil)
+					entry := findEntry(instances, inst.ID)
+					if entry == nil {
+						continue
+					}
+					chk := map[string]any{"ok": view.OK, "ms": view.MS}
+					if !view.OK {
+						chk["code"] = view.Code
+						chk["message"] = view.Message
+						unhealthy = append(unhealthy, inst.ID+"("+view.Code+")")
+					}
+					entry["check"] = chk
+					checked++
+				}
+			}
+
 			// 汇总
 			readyC, discC, errC := 0, 0, 0
 			for _, in := range instances {
@@ -353,17 +392,31 @@ func newStatusCmd() *cobra.Command {
 			drift := manifestDrift(idx, probes)
 			recOut["manifest_drift"] = drift
 
-			out := envelope.OK("status", "", "", map[string]any{
+			res := map[string]any{
 				"instance_count":  len(instances),
 				"plugins_summary": map[string]any{"ready": readyC, "discovered": discC, "error": errC},
 				"instances":       instances,
 				"registry":        recOut,
-			}, time.Since(start).Milliseconds())
+			}
+			if check {
+				res["check_summary"] = map[string]any{
+					"checked":   checked,
+					"unhealthy": len(unhealthy),
+				}
+			}
+			out := envelope.OK("status", "", "", res, time.Since(start).Milliseconds())
 			out.Warnings = append(out.Warnings, registryWarnings(rec)...)
 			if len(drift) > 0 {
 				out.Warnings = append(out.Warnings, fmt.Sprintf(
 					"%d 个已引用插件的登记版本与 manifest 自述不符：%s（用 plugin install/adopt 重登）",
 					len(drift), strings.Join(drift, "; ")))
+			}
+			if len(unhealthy) > 0 {
+				// "连不上"是数据不是命令失败：status 本身成功了。但必须让 agent 一眼看到，
+				// 否则一串 ready 会把它的注意力从"这个实例已经坏了"上带走。
+				out.Warnings = append(out.Warnings, fmt.Sprintf(
+					"%d 个实例连不上：%s（按 check.code 修：AUTHORIZATION_FAILED 改凭据、CONNECT_FAILED 看地址/服务端）",
+					len(unhealthy), strings.Join(unhealthy, ", ")))
 			}
 			if idxErr != nil {
 				out.Warnings = append(out.Warnings, "index.json 不可读（registry 段按空登记计算）: "+idxErr.Error())
@@ -372,6 +425,19 @@ func newStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&check, "check", false, "对每个实例真的拉起驱动连一次（只读、不改 config、不写密钥）")
+	c.Flags().StringVar(&onlyInstance, "instance", "", "只检查这一个实例（配合 --check）")
+	return c
+}
+
+// findEntry 按实例名找已组装的条目（--check 要把结果贴回同一条）。
+func findEntry(entries []map[string]any, id string) map[string]any {
+	for _, e := range entries {
+		if e["id"] == id {
+			return e
+		}
+	}
+	return nil
 }
 
 // manifestDrift 对账 index 登记的版本元数据与插件 manifest 自述（ADR-053）。

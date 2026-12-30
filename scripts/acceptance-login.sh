@@ -158,5 +158,29 @@ assert "8.7 --set 与 --attach 争同一个键 → exit 2" 2 '"code":"BAD_ARGUME
 assert "8.8 不存在的 attach 文件 → exit 2" 2 '"code":"BAD_ARGUMENT"' -- \
   "$BIN" --home "$H6" login bad2 --plugin echo:echo --attach spec=/nope.yaml --no-probe
 
+# ---------- 9. status --check：通不通是数据，不是命令失败（ADR-142） ----------
+section "9. status --check（真的连一次）"
+H9="$WORK/home9"; mkdir -p "$H9/plugins"; cp "$PLUGDIR/loom-plugin-echo-echo$EXT" "$H9/plugins/"
+"$BIN" --home "$H9" login c1 --plugin echo:echo >/dev/null 2>&1
+"$BIN" --home "$H9" login c2 --plugin echo:echo >/dev/null 2>&1
+# 静态 status 不该拉起任何进程（没有 check/check_summary）
+if "$BIN" --home "$H9" status | grep -q '"check_summary"'; then
+  bad "9.1 裸 status 不该有 check_summary" ""
+else
+  ok "9.1 裸 status 无 check_summary（纯静态自省）" ""
+fi
+assert "9.2 status --check 全部连通" 0 '"check_summary":{"checked":2,"unhealthy":0}' -- "$BIN" --home "$H9" status --check
+assert "9.3 条目上带 check.ok 与 ms" 0 '"check":{"ms":' -- "$BIN" --home "$H9" status --check
+assert "9.4 --instance 只查一个" 0 '"checked":1' -- "$BIN" --home "$H9" status --check --instance c2
+# 拿掉插件二进制 → 连不上：status 仍 ok:true（连不上是数据），但 unhealthy 计数与 warning 点名
+rm -f "$H9/plugins/loom-plugin-echo-echo$EXT"
+assert "9.5 连不上不让 status 失败（ok:true）" 0 '"ok":true' -- "$BIN" --home "$H9" status --check
+assert "9.6 unhealthy 计数与非零" 0 '"unhealthy":2' -- "$BIN" --home "$H9" status --check
+if "$BIN" --home "$H9" status --check | grep -q '个实例连不上'; then
+  ok "9.7 warning 点名连不上的实例" ""
+else
+  bad "9.7 warning 点名连不上的实例" ""
+fi
+
 lib_summary "login（ADR-141）" ""
 [[ $fail -eq 0 ]] || exit 1

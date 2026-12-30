@@ -1,7 +1,24 @@
 ## 0.7.0 — 2026-12-30
+- **CI 的 Redis 分离式凭据从 N/A 变真 PASS（P1）**：`e2e-backends` 里另起 `loom-redis-auth`
+  （`docker run … redis-server --requirepass loompass`，6380）——`services` 的 `options` 只当 `docker create`
+  的参数，塞不进容器命令（`--requirepass` 恰恰是容器命令，同 mongo 的记法）。脚本在 `REDIS_AUTH_DSN`
+  存在时自动改用它验 §7.9–7.12，于是"URL 不带口令 + 口令走密钥"这一格在 CI 上有真读数。
+  坑：两个 `redis:7` 容器同时在跑，之前按 ancestor 取 `head -1` 配 ACL 会随机挑到 auth 实例 →
+  改成 `--filter 'label!=loom=aux'`。本地复跑：`redis` 22 PASS / 0 FAIL / 2 SKIP，`postgres` 29 PASS / 0 FAIL / 2 SKIP。
 
-这一轮全部落在 `http:raw`（0.7.0）与它的验收里，**宿主零改动**：新能力是"同一份声明能长出什么命令"
-这条主路的补完，而不是又一套机制。三段分别回答"真文档长不出命令""命令发出去之前能不能先看一眼""请求体怎么从管道喂进来"。
+- **`loom status --check`：通不通问得出来（宿主 0.7.0，ADR-142）**：`doctor` 明说不连目标系统、`status` 只做静态自省、
+  `login` 只在登录那一刻握手——"上周接的那个实例今天还通不通"此前无处可问，只能真发一条业务请求（可能写数据）
+  或重跑 `login`（会写 config）。现在 `status --check` 对每个实例（`--instance` 可只查一个）**真的拉起驱动 `Connect` 一次**，
+  把 `check:{ok,ms[,code,message]}` 贴在**该实例自己的条目**上，附 `check_summary:{checked,unhealthy}`。
+  **只读**（不写 config、不写密钥）；**连不上是数据不是命令失败**（status 恒 `ok:true`，只在 `warnings` 点名）；
+  **`state` 与 `check` 并列**（插件 ready ≠ 这个实例连得上）。复用 `login` 的探针，语义只有一份。真读数（真 PG 16.4
+  `scram-sha-256` + 真 Redis `requirepass`）：连通 `ms:143` / `ms:52`，错口令 `CONNECT_FAILED` + `SQLSTATE 28P01` +
+  `unhealthy:1` 且 exit 0（09 §8.111）。门禁 `e2e-login` 加 §9 七条（45 → **52 PASS**）。
+
+这一轮的主体落在 `http:raw`（0.7.0）与它的验收里——新能力是"同一份声明能长出什么命令"这条主路的补完，
+而不是又一套机制，三段分别回答"真文档长不出命令""命令发出去之前能不能先看一眼""请求体怎么从管道喂进来"。
+宿主侧只有两处增量，都是把已有的能力接上最后一段：`login` 的分离式凭据补完（ADR-141）与
+`status --check`（ADR-142）。
 
 - **第三方 spec 参数撞名不再拒整份文档（ADR-133，`http:raw` 0.5.0）**：参数与通用修饰
   （`--query`/`--headers`/`--body`…）撞名时给参数加 `p_` 前缀、线上名不变、help 写明原名。

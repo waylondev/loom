@@ -679,6 +679,9 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      # 第二个 Redis（开了 --requirepass）见下面 `start redis-auth` 步骤：services 的
+      # options 只当 `docker create` 的参数，塞不进容器命令（同 mongo 的记法），
+      # 而 --requirepass 恰恰是容器命令，只能 docker run。
       # Mongo 开了鉴权（--auth 由镜像的 root 账号变量隐含）：错误分类验收需要
       # "真实只读角色 + 真实错口令"，权限仍由 Mongo 的 role 判定，脚本只断言 exit/code。
       # 注意：mongo 不是 service 而是下面用 `docker run` 起的——services 的 options 只当
@@ -694,6 +697,21 @@ jobs:
 
       # 错误分类验收（ADR-076）需要"真实低权限账号 + 真实错口令"：
       # 账号建在临时容器里，权限仍由目标系统判定，脚本只断言 exit 码与 code。
+      # ADR-141 的分离式凭据需要"口令不在 DSN 里"的真对象：无口令的 redis 没有可分离的口令。
+      - name: "start redis-auth (docker run, --requirepass)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name loom-redis-auth -l loom=aux -p 6380:6379 \
+            redis:7 redis-server --requirepass loompass
+          for i in $(seq 1 30); do
+            if docker exec loom-redis-auth redis-cli -a loompass --no-auth-warning ping 2>/dev/null | grep -q PONG; then
+              echo "redis-auth ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::redis-auth 未就绪（60s）"; docker logs loom-redis-auth | tail -n 20; exit 1
+
       - name: "start mongo (docker run, --auth + enableTestCommands)"
         shell: bash
         run: |
@@ -728,7 +746,8 @@ jobs:
           docker exec "$my" mysql -uroot -proot -e \
             "CREATE USER IF NOT EXISTS 'mysql_low'@'%' IDENTIFIED BY 'loom'; GRANT USAGE ON *.* TO 'mysql_low'@'%'; GRANT CREATE TEMPORARY TABLES ON loom.* TO 'mysql_low'@'%';"
 
-          rd="$(docker ps -q --filter 'ancestor=redis:7' | head -1)"
+          # 两个 redis 容器：服务里的（无口令）与 loom-redis-auth（aux 标签）——ACL 只配前者
+          rd="$(docker ps -q --filter 'ancestor=redis:7' --filter 'label!=loom=aux' | head -1)"
           if [ -z "$rd" ]; then echo "::error::找不到 redis 服务容器"; docker ps -a; exit 1; fi
           # ACL 只给读：SET 必被 NOPERM 拒（7），错口令必被 WRONGPASS 拒（5）。
           docker exec "$rd" redis-cli ACL SETUSER redis_low on '>loom' '~*' +get +ping
@@ -762,6 +781,7 @@ jobs:
         shell: bash
         env:
           REDIS_DSN: redis://127.0.0.1:6379/0
+          REDIS_AUTH_DSN: redis://:loompass@127.0.0.1:6380/0
           REDIS_LOW_DSN: redis://redis_low:loom@127.0.0.1:6379/0
           REDIS_BADAUTH_DSN: redis://redis_low:wrong-pw@127.0.0.1:6379/0
         run: bash scripts/acceptance-selfcheck.sh scripts/acceptance-backend.sh --unset REDIS_LOW_DSN REDIS_BADAUTH_DSN -- redis
@@ -784,6 +804,7 @@ jobs:
         shell: bash
         env:
           REDIS_DSN: redis://127.0.0.1:6379/0
+          REDIS_AUTH_DSN: redis://:loompass@127.0.0.1:6380/0
         run: bash scripts/acceptance-db.sh redis
   e2e-file:
     name: e2e sftp file backend (real sshd)

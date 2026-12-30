@@ -411,18 +411,23 @@ fi
 # ---------- 7.9 login：URL / 用户名 / 口令分三次给（ADR-141） ----------
 section "7.9 login：URL 不带口令，口令走密钥（ADR-141）"
 # 把真实 DSN 拆成"不带口令的 URL"与"口令"两半：模拟用户"我有地址、用户名、口令"的场景。
+# redis 的常规 CI 实例没设 requirepass（没有口令可"分离"），但 job 里另起了一个开了
+# --requirepass 的实例（6380）。有 REDIS_AUTH_DSN 就拿它验这一格：这是"同一件事在真后端上
+# 有读数"，不是换了个更好看的用例。
+LD="$DSN"
+if [[ "$DRIVER" == "redis" && -n "${REDIS_AUTH_DSN:-}" ]]; then LD="$REDIS_AUTH_DSN"; fi
 case "$DRIVER" in
   postgres|oracle)
-    NOPW="$(printf '%s' "$DSN" | sed -E 's#(://[^:/@]+):[^@]*@#\1@#')"
-    PW="$(printf '%s' "$DSN" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]+:([^@]*)@.*#\1#p')"
+    NOPW="$(printf '%s' "$LD" | sed -E 's#(://[^:/@]+):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$LD" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]+:([^@]*)@.*#\1#p')"
     ;;
   mysql)
-    NOPW="$(printf '%s' "$DSN" | sed -E 's#^([^:@]+):[^@]*@#\1@#')"
-    PW="$(printf '%s' "$DSN" | sed -nE 's#^[^:@]+:([^@]*)@.*#\1#p')"
+    NOPW="$(printf '%s' "$LD" | sed -E 's#^([^:@]+):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$LD" | sed -nE 's#^[^:@]+:([^@]*)@.*#\1#p')"
     ;;
   redis)
-    NOPW="$(printf '%s' "$DSN" | sed -E 's#(://[^:/@]*):[^@]*@#\1@#')"
-    PW="$(printf '%s' "$DSN" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]*:([^@]*)@.*#\1#p')"
+    NOPW="$(printf '%s' "$LD" | sed -E 's#(://[^:/@]*):[^@]*@#\1@#')"
+    PW="$(printf '%s' "$LD" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://[^:/@]*:([^@]*)@.*#\1#p')"
     ;;
 esac
 if [[ -z "$PW" ]]; then
@@ -474,7 +479,8 @@ else
   # 明文口令进 URL → 警告（不拒绝）
   LH2="$WORK/home-login2"; rm -rf "$LH2"; mkdir -p "$LH2/plugins"
   cp "$PLUGDIR/loom-plugin-db-$DRIVER" "$LH2/plugins/"
-  out="$("$BIN" --home "$LH2" login plainp --plugin "db-$DRIVER" --set dsn="$DSN" --no-probe 2>&1)"; code=$?
+  # 用 $LD：redis 分「无口令的服务实例」与「开 requirepass 的 auth 实例」，只有后者带明文口令
+  out="$("$BIN" --home "$LH2" login plainp --plugin "db-$DRIVER" --set dsn="$LD" --no-probe 2>&1)"; code=$?
   if [[ "$code" == "0" ]] && printf '%s' "$out" | grep -q '明文口令'; then
     ok "7.12 DSN 带明文口令 → 仍然成功，但给一句警告"
   else

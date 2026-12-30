@@ -4149,7 +4149,7 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   （生成声明、手写 `capabilities_file`、把 spec 路径塞进 `config:`），而"`capabilities_file` 写在
   `config:` 里不报错但不生效"是本仓库踩过的坑（ADR-141）。
 - **CI 门禁**：新增 job `e2e-login`（`scripts/acceptance-login.sh`，宿主 + echo 驱动，零外部依赖、
-  零 cgo、任何 runner 可跑）——**45 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
+  零 cgo、任何 runner 可跑）——**52 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
   `next` 可执行、密钥 0600 且信封无明文、多密钥不串、同名重复在写盘前失败、`config show` 仍遮蔽、
   幂等与 `--force`、注释/权限/邻居保留、数组归一、参数面六格、自检失败 `expected.written:true`、
   缺插件仍写声明。
@@ -4197,11 +4197,41 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | 同一实例**不给口令** | `CONNECT_FAILED`，`NOAUTH Authentication required.`——说明服务端真的在要口令 |
 | 同一写法**给错口令** | `CONNECT_FAILED`，`WRONGPASS invalid username-password pair or user is disabled.` |
 
-- **CI 侧仍是 N/A**：CI 的 `redis:7` service 没设 `requirepass`，`REDIS_DSN` 里没有口令可分离，
-  那一格照实记 `N/A`（不是 PASS）；这里的三条读数就是它的替代证据。
+- **CI 侧已从 N/A 变成真 PASS（2026-12-30 补）**：job `e2e-backends` 里另起 `loom-redis-auth`
+  （`docker run … redis-server --requirepass loompass`，6380），`REDIS_AUTH_DSN` 存在时脚本
+  §7.9–7.12 自动改用它，于是分离式凭据这一格在 CI 上有真读数（此前 CI 的 `redis:7` 无口令，只能记 N/A）。
+  用 `--filter 'label!=loom=aux'` 挑"无口令那个容器"配 ACL：两个 `redis:7` 容器同时在跑时按 ancestor
+  取 `head -1` 会随机挑到 auth 实例（当天就踩到，改成标签排除）。本地复跑读数：`redis` 22 PASS / 0 FAIL /
+  2 SKIP、`postgres` 29 PASS / 0 FAIL / 2 SKIP。
 - **缺口（如实记）**：
   - MySQL 的分离式凭据：本机 `mysqld` 未起，只有单测；CI 的 `MYSQL_DSN` 带口令，§7.9 已在容器上真验通过。
   - `redislite` 是 Python 包附带的二进制，不是系统包：上面的读数只证明"驱动 + 凭据 + 真 Redis 的
     `AUTH` 三者能对上"，不证明任何部署形态。
   - `user` 的"DSN 里有没有"按 DSN 自身判断（URI userinfo / keyword `user=`）。MySQL 的 DSN 是
     `user:pass@tcp(...)` 形态，由 `ParseDSN` 给出 `User` 是否为空，语义一致。
+
+### 8.111 `loom status --check`：通不通问得出来（ADR-142，2026-12-30，云主机 · 真 PG 16.4 + 真 Redis 6.2.14）
+
+三件事一起验：**真的连**、**只读**、**连不上不装死**。后端是 8.110 的两个：PG（5433，`scram-sha-256`）与
+Redis（6391，`requirepass loompass`），另加一个**故意给错口令**的 PG 实例。
+
+| 用例 | 读数 |
+|---|---|
+| `loom status`（裸） | `instance_count:1`、`plugins_summary:{ready:1,discovered:0,error:0}`；**无 `check_summary`、条目无 `check`**——纯静态，一个进程都没起 |
+| `loom status --check`（真 PG，口令正确） | `check_summary:{checked:1,unhealthy:0}`；条目 `check:{ok:true,ms:143}`；`state:"ready"` 不变 |
+| `loom status --check`（真 Redis，口令正确） | `checked:1,unhealthy:0`；`check:{ok:true,ms:52}`（Redis 的 `Connect` 内含 `PING`，所以这 52 ms 是一次真实往返） |
+| `loom status --check`（PG 实例给错口令） | `ok:true`、`exit_code:0`；`check_summary:{checked:1,unhealthy:1}`；条目 `check:{ok:false,ms:0,code:"CONNECT_FAILED",message:"… failed SASL auth: FATAL: password authentication failed for user \"loom\" (SQLSTATE 28P01)"}`；warnings 一条：`1 个实例连不上：pgb(CONNECT_FAILED)（按 check.code 修…）` |
+| `loom status --check --instance b`（两实例） | `check_summary.checked:1`；只有 `b` 条目带 `check` |
+
+- **失败分类落在既有码里**：口令错是 `CONNECT_FAILED/5`（驱动把 SASL 失败报成连接失败），
+  凭据引用坏是 `CREDENTIAL_NOT_FOUND/3`，插件二进制不见是 `PLUGIN_MISSING` 一类——
+  `status --check` 不新造错误码词汇。
+- **`state` 与 `check` 并列**：上表第三行的 PG 实例 `state` 仍是 `ready`（插件握手成功、声明合法），
+  `check.ok=false` 才是"这个实例连不上"。合成一个字段会让 agent 去重装没坏的插件。
+- **只读基线**：跑完 `--check` 后 `config.yaml` 与 `secrets/` 的字节与权限不变（验收脚本 9.1–9.7 与
+  单测双向守住；`login` 仍是唯一写入面）。
+- **门禁**：`scripts/acceptance-login.sh` §9 七条（裸 status 无 `check_summary`、`checked:2/unhealthy:0`、
+  条目带 `ms`、`--instance` 只查一个、拿掉二进制后 `ok:true` 且 `unhealthy:2`、warning 点名）；
+  全脚本 **52 PASS / 0 FAIL / 0 SKIP / 0 N/A**。单测 `internal/cli/status_check_test.go` 四格。
+- **缺口（如实记）**：本机没有"网络可达但握手挂起"的对端，所以 `--timeout` 截断这条路径只有代码语义、
+  没有专门读数（PG 死端口属 `CONNECT_FAILED` 有读数，挂起没有）。

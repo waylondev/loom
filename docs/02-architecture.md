@@ -3583,3 +3583,54 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   env: 拒绝、钥匙串服务名与失败提示）、`internal/cli/login_test.go` 八格（登录后立刻可用、密钥不泄漏、
   幂等/覆盖、参数面、自检失败仍交代落地、缺插件仍写声明、spec 派生实例接线、`--set`/`--attach` 同键冲突）；CI 门禁 `e2e-login` 34 条断言；
   真实读数见 09 §8.109。
+
+### ADR-142 通不通要能问出来：`loom status --check`（宿主 0.7.0，2026-12-30）
+
+- **问题**：三个命令各答一半，拼起来仍有空白：
+  - `doctor` 自述**不连目标系统**（ADR-104 D2 专门把射程收窄到"文件在/可执行"）；
+  - `status` 只做**静态自省**（config + 插件生命周期），插件 `ready` 只表示"二进制能握手"；
+  - `login` 只在**登录那一刻**做一次 `Connect`。
+
+  于是"上周接进 Jira 的那个实例，今天还通不通"无处可问。agent 的实际路径只能是**真的发一条业务请求**
+  （可能写数据、可能被业务校验拦住），或者重跑 `login`（会写 config，已存在的实例还得 `--force`）——
+  两者都在用"一次有副作用的调用"回答一个只读问题。
+- **决策**：`loom status --check`：对 config 里每个实例（`--instance <id>` 可只查一个）**真的拉起驱动做一次
+  `Connect`**，把结果贴在**该实例自己的条目**上：
+
+  ```json
+  "check_summary": {"checked": 2, "unhealthy": 1},
+  "instances": [
+    {"id": "pgp", "plugin": "db:postgres", "state": "ready",
+     "check": {"ok": true, "ms": 143}},
+    {"id": "pgb", "plugin": "db:postgres", "state": "ready",
+     "check": {"ok": false, "ms": 0, "code": "CONNECT_FAILED",
+               "message": "failed SASL auth: FATAL: password authentication failed for user \"loom\""}}
+  ]
+  ```
+  - **只读**：不写 config、不写密钥、不改实例；`--check` 与写入面（`login`）严格分开。
+  - **复用 `login` 的探针**（`loginProbe` 的 `capability==""` 分支）：连接语义只有一份——宿主不解释协议，
+    `Connect` 就是驱动自己的握手（PG 的 `pgx.Connect`、Redis 的 `PING`、MySQL/Oracle 的 `PingContext`、
+    SFTP 的 SSH 握手、Kafka 的 broker 元数据）。`check.ms` 是**这一次真实握手**的耗时。
+  - **失败分类沿用既有错误码**（`CONNECT_FAILED/5`、`AUTHORIZATION_FAILED/7`、`CREDENTIAL_NOT_FOUND/3`、
+    `PLUGIN_MISSING/2`…）：同一件事在同一套码里表达，agent 不必再学第二套词汇。
+  - **`state` 与 `check` 是两件事，必须并列**：插件 `ready` 而 `check.ok=false` 的正确读法是
+    "插件没问题、是这个实例连不上"；把两者合成一个字段会让 agent 去重装一个没坏的插件。
+  - **连不上是数据，不是命令失败**：status 自身恒 `ok:true`、`exit_code=0`，
+    只在 `warnings` 里点名（`N 个实例连不上：pgb(CONNECT_FAILED)…`）+ `check_summary.unhealthy` 计数。
+    理由与 03 §3（4xx/5xx 是数据）一致：这条命令问的是"现状是什么"，不是"帮我修好"。
+  - **`--check` 之外一个进程都不许起**：裸 `status` 的行为与耗时保持原样（ADR-049 已拒绝"为对账而
+    启动 12 个进程"），这一条由单测（`TestStatusStaticHasNoCheck`）与验收（9.1）双向守住。
+  - **默认串行**：一个实例一次握手，顺序与 `config` 里的顺序一致。并发会让"哪个实例把 `--timeout` 吃掉了"
+    变得难解释，而 `status --check` 的目标读者主要不是"赶时间"，是"看清哪一条坏了"。
+- **为什么不是别的**：
+  - **不给 `status` 加"业务探针"**（`--probe <capability>`）：那要求宿主知道"哪些能力只读、入参怎么给"，
+    等于把驱动语义搬进宿主（违反 02 §1.1）。要探业务能力就用 `login --probe` 或直接调那条命令。
+  - **不做 `loom instance check/rm/list/set` 一整套 CRUD**：ADR-141 已定调，`status --check` 是它的
+    只读补位，不是 CRUD 的入口。
+  - **不做后台健康巡检 / 定时探活**：那是"常驻守护进程"的形态，与 loom"一次调用一个进程、无状态"相反。
+- **代价**：`--check` 会真的花掉每个实例一次握手的时间（PG 本机 ~140 ms、Redis ~50 ms；
+  远端/慢网可能到秒级，受 `--timeout` 约束）；凭据会被 `Resolve` 一次（与任何正常调用相同的审计路径，
+  `audit` 里可查）。
+- **验收**：`internal/cli/status_check_test.go` 四格（裸 status 无 check 字段 / 健康实例 ok+ms+汇总 /
+  `--instance` 只查一个 / 拿掉插件二进制后 unhealthy=1 且带 code 与 warning）；
+  验收脚本 `scripts/acceptance-login.sh` §9（7 条断言，52 条总量）；真实读数见 09 §8.111。

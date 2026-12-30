@@ -114,7 +114,7 @@ loom schema  db.write                                     # 出参形状由插�
 | `http` | `get` / `send`（任意方法；4xx/5xx 是数据，不是错误）；**外加一份 OpenAPI/Swagger spec 派生出来的业务命令**（见下） |
 | `plugin` | `list` / `show` / `init` / `build` / `install` / `uninstall` |
 | `login` | `<id>`：把一个新系统接进来（写实例声明 + 存密钥 + 连接自检，一条命令） |
-| `schema` `status` `audit` `config` `init` `doctor` `version` `echo` | 自省 / 状态 / 审计 / 配置 / 自检 |
+| `schema` `status` `audit` `config` `init` `doctor` `version` `echo` | 自省 / 状态 / 审计 / 配置 / 自检；`status --check` 真的连一遍每个实例（只读） |
 
 > `db query` 与 `db write` 的区别是**结果形态**（`columns+rows` vs `affected`），不是权限。
 
