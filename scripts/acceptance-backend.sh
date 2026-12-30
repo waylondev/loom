@@ -426,7 +426,13 @@ case "$DRIVER" in
     ;;
 esac
 if [[ -z "$PW" ]]; then
-  skip "7.9 login 分离式凭据" "本次 $DRIVER 的 DSN 没带口令，这一格没条件验"
+  # redis 的 CI 实例没设 requirepass：没有口令可"分离"，这一格在真后端上无从验起
+  # （语义由三个驱动的单测覆盖，见 09 §8.110）。这是设计上不存在，不是条件没给。
+  if [[ "$DRIVER" == "redis" ]]; then
+    na "7.9 login 分离式凭据" "本实例未设口令（REDIS_DSN 无密码）：redis 的分离式凭据只有单测覆盖（09 §8.110）"
+  else
+    skip "7.9 login 分离式凭据" "本次 $DRIVER 的 DSN 没带口令，这一格没条件验"
+  fi
 else
   LH="$WORK/home-login"; rm -rf "$LH"; mkdir -p "$LH/plugins"
   cp "$PLUGDIR/loom-plugin-db-$DRIVER" "$LH/plugins/"
