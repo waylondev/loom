@@ -80,6 +80,13 @@
   `attachments[]` 这类"一次传多个附件"的真实接口在 CLI 侧没有可用写法（boundary 拼不出来，
   而这正是 ADR-138 的起因）。坏元素（嵌套数组）仍 fail-closed，并按"第 N 个元素"定位。
   验收 24 → **26 条断言**（5B.7 同名多段、5B.8 坏元素定位），单测两条真解 RFC 7578。
+- **索引视图可过滤（ADR-140，宿主 0.7.0）**：`loom schema --filter upload [--limit N]` 在索引视图里
+  按"能力名 **或** description 包含子串"（不区分大小写）过滤，输出 `services` + `filter` +
+  `matched_total`（全量匹配数）/ `capabilities_total` / `truncated`。起因是一份真实 spec 挂上就是
+  上千条能力：GitHub 官方 spec **1317** 个、全量视图一次 1.93 s / 数 MB JSON——能查到但会烧光
+  agent 的上下文，而它真正想问的是"有没有跟 issue/runner 相关的接口"。无匹配是 `ok:true` + warning
+  （不是错误）；`--filter` 与能力名同给 → `BAD_ARGUMENT`（不猜你要过滤还是精确查）。
+  实测：`--filter issue --limit 5` → `matched_total:90 / truncated:true`，端到端 1.57 s（09 §8.108）。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

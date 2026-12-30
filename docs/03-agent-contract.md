@@ -334,8 +334,17 @@ loom schema                       # 列出全部可用 services 与 instances（
 loom schema <capability>          # 该能力的 JSON Schema（draft-07）；等价写法 --capability
 loom schema --capability <cap>    # 与位置参数同义（ADR-104）；两者同时给 → BAD_ARGUMENT
 loom schema plugin <plugin>       # 该插件的 manifest（capabilities/configSchema）
+loom schema --filter upload       # 索引视图里只保留名字/说明含该子串的能力（ADR-140）
 ```
 
+- **索引过滤（ADR-140）**：`loom schema --filter <子串> [--limit N]`。只用于**无参数**的索引视图——
+  匹配"能力名 **或** `description`"包含该子串（不区分大小写），输出仍是 `services` 映射，
+  外加 `filter`、`matched_total`（**全量**匹配数）、`capabilities_total`、`truncated`。
+  截断只按 `--limit`（默认 40，`0`=全列），且 `truncated` 与 `matched_total` 必须一起读——
+  只给 5 条不说总数会让读者以为只命中 5 个。无匹配 → `ok:true` + `matched_total:0` + 一条 warning
+  （不是错误：查不存在的关键词是正常动作）。`--filter` 与能力名（含 `--capability`）同给 → `BAD_ARGUMENT/2`：
+  两者同给说明调用方在猜，猜出来的空视图比报错更难查。它**不是**按 tag 分组（docs/13 §2 已否决），
+  宿主也不理解业务分类——只做字符串匹配。
 - `loom schema <service>` 输出该能力的合成 schema：draft-07 入参 `properties` + `required`、`output`（对应信封 `result`，插件自述）、`instances` 列表、`audit_class`（`read`/`write`，审计分类）、`boundaries`（声明式边界参数）、`plugin`（能力来源插件）、`plugins`（同名能力被多个插件声明时的逐插件精确声明，见 ADR-060）。**不含任何授权字段**——`readonly`/`writable`/`policy` 已随 ADR-027 下线：账号权限只有目标系统知道，loom 不猜；`audit_class` 只回答"这次调用会不会进 write 审计"。
 
 ### 4.2 输出结构（均为信封）

@@ -65,11 +65,12 @@
 
 1. **GraphQL 驱动**：自省查询拿类型系统 → 声明。与 OpenAPI 不同形，需要单独 ADR；价值在
    GitHub/SpaceX 这类只有 GraphQL 的系统。难度：查询构造与变量绑定要进驱动。
-2. **能力索引的过滤视图**：`loom http --help --filter pets`（或 `--tag`）——注意这不等于
-   "按 tag 分组成子命令"，只是 help 的显示过滤。当前 1307 能力的 help 是 1311 行。
+2. ~~能力索引的过滤视图~~ **已做（ADR-140，0.7.0）**：`loom schema --filter upload`——过滤的是**索引视图**
+   （结构化 JSON），不是 help 的显示行；不是按 tag 分组成子命令（§2 已否决）。`matched_total` /
+   `truncated` 自述截断，无匹配是 `ok:true` + warning 而不是错误。实测 1317 能力实例见 09 §8.108。
 3. **spec 漂移的自动对账**：`instanceKeys` 手工枚举、`spec_sha256` 手工粘贴；可以做
    `loom doctor --check-spec` 列出"声明与磁盘 spec 不一致"的实例。属于可用性，不是能力面。
-4. **`loom audit stats`（最常用能力排行）**：从既有审计哈希链派生，零新增状态。价值是给 agent
-   一个"这个实例平时用哪几条"的入口，等价于 mcp2cli 的 usage ranking，但不写第二份计数文件。
+4. ~~`loom audit stats`（最常用能力排行）~~ **已做（ADR-139，0.7.0）**：从既有审计哈希链派生，
+   零新增状态；输出带 `chain_verified:false` 与"采样下界"的 note。读数见 09 §8.106。
 5. **交互式 OAuth（授权码 + PKCE）**：见 §2「交互式 OAuth」一行。需要 ADR，且必须落在
    `http` 驱动（宿主不认识协议）；优先级取决于真实用户是否被"只能 client_credentials"挡住。

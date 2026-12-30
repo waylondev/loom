@@ -30,6 +30,17 @@ func newSchemaCmd() *cobra.Command {
 			// --capability 是位置参数的等价写法（03 §4.1）：agent 常按"flag 才叫参数"的
 			// 直觉写 `schema --capability db.query`，此前会拿到空视图——能查到却查不到，
 			// 是自省面上最贵的一种失败。两种写法同义，同时给则明确报错，不猜。
+			filter, _ := cmd.Flags().GetString("filter")
+			limit, _ := cmd.Flags().GetInt("limit")
+			if filter != "" && (len(args) > 0 || capFlagOf(cmd) != "") {
+				// 过滤是"看索引"的动作，单能力查询已是精确视图：两者同给说明调用方在猜，
+				// 猜的结果（被过滤掉的精确查询）比报错更难查。
+				envelope.Emit(envelope.Fail("schema", "BAD_ARGUMENT",
+					"--filter 只用于无参数的索引视图；查单个能力请直接给能力名（两者同给无法判断你要哪一个）",
+					envelope.ExitBadArgs, time.Since(start).Milliseconds()))
+				return nil
+			}
+
 			capFlag, _ := cmd.Flags().GetString("capability")
 			if capFlag != "" {
 				if len(args) > 0 {
@@ -110,7 +121,27 @@ func newSchemaCmd() *cobra.Command {
 				return nil
 			}
 
-			// 无参：全部
+			// 无参：全部（可带 --filter 做索引过滤，ADR-140）
+			if filter != "" {
+				view, n := filterServices(services, filter, limit)
+				out := map[string]any{
+					"filter":             filter,
+					"services":           view,
+					"matched_total":      n,
+					"capabilities_total": len(services),
+					"truncated":          n > len(view),
+				}
+				ms := time.Since(start).Milliseconds()
+				if n == 0 {
+					e := envelope.OK("schema", "", "", out, ms)
+					e.Warnings = append(e.Warnings, fmt.Sprintf(
+						"没有能力名或说明包含 %q（本机共 %d 个能力；不带 --filter 看全量）", filter, len(services)))
+					envelope.Emit(e)
+					return nil
+				}
+				envelope.Emit(envelope.OK("schema", "", "", out, ms))
+				return nil
+			}
 			envelope.Emit(envelope.OK("schema", "", "", map[string]any{
 				"services": services,
 			}, time.Since(start).Milliseconds()))
@@ -118,6 +149,8 @@ func newSchemaCmd() *cobra.Command {
 		},
 	}
 	c.Flags().String("capability", "", "要查询的能力名（如 db.query；等价于位置参数）")
+	c.Flags().String("filter", "", "只在索引视图里保留能力名或说明**包含**该子串的能力（不区分大小写）")
+	c.Flags().Int("limit", 40, "--filter 时最多列几条（0=全列；截断会在 truncated 里自述）")
 	return c
 }
 
@@ -404,4 +437,46 @@ func pluginSchema(env env, pluginRef string) (map[string]any, bool) {
 		"write_capabilities": m.WriteCapabilities,
 		"boundaries":         m.Boundaries,
 	}, true
+}
+
+// capFlagOf 读 --capability（供 --filter 的互斥判断用；pending 值已由 cobra 解析）。
+func capFlagOf(cmd *cobra.Command) string {
+	v, _ := cmd.Flags().GetString("capability")
+	return v
+}
+
+// filterServices 在索引视图里按子串过滤（能力名 或 说明，不区分大小写）。
+//
+// 为什么是子串而不是"按 tag 分组"（docs/13 §5 第 2 条）：命令面是能力的 1:1 投影，
+// 分组会要求 agent 先猜业务方怎么分组；而它的真实动作是**查**——"有没有跟附件相关的接口"。
+// 子串匹配可预测、可解释，也不需要宿主理解业务分类（它不认识 OpenAPI 的 tag 语义）。
+// 排序沿用索引的字典序，截断按 --limit，且 matched_total 永远给全量匹配数。
+func filterServices(services map[string]any, filter string, limit int) (map[string]any, int) {
+	needle := strings.ToLower(filter)
+	names := make([]string, 0, len(services))
+	for name, raw := range services {
+		if strings.Contains(strings.ToLower(name), needle) || serviceDescContains(raw, needle) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	total := len(names)
+	if limit > 0 && len(names) > limit {
+		names = names[:limit]
+	}
+	view := make(map[string]any, len(names))
+	for _, name := range names {
+		view[name] = services[name]
+	}
+	return view, total
+}
+
+// serviceDescContains 在能力的 description 里找子串（ADR-136 起 spec 的 summary 会出现在这里）。
+func serviceDescContains(raw any, needle string) bool {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	d, _ := m["description"].(string)
+	return d != "" && strings.Contains(strings.ToLower(d), needle)
 }

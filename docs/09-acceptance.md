@@ -4074,3 +4074,29 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   `scripts/check-plugin-versions.sh` 13 个插件两处版本一致（`http:raw` 0.8.0 → **0.8.1**）。
 - **缺口（如实记）**：仍是"一次一个请求"的形态——多附件同字段的所有段必须在同一请求里给全，
   没有流式/分块上传（大文件请走目标系统的分片入口，64 MiB 上限不变）；未验厂商托管实例（需账号，§7 #8）。
+
+### 8.108 0.7.0：索引视图过滤（ADR-140，2026-12-30，云主机 + GitHub 官方 spec）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 宿主 `0.7.0` · `http:raw` **0.8.1** ·
+  挂载 **GitHub 官方 OpenAPI**（`api.github.com.json`，14,695,085 B / 858 条 path → **1317** 个能力，
+  含 10 个内建能力）。实例 `base_url` 指向闭端口（自省不需要对端，只有调用才需要）。
+- **目的**：证明"上千条能力的索引在 agent 侧真的可查"，而不是"多了一个 flag"。
+- **方法**：`spec --file` 生成 `capabilities_file`（`--yaml`），挂进实例，再跑索引与过滤。
+
+| 用例 | 读数 |
+|---|---|
+| `loom schema`（无参，全量） | `capabilities: 1317`，端到端 **1.93 s**（含插件握手 + 14.7 MB spec 摘要校验） |
+| `loom schema --filter issue --limit 5` | `matched_total:90`、`truncated:true`、展示 5 条，首条 `http.issues_add_assignees`；端到端 **1.57 s** |
+| `loom schema --filter runner --limit 0` | `matched_total:58`、`truncated:false`、`shown:58`（`0`=全列，不截断） |
+| `loom schema --filter upload` | 名字与说明双通道命中（说明命中例：`http.repos_upload_release_asset` 的 `description="Upload a release asset"`） |
+| `loom schema --filter zzzz-nothing` | `ok:true` / `matched_total:0` / warning「没有能力名或说明包含 "zzzz-nothing"（本机共 1317 个能力；不带 --filter 看全量）」 |
+| `loom schema http.get --filter a` | exit **2** `BAD_ARGUMENT`（过滤视图与精确查询同给 → 不猜） |
+| 单条 `loom schema http.repos_upload_release_asset` | `description: "Upload a release asset"`（说明来自 spec summary，ADR-136 已有） |
+
+- **单测侧**（`internal/cli/schema_filter_test.go` 四格）：名字/说明/大小写三通道、截断时
+  `matched_total` 仍为全量匹配数、无匹配给空视图、顺序按字典序稳定。
+- **门禁**：`go vet ./...` / `go test ./...` 全绿；`loom schema` 仍是**豁免命令**（无实例语义），
+  `--filter` 只影响无参视图的形状（多四个键），单能力 schema 分支逐字节不变。
+- **缺口（如实记）**：只做子串匹配，不做语义检索、不做 tag 分组、不缓存索引（每次重建目录）；
+  过滤只覆盖 `description`（spec 没给 summary 的能力只能按名字命中）；`--filter` 不与 `plugin <ref>`
+  形态组合（插件 manifest 是另一份视图，需要时直接读它）。
