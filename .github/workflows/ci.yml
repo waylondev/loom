@@ -746,8 +746,9 @@ jobs:
           docker exec "$my" mysql -uroot -proot -e \
             "CREATE USER IF NOT EXISTS 'mysql_low'@'%' IDENTIFIED BY 'loom'; GRANT USAGE ON *.* TO 'mysql_low'@'%'; GRANT CREATE TEMPORARY TABLES ON loom.* TO 'mysql_low'@'%';"
 
-          # 两个 redis 容器：服务里的（无口令）与 loom-redis-auth（aux 标签）——ACL 只配前者
-          rd="$(docker ps -q --filter 'ancestor=redis:7' --filter 'label!=loom=aux' | head -1)"
+          # 两个 redis 容器：服务里的（无口令）与 loom-redis-auth（aux 标签）——ACL 只配前者。
+          # `docker ps` 不支持 `label!=`（实测 `invalid filter 'label!'`），只能 format 出来筛。
+          rd="$(docker ps --filter 'ancestor=redis:7' --format '{{.ID}} {{.Label "loom"}}' | awk '$2==""{print $1; exit}')"
           if [ -z "$rd" ]; then echo "::error::找不到 redis 服务容器"; docker ps -a; exit 1; fi
           # ACL 只给读：SET 必被 NOPERM 拒（7），错口令必被 WRONGPASS 拒（5）。
           docker exec "$rd" redis-cli ACL SETUSER redis_low on '>loom' '~*' +get +ping

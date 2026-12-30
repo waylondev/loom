@@ -5,6 +5,12 @@
   存在时自动改用它验 §7.9–7.12，于是"URL 不带口令 + 口令走密钥"这一格在 CI 上有真读数。
   坑：两个 `redis:7` 容器同时在跑，之前按 ancestor 取 `head -1` 配 ACL 会随机挑到 auth 实例 →
   改成 `--filter 'label!=loom=aux'`。本地复跑：`redis` 22 PASS / 0 FAIL / 2 SKIP，`postgres` 29 PASS / 0 FAIL / 2 SKIP。
+- **多凭据 + 证书文件有了端到端读数（P2）**：自建真 SASL_SSL Kafka（3.7.0 KRaft，PLAINTEXT 9092 / SASL_SSL 9096，
+  openssl+keytool 现做 CA 与 broker 证书）验 `login` 的两样材料同一次给清：`--secret-file sasl_user` +
+  `--secret-file sasl_password` + `--attach tls_ca`。`connect.ms:129`、`probe ok`、随后 `mq partitions` 直接可用（130 ms）、
+  `status --check` `ms:76`；错口令 → `CONNECT_FAILED` + SASL `[58]`，去掉 `--attach tls_ca` → `x509: certificate signed by
+  unknown authority`（证明 CA 真被用上）。踩坑：`keytool -certreq` 不带 `-ext SAN=…` 会丢 SAN，Go 不认 CN 回落（09 §8.112）。
+  仍未取证的两格如实记：SFTP 私钥（本机无 sshd）、Kafka `scram-sha-*`（broker 只配了 PLAIN）。
 
 - **`loom status --check`：通不通问得出来（宿主 0.7.0，ADR-142）**：`doctor` 明说不连目标系统、`status` 只做静态自省、
   `login` 只在登录那一刻握手——"上周接的那个实例今天还通不通"此前无处可问，只能真发一条业务请求（可能写数据）

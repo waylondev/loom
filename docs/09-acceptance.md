@@ -4200,8 +4200,9 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 - **CI 侧已从 N/A 变成真 PASS（2026-12-30 补）**：job `e2e-backends` 里另起 `loom-redis-auth`
   （`docker run … redis-server --requirepass loompass`，6380），`REDIS_AUTH_DSN` 存在时脚本
   §7.9–7.12 自动改用它，于是分离式凭据这一格在 CI 上有真读数（此前 CI 的 `redis:7` 无口令，只能记 N/A）。
-  用 `--filter 'label!=loom=aux'` 挑"无口令那个容器"配 ACL：两个 `redis:7` 容器同时在跑时按 ancestor
-  取 `head -1` 会随机挑到 auth 实例（当天就踩到，改成标签排除）。本地复跑读数：`redis` 22 PASS / 0 FAIL /
+  挑"无口令那个容器"配 ACL 的写法踩了两次：按 ancestor 取 `head -1` 会随机挑到 auth 实例，
+  改成 `label!=loom=aux` 后 CI 直接报 `invalid filter 'label!'`（`docker ps` 不支持否定标签过滤），
+  最终用 `--format '{{.ID}} {{.Label "loom"}}' | awk '$2==""{print $1; exit}'`。本地复跑读数：`redis` 22 PASS / 0 FAIL /
   2 SKIP、`postgres` 29 PASS / 0 FAIL / 2 SKIP。
 - **缺口（如实记）**：
   - MySQL 的分离式凭据：本机 `mysqld` 未起，只有单测；CI 的 `MYSQL_DSN` 带口令，§7.9 已在容器上真验通过。
@@ -4235,3 +4236,29 @@ Redis（6391，`requirepass loompass`），另加一个**故意给错口令**的
   全脚本 **52 PASS / 0 FAIL / 0 SKIP / 0 N/A**。单测 `internal/cli/status_check_test.go` 四格。
 - **缺口（如实记）**：本机没有"网络可达但握手挂起"的对端，所以 `--timeout` 截断这条路径只有代码语义、
   没有专门读数（PG 死端口属 `CONNECT_FAILED` 有读数，挂起没有）。
+
+### 8.112 多凭据 + 证书文件：自建 SASL_SSL Kafka 的真读数（P2，2026-12-30，云主机）
+
+`--secret-file`（第二个起的凭据）与 `--attach`（实例要读的文件）此前只有单测，端到端没验过。
+这一格用**本机自建的真 SASL_SSL broker**补上：Kafka 3.7.0（KRaft，`/home/user/backends/bin/kafka`）
+同时开 `PLAINTEXT:9092`、`CONTROLLER:9093`、`SASL_SSL:9096`；证书链是 openssl + keytool 现做的
+（CA `CN=loom-test-ca`，broker 证书 `CN=localhost` + `SAN=DNS:localhost,IP:127.0.0.1`；
+**坑**：`keytool -certreq` 不加 `-ext SAN=…` 会把 SAN 丢掉，Go 的 TLS 验证不认 CN 回落，必须让 CSR 带 SAN）。
+broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.jaas.config` 里 `user_loom="loompass"`。
+
+| 用例 | 读数 |
+|---|---|
+| `loom login kf --plugin mq:kafka --set brokers=localhost:9096 --set sasl_mechanism=plain --set tls=true --secret-file sasl_user=… --secret-file sasl_password=… --secret-store file --attach tls_ca=/tmp/kafka-tls/ca.pem --probe mq.partitions --probe-arg topic=loom-t` | `ok:true`；`config_keys:["brokers","sasl_mechanism","tls","tls_ca"]`；`credentials:[{sasl_password, source:"file:…/secret 8 bytes"},{sasl_user, 4 bytes}]`；`connect:{ok:true,ms:129}`；`probe:{ok:true,ms:129}`；`next:"loom mq consume -i kf --topic <topic>"` |
+| 紧随 `loom mq partitions -i kf --topic loom-t` | `ok:true`，`count:2`、`partitions:[{partition:1,leader:1,replicas:1},{partition:0,…}]`，**130 ms**，不再给任何凭据 |
+| `loom status --check`（同一实例） | `check_summary:{checked:1,unhealthy:0}`、`check:{ok:true,ms:76}` |
+| 同一写法**给错口令** | `CONNECT_FAILED/5`，`could not successfully authenticate to localhost:9096 with SASL: [58] SASL Authentication Failed`（口令真的走了 SASL，被 broker 拒） |
+| 同一写法**不给 `--attach tls_ca`** | `CONNECT_FAILED/5`，`tls: failed to verify certificate: x509: certificate signed by unknown authority`（证明 `tls_ca` 真的被用上，不是摆设） |
+
+- **一条命令带两样材料**：`--secret-file` 给第二个凭据（stdin 只够一个）、`--attach` 把 CA 拷进
+  `--home/files/` 并在 config 写拷贝后的路径。两个键名都是驱动读的 config 键（`sasl_user`/`sasl_password`/`tls_ca`），
+  宿主不认识它们的语义。
+- **缺口（如实记）**：本机仍有两条没做端到端读数——
+  - **SFTP 私钥登录**：本机没有 `sshd`（`scripts/acceptance-file.sh` 在 CI 用 `atmoz/sftp` 容器验，
+    但那格用的是口令），私钥路径只有单测。
+  - **Kafka `scram-sha-*`**：本机 broker 只配了 `PLAIN`；scram 需要 broker 侧用户库（`kafka-configs --alter --add-config`），
+    机制层由 kafka-go 提供，未单独取证。

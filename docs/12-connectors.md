@@ -106,6 +106,23 @@ $env:KAFKA_PASSWORD='...'
 给 `--group g` 走 broker 组位置（消费后提交），给 `--offset n` 走显式绝对起点；信封回 `"next_offset"`，
 把上一批的 `next_offset` 作为下一次的 `--offset` 即可把长流翻页取完。
 
+**一条命令接入（多凭据 + 证书文件一起给）**：`login` 支持"口令类凭据 + 文件类材料"同一次给清，
+两个凭据分别是 `--secret-file`（避免 stdin 只够一个）与 `--attach`（把 CA 拷进 `--home/files/` 并在
+config 里写拷贝后的路径，实例跟着 `--home` 走）：
+
+```bash
+loom login events --plugin mq:kafka \
+  --set brokers=localhost:9096 --set sasl_mechanism=plain --set tls=true \
+  --secret-file sasl_user=/tmp/user.txt \
+  --secret-file sasl_password=/tmp/pass.txt --secret-store file \
+  --attach tls_ca=/tmp/ca.pem \
+  --probe mq.partitions --probe-arg topic=demo
+```
+
+凭据键名就是驱动读的 config 键（`sasl_user`/`sasl_password`）——宿主不认识它们，只是把解析后的值并进
+params（见 02 §1.1）。真实读数（自建 SASL_SSL broker，见 09 §8.112）：`connect.ms:129`、`probe ok`、
+之后 `loom mq partitions -i events --topic demo` 直接可用、`status --check` 给 `ms:76`。
+
 **组消费的启动延迟**：新组首次分配要等 broker 的 `group.initial.rebalance.delay.ms`（默认 3000），
 实测首次读到消息在 ~4s。`--wait` 小于该窗口会出现"有消息但这次没读到"——把 `--wait` 放到 10s 以上。
 
