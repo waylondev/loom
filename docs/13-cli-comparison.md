@@ -60,6 +60,9 @@
 | 人话说明与废弃标注 | ADR-136 |
 | 出参两态（响应态 / 预演态）与 `required` 收窄 | ADR-135 |
 | 多协议（gRPC 服务端流有界采集） | ADR-132 |
+| 请求体三形态（原文 / urlencoded / multipart，含同名多文件段） | ADR-138（`http:raw` 0.8.1） |
+| 用量视图 `loom audit stats`（从审计链派生，零新增状态） | ADR-139 |
+| 索引视图过滤 `loom schema --filter`（上千条能力可查，截断自述） | ADR-140 |
 
 ## 5. 还没做、有真实价值的（按性价比排序）
 

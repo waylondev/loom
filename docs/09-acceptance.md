@@ -4105,6 +4105,8 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   **17 PASS / 0 FAIL / 0 SKIP / 0 N/A**。
 - **门禁**：`go vet ./...` / `go test ./...` 全绿；`loom schema` 仍是**豁免命令**（无实例语义），
   `--filter` 只影响无参视图的形状（多四个键），单能力 schema 分支逐字节不变。
+- **CI 全绿**：run `52662834637`（`6104706`）**21 job 全绿**，含新增的 `e2e-schema-filter` 与 macOS / Windows 两档
+  `build/vet/test/deps/golden`；`e2e-http` 26 PASS、`e2e-http-openapi` 34 PASS 同时绿。
 - **缺口（如实记）**：只做子串匹配，不做语义检索、不做 tag 分组、不缓存索引（每次重建目录）；
   过滤只覆盖 `description`（spec 没给 summary 的能力只能按名字命中）；`--filter` 不与 `plugin <ref>`
   形态组合（插件 manifest 是另一份视图，需要时直接读它）。
