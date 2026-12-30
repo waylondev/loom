@@ -54,6 +54,17 @@ grep -q 'password: file:' "$H/config.yaml" && ok "2.5 config 里只留 ref（不
 grep -q '"bytes":' <<<"$OUT" && ok "2.6 密钥长度自报（贴对了吗的唯一安全信号）" "" || bad "2.6 密钥长度自报" "$OUT"
 assert "2.7 config show 里凭据仍是遮蔽的" 0 '"password":"***"' -- "$BIN" --home "$H" config show
 
+# 第二个密钥：stdin 只有一个，从文件来（多密钥系统的真实形态）
+printf 'file-secret\n' > "$WORK/pw.txt"
+printf 'other-secret\n' > "$WORK/pw2.txt"
+assert "2.8 --secret-file 可给多个密钥（stdin 之外的路）" 0 '"name":"passphrase"' -- \
+  "$BIN" --home "$H" login sec2 --plugin echo:echo --secret-file password="$WORK/pw.txt" --secret-file passphrase="$WORK/pw2.txt" --secret-store file
+[[ "$(cat "$H/secrets/sec2-password" 2>/dev/null)" == "file-secret" && \
+   "$(cat "$H/secrets/sec2-passphrase" 2>/dev/null)" == "other-secret" ]] && \
+  ok "2.9 两个 secret-file 的值各自到位（没串）" "" || bad "2.9 两个 secret-file 的值各自到位（没串）" ""
+assert "2.10 同一个凭据名给两次 → exit 2（写盘前）" 2 '"code":"BAD_ARGUMENT"' -- \
+  "$BIN" --home "$H" login sec3 --plugin echo:echo --secret password --secret-file password="$WORK/pw.txt"
+
 # ---------- 3. 幂等与覆盖 ----------
 section "3. 已存在实例：默认不动，--force 才覆盖"
 assert "3.1 重复登录 exit 2" 2 '"code":"BAD_ARGUMENT"' -- "$BIN" --home "$H" login probe1 --plugin echo:echo --no-probe

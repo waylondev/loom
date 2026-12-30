@@ -491,7 +491,8 @@ loom db query -i prod-pg --sql 'select 1'        # 之后所有调用复用这�
 - **一条命令做三件事**：写实例声明（`instances.<id>`，保留用户 config 的注释/顺序）、存密钥
   （默认钥匙串 `keyring:<id>-<name>`，或 `--secret-store file` 落 `<home>/secrets/` 0600）、
   做一次连接自检（插件 `Connect`；`--probe <capability>` 再真实调一次）。
-- **密钥只从 stdin 读**：永不走 argv。`result.credentials[].bytes` 报长度供核对，信封里没有明文。
+- **密钥只从 stdin 读**：永不走 argv（第二个及以后的密钥用 `--secret-file name=<文件>`；
+  同名给两次 → `BAD_ARGUMENT/2`，且在写任何东西之前）。`result.credentials[].bytes` 报长度供核对，信封里没有明文。
 - **回一条 next**：`result.next` 优先取**本实例能力声明**里的第一条读能力（`write:true` 的不选），
   退化到驱动 manifest 的第一条读能力；必填入参补成 `--flag <占位>`，可以照着直接跑。
 - **spec 派生实例**：`--capabilities <声明文件>` 拷进 `<home>/caps/<id>.yaml` 并写

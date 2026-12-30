@@ -40,18 +40,19 @@ import (
 //     而不是宿主猜它能用。
 func newLoginCmd() *cobra.Command {
 	var (
-		pluginFlag string
-		sets       []string
-		credRefs   []string
-		secrets    []string
-		storeFlag  string
-		force      bool
-		noProbe    bool
-		probeCap   string
-		probeArgs  []string
-		rootFlag   string
-		capsFlag   string
-		attaches   []string
+		pluginFlag  string
+		sets        []string
+		credRefs    []string
+		secrets     []string
+		secretFiles []string
+		storeFlag   string
+		force       bool
+		noProbe     bool
+		probeCap    string
+		probeArgs   []string
+		rootFlag    string
+		capsFlag    string
+		attaches    []string
 	)
 	c := &cobra.Command{
 		Use:   "login <id>",
@@ -144,6 +145,14 @@ func newLoginCmd() *cobra.Command {
 				return nil
 			}
 
+			// 凭据名字面：同一个名字给两次（含 --secret 与 --secret-file 之间、与 --cred 之间）
+			// 必须在**写任何东西之前**就报——否则先写的那个已经落进钥匙串，第二次才发现冲突。
+			if dup := duplicateCredName(secrets, secretFiles, credRefs); dup != "" {
+				fail("BAD_ARGUMENT", fmt.Sprintf("凭据 %q 给了两次（--secret / --secret-file / --cred）", dup),
+					envelope.ExitBadArgs, "一个名字只能有一个来源：谁是事实源不能靠猜", nil)
+				return nil
+			}
+
 			// 2) 已存在的实例：默认不动（login 是接入，不是覆盖工具）。
 			existing, lerr := loadConfig(env.cfgPath)
 			if lerr != nil {
@@ -192,6 +201,40 @@ func newLoginCmd() *cobra.Command {
 				credViews = append(credViews, loginCredView{
 					Name: name, Source: ref, Written: true, Bytes: len(secret),
 				})
+			}
+			// --secret-file name=<文件>：同一个"写进去"的语义，只是值从文件来（多密钥场景：
+			// stdin 只有一个，第二个起就得靠文件或已有条目）。
+			for _, raw := range secretFiles {
+				name, src, ok := strings.Cut(raw, "=")
+				name, src = strings.TrimSpace(name), strings.TrimSpace(src)
+				if !ok || name == "" || src == "" {
+					fail("BAD_ARGUMENT", fmt.Sprintf("--secret-file %q 不是 name=<文件路径> 形态", raw),
+						envelope.ExitBadArgs, "例：--secret-file passphrase=$HOME/.secrets/pg-pass", nil)
+					return nil
+				}
+				if _, dup := creds[name]; dup {
+					fail("BAD_ARGUMENT", fmt.Sprintf("凭据 %q 给了两次", name), envelope.ExitBadArgs, "", nil)
+					return nil
+				}
+				value, rerr := readSecretFromFile(src)
+				if rerr != nil {
+					fail("BAD_ARGUMENT", rerr.Error(), envelope.ExitBadArgs,
+						"文件里的密钥必须是单行非空；也会被拷进钥匙串或 0600 文件", nil)
+					return nil
+				}
+				ref, rerr := secretRef(id, name, storeFlag, env.home)
+				if rerr != nil {
+					fail("BAD_ARGUMENT", rerr.Error(), envelope.ExitBadArgs, "", nil)
+					return nil
+				}
+				parseSrc, _ := credentials.Parse(ref)
+				if werr := credentials.Write(parseSrc, value); werr != nil {
+					fail("SERVICE_NOT_AVAILABLE", "密钥写入失败: "+werr.Error(), envelope.ExitPluginUnavailable,
+						"这台机器写不进系统钥匙串时改用 --secret-store file", map[string]any{"ref": ref})
+					return nil
+				}
+				creds[name] = ref
+				credViews = append(credViews, loginCredView{Name: name, Source: ref, Written: true, Bytes: len(value)})
 			}
 			for name, ref := range creds {
 				if !hasCredView(credViews, name) {
@@ -285,6 +328,7 @@ func newLoginCmd() *cobra.Command {
 	c.Flags().StringVar(&pluginFlag, "plugin", "", "插件引用（kind:driver，如 db:postgres）")
 	c.Flags().StringArrayVar(&sets, "set", nil, "实例参数 k=v（可重复；原样写进 instance.config）")
 	c.Flags().StringArrayVar(&credRefs, "cred", nil, "已有凭据引用 name=env:|file:|keyring:（可重复，不写入）")
+	c.Flags().StringArrayVar(&secretFiles, "secret-file", nil, "从文件读取的密钥 name=<文件路径>（可重复，用于第二个及以后的密钥）")
 	c.Flags().StringArrayVar(&secrets, "secret", nil, "从标准输入读取的密钥名（最多一个；写入钥匙串或 0600 文件）")
 	c.Flags().StringVar(&storeFlag, "secret-store", "keyring", "密钥存放位置：keyring（默认）或 file")
 	c.Flags().StringVar(&rootFlag, "root", "", "file 类实例的工作根（声明式边界，05 §2）")
@@ -295,6 +339,17 @@ func newLoginCmd() *cobra.Command {
 	c.Flags().StringVar(&probeCap, "probe", "", "自检时额外调用的能力名（如 db.query）；不给则只建连")
 	c.Flags().StringArrayVar(&probeArgs, "probe-arg", nil, "自检能力参数 k=v（可重复）")
 	return c
+}
+
+// expandHomePath 只展开 `~/`（与 credentials 的 file: 语义一致，但不在密钥路径上做变量替换：
+// 变量名打错时就该报"文件不存在"，而不是安静地指到别处）。
+func expandHomePath(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
 }
 
 // loginResult 是 `loom login` 的结果（03 §2.3 豁免命令 → instance/plugin 字段留空，
@@ -392,6 +447,54 @@ func storeKind(s string) string {
 //
 // 为什么不吃 argv：argv 会进 shell history、会出现在 ps 里、会被 agent 的日志
 // 原样带走。stdin 是唯一"给了但没留痕"的通道。
+// duplicateCredName 返回第一个重复给出的凭据名（没有则空串）。
+func duplicateCredName(secrets, secretFiles, credRefs []string) string {
+	seen := map[string]bool{}
+	add := func(entry string) string {
+		name := entry
+		if k, _, ok := strings.Cut(entry, "="); ok {
+			name = k
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return "" // 空名字由各自的解析分支报更具体的错
+		}
+		if seen[name] {
+			return name
+		}
+		seen[name] = true
+		return ""
+	}
+	for _, e := range secrets {
+		if d := add(e); d != "" {
+			return d
+		}
+	}
+	for _, list := range [][]string{secretFiles, credRefs} {
+		for _, e := range list {
+			if d := add(e); d != "" {
+				return d
+			}
+		}
+	}
+	return ""
+}
+
+func readSecretFromFile(path string) (string, error) {
+	b, err := os.ReadFile(expandHomePath(path))
+	if err != nil {
+		return "", fmt.Errorf("读密钥文件失败: %v", err)
+	}
+	v := strings.TrimRight(string(b), "\r\n")
+	if v == "" {
+		return "", fmt.Errorf("密钥文件 %s 是空的", path)
+	}
+	if strings.ContainsAny(v, "\r\n") {
+		return "", fmt.Errorf("密钥文件 %s 含多行：只支持单行值", path)
+	}
+	return v, nil
+}
+
 func readSecretStdin(cmd *cobra.Command) (string, error) {
 	const maxSecret = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxSecret+1))

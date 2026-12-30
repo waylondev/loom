@@ -98,7 +98,9 @@
   连接自检（`--probe db.query --probe-arg sql='select 1'` 可再真查一次），并回一条从 manifest 里挑出的
   `result.next` 命令。此前的三步手工里，任何一步写错都在**另一步**报错（ref 拼错 → 调用时报
   `CREDENTIAL_NOT_FOUND`，看起来像"密码不对"），而 agent 没有"我在哪一层错了"的直觉。
-  口径：密钥永不走 argv（会进 history/`ps`/日志），信封只报 `bytes`；先写凭据后写 config
+  口径：密钥永不走 argv（会进 history/`ps`/日志），信封只报 `bytes`；stdin 只有一个，第二个及以后的
+  密钥用 `--secret-file name=<文件>`（多密钥系统如"口令 + 私钥口令"），同一个名字给两次在**写任何东西
+  之前**就 `BAD_ARGUMENT/2`；先写凭据后写 config
   （config 引用的 ref 必须此刻取得到值），config 落地前先 `config.Load` 校验临时文件再 rename
   （失败时原文件一字节不动）；同名默认不动、`--force` 才覆盖；自检失败用 `expected.written:true`
   交代"配置已写"，别让 agent 退回重登录；写不进钥匙串 → `SERVICE_NOT_AVAILABLE/4` + 指 `file:`，
@@ -108,7 +110,7 @@
   `--attach spec=<spec 文件>` 把 spec 拷进 `<home>/files/` 并让 `config.spec` 指向拷贝后的路径；
   `next` 随之升级为"第一条**读**业务命令"（`write:true` 的不选），实测 petstore 15 个能力挂上后
   `loom http list-pets --dry-run` 直接算出 `GET /pets`。
-  证据进了 CI：新增 job `e2e-login`（宿主 + echo 驱动，零外部依赖），**42 PASS / 0 FAIL**（09 §8.109）。
+  证据进了 CI：新增 job `e2e-login`（宿主 + echo 驱动，零外部依赖），**45 PASS / 0 FAIL**（09 §8.109）。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

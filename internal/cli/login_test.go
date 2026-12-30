@@ -335,3 +335,51 @@ func TestLoginRejectsAttachSetConflict(t *testing.T) {
 		t.Error("失败路径不应写出 config")
 	}
 }
+
+// 多密钥：stdin 只有一个，第二个起用 --secret-file；两者写进同一个存处（这里是 0600 文件）。
+func TestLoginSecretFileForSecondCredential(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	pw := filepath.Join(home, "pw.txt")
+	if err := os.WriteFile(pw, []byte("file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runCLIStdin("stdin-secret\n", "--home", home, "login", "multi",
+		"--plugin", "echo:echo", "--secret", "password",
+		"--secret-file", "passphrase="+pw, "--secret-store", "file", "--no-probe")
+	if code != 0 {
+		t.Fatalf("login 失败(%d): %s", code, out)
+	}
+	if strings.Contains(out, "file-secret") || strings.Contains(out, "stdin-secret") {
+		t.Fatal("信封里出现了密钥明文")
+	}
+	for name, want := range map[string]string{"multi-password": "stdin-secret", "multi-passphrase": "file-secret"} {
+		b, err := os.ReadFile(filepath.Join(home, "secrets", name))
+		if err != nil {
+			t.Fatalf("%s 没写出来: %v", name, err)
+		}
+		if string(b) != want {
+			t.Errorf("%s = %q (want %q)", name, b, want)
+		}
+		if st, _ := os.Stat(filepath.Join(home, "secrets", name)); st.Mode().Perm() != 0o600 {
+			t.Errorf("%s 权限必须是 0600: %o", name, st.Mode().Perm())
+		}
+	}
+	// 参数面：缺 = / 同一个名字给两次 / 文件不存在 → exit 2，不写盘
+	for _, tc := range [][]string{
+		{"--secret-file", "novalue"},
+		{"--secret", "password", "--secret-file", "password=" + pw},
+		{"--secret-file", "x=/nonexistent/pw"},
+	} {
+		h2 := newTestHome(t)
+		installPlugin(t, h2, "echo")
+		args := append([]string{"--home", h2, "login", "m2", "--plugin", "echo:echo", "--no-probe"}, tc...)
+		out, code := runCLIStdin("s\n", args...)
+		if code != 2 {
+			t.Errorf("%v: exit=%d (want 2): %s", tc, code, out)
+		}
+		if _, err := os.Stat(filepath.Join(h2, "config.yaml")); !os.IsNotExist(err) {
+			t.Errorf("%v: 失败路径不应写 config", tc)
+		}
+	}
+}

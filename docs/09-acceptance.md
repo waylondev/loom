@@ -4132,11 +4132,13 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | 无 Secret Service 的机器（本机即如此）走默认 `keyring` | exit **4** `SERVICE_NOT_AVAILABLE`，message 带系统原文 `org.freedesktop.secrets was not provided by any .service files`，hint 指 `--secret-store file`，**config 未被写一半**（文件仍不存在） |
 | `--probe echo.nope`（不存在的自检能力） | exit **4**，`error.expected:{"instance":…,"config_path":…,"written":true,"probe_code":…}`——交代"配置已写入"，避免 agent 退回重登录 |
 | 参数面（缺实例名 / 缺 `--plugin` / plugin 引用坏 / 重复 `--set` 键 / `--cred` ref 不成源 / 两次 `--secret`） | 六格全部 exit **2** `BAD_ARGUMENT`，且都没写出 config（fail-closed 在写盘之前） |
+| 多密钥：`--secret-file password=… --secret-file passphrase=…`（无 stdin） | `ok:true`，两条 `written:true`（`bytes:11` / `bytes:13`），`secrets/sec2-password`=`file-secret`、`secrets/sec2-passphrase`=`other-secret`（**没串**），均 0600 |
+| 同一个凭据名给两次（`--secret password` + `--secret-file password=…`） | exit **2** `BAD_ARGUMENT`，且发生在**写任何东西之前**——本机无 Secret Service，若先写 stdin 那条就会变成 exit 4，所以这条同时证明了检查顺序 |
 
 - **单测侧**：`internal/config/write_test.go` 六格（新建 0600 / 注释与邻居保留 / 同名替换 /
   数组归一 / 坏文件与不可加载内容都不动原文件 / root+凭据原样写）；`internal/credentials/
   credentials_write_test.go` 五格（0600 与父目录 0700、空值与含换行拒绝、symlink 拒绝、`env:` 拒绝、
-  钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 八格（登录后立刻可用、密钥不泄漏且 `bytes`
+  钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 九格（登录后立刻可用、密钥不泄漏且 `bytes`
   正确、幂等与 `--force`、参数面、自检失败仍交代落地、缺插件时 `--no-probe` 仍写声明并给 warning、`--capabilities` 拷文件且是实例同级键 / `--attach` 拷文件 / `next` 指向读业务命令 / 两条同键冲突）。
 - **spec 派生实例（`--capabilities` + `--attach`，真 `http:raw` + 官方 petstore）**：
   `spec --file petstore.yaml --yaml` 生成声明（15 个能力）→ `login petstore2 --plugin http:raw
@@ -4147,9 +4149,10 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   （生成声明、手写 `capabilities_file`、把 spec 路径塞进 `config:`），而"`capabilities_file` 写在
   `config:` 里不报错但不生效"是本仓库踩过的坑（ADR-141）。
 - **CI 门禁**：新增 job `e2e-login`（`scripts/acceptance-login.sh`，宿主 + echo 驱动，零外部依赖、
-  零 cgo、任何 runner 可跑）——**42 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
-  `next` 可执行、密钥 0600 且信封无明文、`config show` 仍遮蔽、幂等与 `--force`、注释/权限/邻居保留、
-  数组归一、参数面六格、自检失败 `expected.written:true`、缺插件仍写声明。
+  零 cgo、任何 runner 可跑）——**45 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
+  `next` 可执行、密钥 0600 且信封无明文、多密钥不串、同名重复在写盘前失败、`config show` 仍遮蔽、
+  幂等与 `--force`、注释/权限/邻居保留、数组归一、参数面六格、自检失败 `expected.written:true`、
+  缺插件仍写声明。
 - **缺口（如实记）**：
   - **不做 OAuth 3LO**：授权码流程需要浏览器 + 回跳 + 跨调用留存令牌，天然不是一次调用；本轮明确搁置，
     另立 ADR 时再谈。`login` 覆盖的是"凭据能一次给清"的系统（PG/MySQL/Redis/Kafka/SFTP、Jira/Confluence
