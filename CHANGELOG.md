@@ -1,3 +1,10 @@
+## 未发布
+
+### 度量
+
+- 新增 `scripts/bench-agent-surface.sh`：在同一真 HTTP 对端上对账 loom vs `curl`/`curl+jq`/`gh`/`redis-cli`，
+  只报字节与码（发现成本 / 判读成本 / 覆盖面），末尾输出 JSON 自述便于贴进 PR。读数见 `docs/09` §8.115。
+
 ## 0.7.0 — 2026-12-30
 - **安装体验收口成一条命令（`install.sh`）**：`curl -fsSL …/install.sh | sh` → 按 `uname` 选包 → **先校验
   sha256 再解包**（清单对不上直接拒、清单里没有这个包名也拒、拒装不留半装状态）→ 宿主进 PATH 目录、

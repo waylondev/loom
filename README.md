@@ -150,6 +150,8 @@ loom schema  db.write                                     # 出参形状由插�
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌 |
 | `cache.*` | `cache-memory` | 进程内 KV | ✅ 新 kind 接入无需改宿主（非可用缓存客户端，见 09 §8.49） |
 
+度量（可重跑的对账，不是打分）：`bash scripts/bench-agent-surface.sh` —— 与 `curl`/`curl+jq` 在同一真对端上比“发现要读多少字节 / 404 是数据还是错误 / 连不上有没有错误码”，读数见 `docs/09` §8.115。
+
 ### 一份 spec，一棵命令树（ADR-125）
 
 ```bash
