@@ -89,6 +89,8 @@
   （不是错误）；`--filter` 与能力名同给 → `BAD_ARGUMENT`（不猜你要过滤还是精确查）。
   实测：`--filter issue --limit 5` → `matched_total:90 / truncated:true`，端到端 1.57 s（09 §8.108）。
   参数面 fail-closed：空 `--filter ""`（≠ 不带 flag）、负 `--limit`、无过滤却给 `--limit` 全 `BAD_ARGUMENT/2`。
+  证据进了 CI：新增 job `e2e-schema-filter`（仓库内合成 120×2 规模的 spec，零外网），
+  在真宿主 + 250 个能力上重验过滤/截断自述/参数面，**17 PASS / 0 FAIL**。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

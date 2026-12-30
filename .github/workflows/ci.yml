@@ -889,6 +889,25 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-http-spec-corpus.sh
 
+  # ADR-140：索引视图过滤（`loom schema --filter`）。单测验的是纯函数语义，验不了
+  # "真宿主 + 真插件声明 + 上千条能力"这一层，而需求恰恰来自那个规模。脚本自己合成一份
+  # 有规模的 spec（零外网、零 docker），把"名字通道 / 说明通道 / 截断自述 / 无匹配是 warning /
+  # 参数面 fail-closed"钉成断言。
+  e2e-schema-filter:
+    name: e2e schema filter (synthetic big spec, python3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: schema filter acceptance (过滤 / 截断自述 / 参数 fail-closed)
+        shell: bash
+        run: STRICT=1 bash scripts/acceptance-schema-filter.sh
+
   # ADR-128：能力可以是**数据**的第二个证明——同一套声明面撑起 gRPC。
   # 这里不起 docker、也不依赖外网：testserver 是仓库里的 Go 程序（手搓 FileDescriptorProto），
   # 所以"服务反射 → 描述符集 → 声明 → 命令树 → 线上消息"整条链在 CI 上是可复现的。

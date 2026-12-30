@@ -4095,8 +4095,14 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | `--filter ""` / `--limit -1` / 只给 `--limit 3` | 三条均 exit **2** `BAD_ARGUMENT`，message 各自说清正确写法（空串≠不带 flag、0=全列、`--limit` 只与 `--filter` 同用） |
 | 单条 `loom schema http.repos_upload_release_asset` | `description: "Upload a release asset"`（说明来自 spec summary，ADR-136 已有） |
 
-- **单测侧**（`internal/cli/schema_filter_test.go` 四格）：名字/说明/大小写三通道、截断时
-  `matched_total` 仍为全量匹配数、无匹配给空视图、顺序按字典序稳定。
+- **单测侧**（`internal/cli/schema_filter_test.go` 五格）：名字/说明/大小写三通道、截断时
+  `matched_total` 仍为全量匹配数、无匹配给空视图、顺序按字典序稳定、参数面三格 fail-closed。
+- **CI 门禁**：新增 job `e2e-schema-filter`（`scripts/acceptance-schema-filter.sh`，仓库内合成
+  `120 条 path × 2` 的 spec，零外网零 docker）：在"真宿主 + 真声明 + 250 个能力"上重验一遍——
+  名字通道（`--filter attachment` → 80）、说明通道（`--filter ledger` → 120，关键词只在 summary 里）、
+  大小写（`ATTACHMENT` → 80）、截断自述（`--limit 5` → 展示 5 / `matched_total` 80 / `truncated:true`）、
+  无匹配（`ok:true` + warning）、参数面 5 格 `BAD_ARGUMENT/2`、单能力 schema 不受影响——
+  **17 PASS / 0 FAIL / 0 SKIP / 0 N/A**。
 - **门禁**：`go vet ./...` / `go test ./...` 全绿；`loom schema` 仍是**豁免命令**（无实例语义），
   `--filter` 只影响无参视图的形状（多四个键），单能力 schema 分支逐字节不变。
 - **缺口（如实记）**：只做子串匹配，不做语义检索、不做 tag 分组、不缓存索引（每次重建目录）；
