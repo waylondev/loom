@@ -225,6 +225,38 @@ printf '{"name":"doggie"}' | loom http send --method POST --path /pet -i pets --
 `--dry-run` 的头只回名字、值一律 `***`（执行前核对不该顺手回显凭据）；`--body -` 上限 16 MiB，
 超限 `BAD_ARGUMENT` 而不是截断发送。两个旋钮对 spec 生成的上千个命令**一视同仁**，agent 只需学一次。
 
+**请求体三种形态（ADR-138，`http:raw` 0.8.0）**：一次调用只能选一种，两两互斥（同给即 `BAD_ARGUMENT`）。
+
+```bash
+# 上传文件（Jira/Confluence 附件、Nexus 构件这类 multipart 接口）
+loom http send -i jira --method POST --path /rest/api/3/issue/ABC-1/attachments \
+  --multipart '{"upload":{"file":"/home/me/report.pdf"}}'
+
+# 文本字段 + 文件一起（数组 → 同名多段；文件名与类型可覆盖）
+loom http send -i nexus --method POST --path /service/rest/v1/components \
+  --multipart '{"note":"release","artifact":{"file":"./a.jar","filename":"a-1.0.jar","content_type":"application/java-archive"}}'
+
+# 普通表单（urlencoded，键按字典序编码，值里的空格与 & 会被转义）
+loom http send -i app --method POST --path /login --form '{"user":"bot","scope":["a","b"]}'
+```
+
+| 形态 | 入参 | Content-Type |
+|---|---|---|
+| 原文 | `--body <文本>` / `--body -`（stdin，16 MiB 上限） | `--content-type`，缺省 `application/json` |
+| 表单 | `--form '<JSON 对象>'` | `application/x-www-form-urlencoded` |
+| multipart | `--multipart '<JSON 对象>'` | `multipart/form-data; boundary=…`（boundary 由插件生成） |
+
+`--multipart` 的值是标量（文本段）或 `{"file":"<本地路径>"}`（文件段；`filename` / `content_type`
+可选，缺省取 basename 与按扩展名嗅探的类型）。**不静默取舍**：文件不存在、给的是目录、对象里有
+不认识的键（`fileName` 这类拼写）、`--form` 与 `--multipart` 同给、multipart 又给
+`--content-type`——全部 `BAD_ARGUMENT` 并说清哪一个字段/哪条路。整份 multipart body 上限
+**64 MiB**，超限报错而不是截断发送。`http.get` 不接受任何请求体（GET 的 payload 无定义语义）；
+spec 派生的 operation 只有声明了 `requestBody` 才露 `--form`/`--multipart`。
+
+`--dry-run` 对三种形态一视同仁：报 `body_kind`（`text`/`form`/`multipart`）与精确的
+`body_bytes`（取自已构造的请求体；boundary 长度固定，所以预演与真发的字节数对得上）。
+预演会读一次待上传文件以给出这个数，但**不发网络、不取凭据**。
+
 ## 6.5 gRPC（`grpc:raw`，ADR-128）
 
 一份描述符集长出命令树：先反射（或喂 protoc 产物），再把 `capabilities` 段贴进实例。

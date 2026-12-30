@@ -61,7 +61,7 @@
 | `db:file`（SQLite） | 8 | 14/14（`probe_extra.py`，含 echo/cache） | 本机真文件 |
 | `mq:kafka` | 12 + 验收 16 | 12/12；15 PASS / 1 SKIP | 本机真 broker |
 | `mq:mqtt` | 10 | 10/10 | 公网真 broker |
-| `http:raw` | 14 | 14 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端 |
+| `http:raw` | 24 | 24 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端（含 5B 请求体三形态，§8.105） |
 | `file:sftp` | 33 | 本机 14 PASS / 18 FAIL（`dial 127.0.0.1:2222` 拒绝） | **CI 真 sshd 绿**；本机无 sshd 夹具（非 root、无 docker），能力面在本机没有证据 |
 | `echo` | 4 | 通过 | 本机；位置参数与 flag 二选一、给两次即 `BAD_ARGUMENT` |
 | `cache:memory` | 2 | 通过 | 本机；**宿主没有 `cache` 命令族**（`expected.commands` 里没有），误用会拿到完整子命令清单 |
@@ -137,7 +137,7 @@
 | 完整客户端验收脚本 | ✅ **全绿（sqlite 模式，0 FAIL）**——断言项数随能力面增长，本行不记数字，最新计数见 §8.62 的实测行（**54 PASS / 0 FAIL / 0 SKIP / 0 N/A**） |
 | M1 骨架 | ✅ stdout 单行信封、`exit_code` 恒等、混沌不破握手 |
 | M2 完整客户端 | ✅ DDL / DML / 索引 / 触发器体 / 多语句 / 显式事务 / 维护语句全部可用，无宿主闸门 |
-| M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059），共 13 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
+| M3 第一方插件 | ✅ 9 个驱动插件全落地（db-file / db-postgres / db-mysql / db-oracle / db-redis / db-mongo、mq-kafka / mq-mqtt、file-sftp），另有 `cache-memory`（新 kind 实证）、`echo`（测试 kind）与 `http`（HTTP 协议族，ADR-059；0.8.0 起请求体三形态，ADR-138），共 13 个插件 module；**真实服务端已闭环**：PG（Neon，§5）、MySQL + Redis（CI `e2e-backends` 容器，§8.18）、Kafka + MQTT（CI `e2e-mq` 真 broker，§8.28）、SFTP（CI `e2e-file` 真 sshd，run `46401497119` 全绿，§8.31）；**全部后端已闭环**（最后一块 Oracle：`e2e-oracle` 于 2026-11-30 真跑绿，run `46425102003` 十一 job 全绿，§8.33）；**安全层形态亦闭环**：Kafka `SASL_SSL`（TLS + PLAIN + SCRAM）与 MQTT 带凭据由 `e2e-mq-security` 在自建 broker 上真跑（run `46571633341`，§8.38），厂商托管实例未接（需账号，非工程缺口，§7 #8） |
 | 协议契约 | ✅ 数组恒为 `[]`、失败信封带定位、错误原文无包装 |
 | 出参契约 | ✅ `loom schema` 声明的 `output` 与信封 `result` 逐键一致（真实 sqlite 断言，ADR-031） |
 | 里程碑 | M1 ✅ · M2 ✅ · M3 ✅（代码+单测；真实服务端闭环见上一行与 §5）· M4 ✅ · M5 ✅（凭据 provider 链 + 审计 6 事件接线 + 哈希链 verify）· CI ✅（`ci.yml` 全量 job，清单以 07 §3.1 门禁表为准并由 `TestDocsBackendStatus` 对齐，本行不再枚举，避免 job 增减时两处打架；09 §8.32）· 首发 ✅（`v0.1.0` 五档产物 + GitHub Release，§8.24）· 重发 ✅（`v0.1.1`，§8.26）· 第二版 ✅（`v0.1.2` 五档 + publish，含能力面补宽与真后端 e2e，§8.30）· 第三版 ✅（`v0.1.3`，`file` 修复 + 后端覆盖闭环，§8.35）· 第四版 ✅（`v0.1.4`，错误归因 + 安全层与游标真验，§8.40）· 第五版 ✅（`v0.1.5`，单次调用延迟：manifest 两层缓存，§8.41 / §8.42）· 后续版本见 `CHANGELOG.md`（当前 `0.7.0`：声明式能力 + `http`/`grpc` 协议族，ADR-125～137） |
@@ -4000,3 +4000,32 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | 2 | 同实例 `loom schema http`（未知能力名） | **56 KB → 2.1 KB**；hint 指路 `--help`，`commands` 40 条 + `commands_total=1317` |
 | 3 | 小实例（petstore 19 能力）`loom http qery` | 不标截断：`commands` 全量 19 条、无 `commands_total`/`commands_truncated`（"没截断"不该多出两个字段） |
 | 4 | 最近匹配 | `qery` 仍指到最接近的名字（推断跑在全量名单上，截断只影响展示） |
+
+### 8.105 0.7.0：请求体三种形态（ADR-138，2026-12-30，云主机 + 真对端）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · `http:raw` **0.8.0** · 对端是脚本自带
+  Python `ThreadingHTTPServer`（真 socket、真 Content-Length、把收到的 body 原样回显），
+  经**真实宿主进程**（`loom --home … http send`）调用——不是单测里的直调。
+- **目的**：证明"上传类接口在 CLI 侧真的能调通"，而不是"插件里多了两个 flag"。
+  关键读数是**对端见到的 Content-Type、字段名、文件名与文件字节**：任何一处写错，
+  服务端要么解不出字段、要么把文件当文本。
+- **范围**：只碰 `http` 驱动的请求体构造与声明面；宿主零改动（`capabilities` 仍是数据）。
+
+| 用例 | 读数 |
+|---|---|
+| 5B.1 `--multipart '{"note":"hi","upload":{"file":"upload.txt"}}'` | 对端 `ct=multipart/form-data; boundary=loom…`，body 含 `name=`、`note`、`filename=`、`upload.txt`、`loom-file-payload`（文件字节原样） |
+| 5B.2 `--form '{"b":"2","a":["x y","z&w"]}'` | 对端收到 `a=x+y&a=z%26w&b=2`（字典序 + 同名多段 + 值转义），`ct=application/x-www-form-urlencoded` |
+| 5B.3 `--body` 与 `--multipart` 同给 | exit **2** `BAD_ARGUMENT`（不替调用方挑一个） |
+| 5B.4 `--form` 与 `--multipart` 同给 | exit **2** `BAD_ARGUMENT` |
+| 5B.5 `--multipart` 指向不存在的文件 | exit **2** `BAD_ARGUMENT`，message 点名路径（不静默发空 part） |
+| 5B.6 `--dry-run` 同一份 multipart | `body_kind:"multipart"`、`body_bytes:293`（非零且与随后真发一致），真发对端收到同样的段 |
+
+- **单测侧**（`plugins/http`，真实 `httptest` 按 RFC 7578 解析）：文本段+文件段、`filename`/`content_type`
+  覆盖、urlencoded 编解码、6 种互斥与坏输入 fail-closed、`http.get` 拒收三种请求体、
+  dry-run 与真发字节对账、spec 派生能力"有 requestBody 才露旋钮"且真能发出去、
+  出参 schema 含 `body_kind`。全绿。
+- **门禁**：`scripts/acceptance-http.sh` **18 → 24 PASS / 0 FAIL / 1 N/A**（N/A 仍是"http 无命令语义错"那一格）；
+  `go vet ./...` / `go test ./...` 全绿（`internal/cli` 136.7s）。
+- **缺口（如实记）**：只验了"单文件段 + 多文本段"；**多文件同字段**（同名多个 `{"file":…}`）当前
+  形态不支持（一个键只能一个值，数组里放对象会被判为非标量）——真遇到（少数系统的多附件上传）
+  需要再加形态，届时按 ADR 走；未验厂商托管系统（Jira/Nexus 真实例）上的端到端，理由同 §7 #8（需账号）。

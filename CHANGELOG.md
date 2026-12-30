@@ -54,8 +54,20 @@
   §1 里程碑行不再枚举 `ci.yml` 的 job（改指 07 §3.1 门禁表），job 增减不会再有第二处打架。
   `docs/13` 补入本轮调研的同类项目（mcp2cli / cli-printing-press / octo-cli / open-connector / mcpo / cortex）
   与四条"为什么不抄"，并把交互式 OAuth 写成**未做待 ADR**而不是"拒绝"，附上无状态约束下的折中形态。
-- **门禁**：`scripts/acceptance-http.sh` 14 → **18 条断言**（5A.1–5A.4：`--dry-run` 自述 `sent:false`、
-  不带响应体、凭据不回显、`--body -` 原样上送）；`plugins/http` 0.6.0 → **0.7.0**。
+- **请求体三种形态：原文 / 表单 / multipart（ADR-138，`http:raw` 0.8.0）**：上传类接口
+  （Jira/Confluence 附件、Nexus 构件）此前在 CLI 侧**调不通**——boundary 只能由客户端生成，
+  手拼的 `--body` 发不出去。现在一次调用只能选一种形态：`--body` 原文、`--form`（urlencoded，
+  键按字典序、数组同名多段）、`--multipart '{"note":"hi","upload":{"file":"/abs/a.png"}}'`
+  （文本段 + 文件段，`filename`/`content_type` 可覆盖，缺省取 basename 与扩展名嗅探）。
+  互斥关系与错误一律 fail-closed：同给两种形态、multipart 又给 `--content-type`、文件不存在/
+  是目录、对象里有拼错的键（`fileName`）——全 `BAD_ARGUMENT` 并点名位置；整份 body 上限 64 MiB，
+  超限报错不截断发送。`http.get` 拒收任何请求体（RFC 9110）。声明面同步：`form`/`multipart`
+  只出现在 `http.send` 与**声明了 requestBody** 的 spec 派生能力上，并进入"通用修饰保留字"
+  （第三方 spec 里叫 `form` 的参数按 ADR-133 加 `p_` 前缀，不再整份文档卡死）。
+  `--dry-run` 增 `body_kind` 与精确 `body_bytes`（取自已构造的请求体，boundary 长度固定，预演与真发对得上）。
+- **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
+  经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
+  `plugins/http` 0.7.0 → **0.8.0**。
 
 ## 0.6.0 — 2026-12-18
 

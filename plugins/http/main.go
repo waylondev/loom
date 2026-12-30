@@ -45,8 +45,10 @@ func buildManifest() manifest {
     "path": {"type": "string", "description": "相对 base_url 的路径（以 / 开头，不能含 scheme）；可带 ?k=v 查询串，会解析进 query 而不是编码进路径"},
     "query": {"type": "object", "description": "查询参数（JSON 对象；值为字符串/数字/布尔或它们的数组）"},
     "headers": {"type": "object", "description": "附加请求头（JSON 对象）"},
-    "body": {"type": "string", "description": "请求体原文（不重新编码；JSON 请自带引号与转义）"},
-    "content_type": {"type": "string", "description": "请求 Content-Type；缺省且有 body 时按 application/json"},
+    "body": {"type": "string", "description": "请求体原文（不重新编码；JSON 请自带引号与转义）。与 form/multipart 互斥"},
+    "form": {"type": "object", "description": "application/x-www-form-urlencoded 表单（JSON 对象；值可为标量或标量数组）。与 body/multipart 互斥"},
+    "multipart": {"type": "object", "description": "multipart/form-data：键是字段名，值是标量（文本段）或 {file: \"<本地路径>\"}（文件段，可带 filename / content_type）。与 body/form 互斥；整体上限 64 MiB"},
+    "content_type": {"type": "string", "description": "请求 Content-Type；缺省且有 body 时按 application/json。form/multipart 自带 Content-Type，不接受此参数"},
     "max_bytes": {"type": "integer", "default": 1048576, "description": "响应体读取上限（字节）；超出时 truncated=true 并给 warnings，0 表示不截断（下载资产/校验摘要时用）"},
     "dry_run": {"type": "boolean", "description": "只计算请求并回显（method/url/头名/body 字节数），不发网络"}
   },
@@ -88,6 +90,7 @@ var httpOutputSchema = json.RawMessage(`{
     "body_bytes": {"type": "integer", "description": "--dry-run 时：将要发送的请求体的字节数"},
     "max_bytes": {"type": "integer", "description": "--dry-run 时：本次生效的响应读取上限"},
     "content_type": {"type": "string", "description": "--dry-run 时：将要发送的 Content-Type（没设则缺省）"},
+    "body_kind": {"type": "string", "description": "--dry-run 时：请求体形状 text | form | multipart（无请求体则省略）"},
     "note": {"type": "string", "description": "--dry-run 时：一句话说明这次只算请求、不发网络"},
     "credentials_skipped": {"type": "array", "description": "--dry-run 时：为不发网络而**没做**的凭据前置往返（oauth2 令牌 / Jenkins crumb）；空则省略", "items": {"type": "string"}}
   },

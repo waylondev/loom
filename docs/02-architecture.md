@@ -3394,3 +3394,46 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **回归**：`TestCapNamesTruncatesAndReportsTotal`、`TestApplyVerbHintTruncatesBothHintAndMessage`
   （200 个子命令下 message < 4 KB 且带完整清单入口）；实测 1307 能力实例上 `loom http qery`
   48 KB → **3.7 KB**、`loom schema http` 56 KB → **2.1 KB**。
+
+### ADR-138 请求体三种形态：原文 / urlencoded / multipart（`http:raw` 0.8.0，2026-12-30）
+
+- **背景**：请求体在此之前只有一条路——`--body` 原文。JSON 够用，但**上传类接口**在 CLI 侧
+  没有可用形态：Jira/Confluence 附件、Nexus 构件上传都是 `multipart/form-data`，boundary
+  必须由客户端生成，手拼的 `--body` 根本发不出去。于是 agent 对这些系统只能"看到命令、
+  调不通"——这是能力缺口，不是打磨问题（0.7.0 的 spec 派生面把命令长出来了，请求体这一环却卡住）。
+- **决策**：在 `http` 驱动里把请求体收敛成**三种互斥形态**，一次调用只能选一种：
+  | 形态 | 入参 | Content-Type |
+  |---|---|---|
+  | 原文 | `--body <文本>` / `--body -`（stdin） | `--content-type`，缺省 `application/json` |
+  | 表单 | `--form '{"k":"v","k2":["a","b"]}'` | `application/x-www-form-urlencoded`（键按字典序） |
+  | multipart | `--multipart '{"note":"hi","upload":{"file":"/abs/a.png"}}'` | `multipart/form-data; boundary=…` |
+  - `--multipart` 的键是字段名，值是标量（文本段，数组 → 同名多段）或
+    `{"file":"<本地路径>"}`（文件段，可带 `filename` / `content_type`；缺省取 basename 与按扩展名
+    嗅探的类型，拿不到就是 `application/octet-stream`）。
+  - **fail-closed（不静默取舍）**：三种形态两两互斥，同时给 `BAD_ARGUMENT`；`--form`/`--multipart`
+    自带 Content-Type，再给 `--content-type` 报错（boundary 与编码方式只能一处生成）；
+    文件不存在/是目录/对象里有不认识的键（`fileName` 这类拼错）一律 `BAD_ARGUMENT` 并点名路径与键；
+    整份 multipart body 上限 **64 MiB**，超限报错而不是截断发送（ADR-088 同口径）；
+    `http.get` 拒 `--body/--form/--multipart`（GET 的 payload 无定义语义，RFC 9110）。
+  - **声明面同步**：`form` / `multipart` 出现在 `http.send` 与**所有 spec 派生且声明了 requestBody**
+    的能力的 `input.properties` 里（宿主 `additionalProperties:false`，不写就调不了）；没有 requestBody
+    的 operation 不露这两个键，传了就是 `BAD_ARGUMENT`。`genericProps` 同时把这两个名字加进
+    "通用修饰保留字"——第三方 spec 里恰好有个参数叫 `form` 时按 ADR-133 的 `p_` 前缀消歧，
+    而不是整份文档卡死。
+  - **`--dry-run` 跟着升级**：预演报 `body_kind`（`text` / `form` / `multipart`）与 `body_bytes`，
+    两者都取自**已构造**的请求体（multipart 的 boundary 长度固定，因此字节数稳定、可与真实发送对账），
+    不再"再读一遍 body 数出来"。
+- **为什么不是别的**：
+  - **`--form` 用 `application/x-www-form-urlencoded` 而不是 multipart**：两者是不同编码，
+    混成一个旋钮就得靠 Content-Type 猜语义；分开后"我发的是哪种"写在参数名里。
+  - **不做 `--file field=path` 的重复 flag**：文件段还要能改文件名与类型，重复 flag 无法表达
+    "这个 key 是文件"，只能靠后缀约定去猜。一个 JSON 对象把"哪段是文件"写明白。
+  - **不扩写 requestBody 的属性成 flag**：仍然不做（ADR-125 的边界）。`--multipart` 是**传输旋钮**，
+    不是把 spec 的 schema 铺成命令行——字段名由调用方给，插件不解释业务含义。
+  - **不把文件内容 base64 塞进参数**：命令行长度与转义都会成为新的失败源；给路径、驱动读盘。
+- **代价**：请求体在进程内存里成形（上限 64 MiB）；`--dry-run` 会读一次待上传文件以给出准确
+  `body_bytes`（不发网络、不取凭据）。文件内容不进任何 `result`/`error`（I4 不变）。
+- **验收**：`plugins/http` 单测 8 组（真实 httptest 按 RFC 7578 解 multipart、urlencoded 编解码、
+  互斥/缺文件/拼错键的 fail-closed、GET 拒收、dry-run 字节对账、spec 派生能力的声明与调用）；
+  `scripts/acceptance-http.sh` 新增 **5B**（6 条：文本段+文件段经真实宿主进程与真实对端、
+  urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账），脚本 **18 → 24 PASS / 0 FAIL / 1 N/A**。

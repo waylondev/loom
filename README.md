@@ -115,7 +115,7 @@ loom schema  db.write                                     # 出参形状由插�
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ `e2e-mq` + `e2e-mq-security`（SASL_SSL） |
 | `mq.*` | `mq-mqtt` | `paho.mqtt.golang` | ✅ `e2e-mq` + `e2e-mq-security`（凭据） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ `e2e-file`（真 sshd） |
-| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（18 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi`（34 条断言） |
+| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（24 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi`（34 条断言） |
 | `grpc.*` | `grpc:raw` | `google.golang.org/grpc` | ✅ `e2e-grpc-declarative`（33 条断言：反射/描述符集 → 声明 → 命令） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌 |
 | `cache.*` | `cache-memory` | 进程内 KV | ✅ 新 kind 接入无需改宿主（非可用缓存客户端，见 09 §8.49） |

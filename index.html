@@ -195,7 +195,8 @@
     <p class="section-sub">把 OpenAPI / Swagger 文档交给 <code>http</code> 插件的 <code>spec</code> 子命令，每个 operation 变成一条带 flag 的命令；
       宿主全程不知道 HTTP 存在——它只是把命令树转发给插件。</p>
     <p class="section-sub">认证按实例独立配置，覆盖 none / basic / bearer / 自定义头 / query 参数 /
-      oauth2（client_credentials）/ mTLS 双向证书 / 企业代理 / Jenkins CSRF crumb；凭据写 <code>credentials:</code> 引用（<code>env:</code> / <code>file:</code> / <code>keyring:</code>），不进命令行参数。</p>
+      oauth2（client_credentials）/ mTLS 双向证书 / 企业代理 / Jenkins CSRF crumb；凭据写 <code>credentials:</code> 引用（<code>env:</code> / <code>file:</code> / <code>keyring:</code>），不进命令行参数。
+      请求体也分三种形态（原文 / <code>--form</code> / <code>--multipart</code> 文件上传），三者互斥、错法一律 fail-closed。</p>
     <div class="grid3">
       <div class="card">
         <div class="tag">规模 · 实测</div>

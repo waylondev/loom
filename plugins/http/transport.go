@@ -19,6 +19,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -44,7 +45,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.7.0"
+	version = "0.8.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -174,6 +175,18 @@ func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params
 		if b, _ := params["body"].(string); b != "" {
 			return nil, types.E(types.ErrBadArgument,
 				"http.get 不接受 body（GET 是读能力）；要带 body 发 GET 请用 http.send --method GET")
+		}
+		// 同一条规矩覆盖 form/multipart：GET 的 payload 无定义语义（RFC 9110），
+		// 静默丢弃 = agent 以为文件已经传上去了。
+		for _, k := range []string{"form", "multipart"} {
+			if m, _ := params[k].(map[string]any); len(m) > 0 {
+				return nil, types.E(types.ErrBadArgument,
+					"http.get 不接受 --"+strings.ReplaceAll(k, "_", "-")+"（GET 是读能力）；要带请求体请用 http.send --method GET")
+			}
+			if raw, ok := params[k].(string); ok && strings.TrimSpace(raw) != "" {
+				return nil, types.E(types.ErrBadArgument,
+					"http.get 不接受 --"+strings.ReplaceAll(k, "_", "-")+"（GET 是读能力）；要带请求体请用 http.send --method GET")
+			}
 		}
 		return in.do(ctx, http.MethodGet, params)
 	case "http.send":
@@ -851,14 +864,11 @@ func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int, ski
 	for _, k := range names {
 		hdr[k] = "***"
 	}
+	// body_bytes 取自请求本身：构造时已把真实字节长度写进 ContentLength（干跑没有
+	// Reader，但长度是**已构造**的精确值），不是"再读一遍 body 数出来"。
 	bodyLen := 0
-	if req.Body != nil && req.GetBody != nil {
-		if b, err := req.GetBody(); err == nil {
-			if n, cerr := io.Copy(io.Discard, b); cerr == nil {
-				bodyLen = int(n)
-			}
-			_ = b.Close()
-		}
+	if req.ContentLength > 0 {
+		bodyLen = int(req.ContentLength)
 	}
 	out := map[string]any{
 		"dry_run":    true,
@@ -871,6 +881,18 @@ func (in *instance) dryRun(req *http.Request, redacted string, maxBytes int, ski
 	}
 	if ct := req.Header.Get("Content-Type"); ct != "" {
 		out["content_type"] = ct
+	}
+	// body_kind 让预演能说清"这次发的是哪一份"（原文 / 表单 / multipart），
+	// 否则 412 字节的 body 在预演里只是一串数字。
+	if ct := req.Header.Get("Content-Type"); ct != "" && bodyLen > 0 {
+		switch {
+		case strings.HasPrefix(ct, "multipart/form-data"):
+			out["body_kind"] = "multipart"
+		case strings.HasPrefix(ct, "application/x-www-form-urlencoded"):
+			out["body_kind"] = "form"
+		default:
+			out["body_kind"] = "text"
+		}
 	}
 	if len(skipped) > 0 {
 		// 凭据类前置往返在 --dry-run 下**没做**：这是事实，必须说出来，否则预演里少一个
@@ -945,7 +967,6 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 
 	// body 归属由能力决定（http.get 在 Invoke 处已拒绝 body）；能走到这里就照发，
 	// 不再按方法名静默丢弃 —— "驱动支持什么就发什么"。
-	var body io.Reader
 	bodyText, _ := params["body"].(string)
 	if bodyText == "-" {
 		// `--body -` 读标准输入（curl/-F - 的老约定）：管道里的大 JSON 不用先落盘再
@@ -961,13 +982,28 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 		}
 		bodyText = string(raw)
 	}
-	if bodyText != "" {
-		body = strings.NewReader(bodyText)
+
+	// 三种请求体形态（原文 / urlencoded / multipart）在这里定稿：互斥关系与文件读取都在
+	// buildBody 里判（ADR-138）。干跑也要**先构造**——body_bytes 与 Content-Type 是预演
+	// 的两条核心读数，靠"大概算一下"对不上真实发送。
+	shape, berr := buildBody(params, bodyText)
+	if berr != nil {
+		return nil, "", nil, berr
+	}
+
+	var body io.Reader
+	if !dry && len(shape.bytes) > 0 {
+		body = bytes.NewReader(shape.bytes)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, "", nil, types.E(types.ErrBadArgument, err.Error())
+	}
+	if len(shape.bytes) > 0 {
+		// 干跑时没有 Reader，也要把长度写进请求：预演的 body_bytes 由它派生，
+		// 而不是"再读一遍 body"（那会把 dry-run 变成一次真实的文件读取 + 计数）。
+		req.ContentLength = int64(len(shape.bytes))
 	}
 
 	hdr, err := headerMap(params["headers"])
@@ -981,7 +1017,11 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 		req.Header.Set(k, v)
 	}
 	ct, _ := params["content_type"].(string)
-	if ct == "" && bodyText != "" {
+	if shape.contentType != "" {
+		// form/multipart 的 Content-Type 由编码方式决定（boundary 就在里面），
+		// 不接受调用方再给一个（buildBody 已拒）。
+		ct = shape.contentType
+	} else if ct == "" && len(shape.bytes) > 0 {
 		ct = "application/json" // 有 body 无声明时按 JSON：绝大多数 REST 的默认
 	}
 	if ct != "" {

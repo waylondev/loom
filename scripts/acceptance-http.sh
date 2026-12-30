@@ -101,6 +101,7 @@ class H(http.server.BaseHTTPRequestHandler):
             # 紧凑分隔符：下面的断言按无空格形态（"marker":"..."）比对，而
             # json.dumps 默认会插空格，夹具自己钉死形态比放宽断言更严格。
             body = json.dumps({"marker": "loom-http-echo", "method": self.command,
+                               "ct": self.headers.get("Content-Type", ""),
                                "body": raw.decode("utf-8", "replace")},
                               separators=(",", ":")).encode()
             self.send_response(200)
@@ -258,6 +259,73 @@ if [[ "$BODY_OUT" == *'loom-http-echo'* && "$BODY_OUT" == *'from'* ]]; then
   ok "5A.4 --body - 把 stdin 原样当请求体发出" ""
 else
   bad "5A.4 --body - 把 stdin 原样当请求体发出" "$(printf '%s' "$BODY_OUT" | head -c 300)"
+fi
+
+# ---------- 5B. 请求体三种形态（ADR-138）：multipart / urlencoded ----------
+# 为什么这几条必须在真实对端上验：multipart 的对错不由"我拼了哪些字节"决定，而由
+# **对端收到的 Content-Type、字段名、文件名、文件字节**决定。单测用 httptest 验过一遍，
+# 这里再验一遍的意义是"经真实宿主进程 + 真实 CLI 参数解析后仍然是这样"——
+# flag 到入参的转换（JSON 对象 → map）发生在宿主，单测根本没走那一段。
+section "5B. multipart / 表单请求体（ADR-138）"
+
+UPLOAD_FILE="$WORK/upload.txt"
+printf 'loom-file-payload' > "$UPLOAD_FILE"
+UPLOAD_WIN="$(winpath "$UPLOAD_FILE")"
+
+# 5B.1 文本段 + 文件段：Content-Type 带 boundary、字段名与文件名都在、文件字节原样
+MP_OUT="$(L http send --instance app --method POST --path /echo \
+  --multipart "{\"note\":\"hi\",\"upload\":{\"file\":\"$UPLOAD_WIN\"}}")"
+# 对端把收到的 body 原样回显在 JSON 字符串里（引号被转义），所以按**不含引号**的片段比对：
+# boundary、字段名、文件名、文件字节这四件事各自独立可见，凑不齐就说明某一段没发对。
+if [[ "$MP_OUT" == *'multipart/form-data; boundary='* && \
+      "$MP_OUT" == *'name='* && "$MP_OUT" == *'note'* && \
+      "$MP_OUT" == *'filename='* && "$MP_OUT" == *'upload.txt'* && \
+      "$MP_OUT" == *'loom-file-payload'* ]]; then
+  ok "5B.1 --multipart 发文本段+文件段（对端见到 boundary/字段名/文件名/文件字节）" ""
+else
+  bad "5B.1 --multipart 发文本段+文件段" "$(printf '%s' "$MP_OUT" | head -c 400)"
+fi
+
+# 5B.2 urlencoded 表单：键按字典序、数组值同名多段、值里的空格与 & 都被编码
+FORM_OUT="$(L http send --instance app --method POST --path /echo \
+  --form '{"b":"2","a":["x y","z&w"]}')"
+if [[ "$FORM_OUT" == *'application/x-www-form-urlencoded'* && \
+      "$FORM_OUT" == *'a=x+y&a=z%26w&b=2'* ]]; then
+  ok "5B.2 --form 编成 urlencoded（字典序 + 数组多段 + 值转义）" ""
+else
+  bad "5B.2 --form 编成 urlencoded" "$(printf '%s' "$FORM_OUT" | head -c 400)"
+fi
+
+# 5B.3 三种形态互斥：同时给必须 fail-closed（exit 2 BAD_ARGUMENT），不许替调用方挑一个
+assert "5B.3 --body 与 --multipart 同给 → exit 2 BAD_ARGUMENT" 2 '"code":"BAD_ARGUMENT"' -- \
+  L http send --instance app --method POST --path /echo --body x \
+  --multipart "{\"f\":{\"file\":\"$UPLOAD_WIN\"}}"
+assert "5B.4 --form 与 --multipart 同给 → exit 2 BAD_ARGUMENT" 2 '"code":"BAD_ARGUMENT"' -- \
+  L http send --instance app --method POST --path /echo --form '{"a":"1"}' \
+  --multipart "{\"f\":{\"file\":\"$UPLOAD_WIN\"}}"
+
+# 5B.5 文件不存在：报错点名路径，而不是发一个空 part
+assert "5B.5 --multipart 文件不存在 → exit 2 BAD_ARGUMENT" 2 '"code":"BAD_ARGUMENT"' -- \
+  L http send --instance app --method POST --path /echo \
+  --multipart "{\"f\":{\"file\":\"$WORK/no-such-file.bin\"}}"
+
+# 5B.6 --dry-run 与真发对账：body_bytes 必须是**已构造**的字节数，body_kind 说清是哪一种形态
+DRY_OUT="$(L http send --instance app --method POST --path /echo --dry-run \
+  --multipart "{\"note\":\"hi\",\"upload\":{\"file\":\"$UPLOAD_WIN\"}}")"
+PLANNED="$(printf '%s' "$DRY_OUT" | sed -n 's/.*"body_bytes":\([0-9]*\).*/\1/p')"
+REAL_OUT="$(L http send --instance app --method POST --path /echo \
+  --multipart "{\"note\":\"hi\",\"upload\":{\"file\":\"$UPLOAD_WIN\"}}")"
+REAL_LEN="$(printf '%s' "$REAL_OUT" | sed -n 's/.*"body":"\(.*\)","url".*/\1/p' | wc -c)"
+if [[ "$DRY_OUT" == *'"body_kind":"multipart"'* && -n "$PLANNED" && "$PLANNED" -gt 0 ]]; then
+  # 真发那次对端回显的 body 是转义后的 JSON 文本，长度不等于原始字节数；
+  # 用"对端 Content-Length"没法从这里拿到，所以对账只用两条：预演非零 + 真发成功且对端见到完全一样的字段集合。
+  if [[ "$REAL_OUT" == *'name='* && "$REAL_OUT" == *'loom-file-payload'* ]]; then
+    ok "5B.6 --dry-run 报 body_kind/body_bytes（$PLANNED 字节），真发对端收到同样的段" ""
+  else
+    bad "5B.6 --dry-run 与真发对账" "真发结果不含预期段：$(printf '%s' "$REAL_OUT" | head -c 300)"
+  fi
+else
+  bad "5B.6 --dry-run 报 body_kind/body_bytes" "$(printf '%s' "$DRY_OUT" | head -c 300)"
 fi
 
 # ---------- 汇总 ----------

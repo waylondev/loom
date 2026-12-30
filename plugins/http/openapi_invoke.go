@@ -147,9 +147,41 @@ func (in *instance) buildSpecRequest(op *specOp, params map[string]any) (map[str
 		}
 		send["body"] = b
 	}
-	if ct, _ := params["content_type"].(string); ct != "" {
+	// 表单与 multipart（ADR-138）跟着能力走：spec 没有 requestBody 的 operation 一样拒收，
+	// 理由与 --body 相同——"flag 被静默吞掉"比报错更难查。
+	for _, k := range []string{"form", "multipart"} {
+		nonEmpty := false
+		switch t := params[k].(type) {
+		case map[string]any:
+			nonEmpty = len(t) > 0
+		case string:
+			nonEmpty = strings.TrimSpace(t) != "" && strings.TrimSpace(t) != "{}"
+		}
+		if !nonEmpty {
+			continue
+		}
+		if !op.HasBody {
+			return nil, types.E(types.ErrBadArgument,
+				op.Cap+" 在 spec 里没有 requestBody，不接受 --"+k)
+		}
+		send[k] = params[k]
+	}
+	// Content-Type 与请求体形态的归属：form/multipart 自己带着编码方式（boundary 也在里面），
+	// 此时不再塞 spec 的 content-type——否则驱动的互斥校验会把"spec 说这是 multipart"
+	// 误判成"调用方又给了一个 content_type"（ADR-138）。
+	shapeGiven := false
+	for _, k := range []string{"form", "multipart"} {
+		switch t := params[k].(type) {
+		case map[string]any:
+			shapeGiven = shapeGiven || len(t) > 0
+		case string:
+			t = strings.TrimSpace(t)
+			shapeGiven = shapeGiven || (t != "" && t != "{}")
+		}
+	}
+	if ct, _ := params["content_type"].(string); ct != "" && !shapeGiven {
 		send["content_type"] = ct
-	} else if op.HasBody && op.BodyCT != "" {
+	} else if op.HasBody && op.BodyCT != "" && !shapeGiven {
 		send["content_type"] = op.BodyCT
 	}
 	if mb, ok := params["max_bytes"]; ok && mb != nil {

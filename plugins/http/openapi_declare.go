@@ -22,6 +22,8 @@ var genericProps = map[string]string{
 	"query":        "--query（附加查询参数）",
 	"headers":      "--headers（附加请求头）",
 	"body":         "--body（请求体原文）",
+	"form":         "--form（urlencoded 表单，ADR-138）",
+	"multipart":    "--multipart（multipart/form-data，ADR-138）",
 	"content_type": "--content-type（请求 Content-Type）",
 	"max_bytes":    "--max-bytes（响应读取上限）",
 	"dry_run":      "--dry-run（只算请求不发网络）",
@@ -97,7 +99,17 @@ func (si *specIndex) declare() (declaration, error) {
 		if op.HasBody {
 			props["body"] = map[string]any{
 				"type":        "string",
-				"description": "请求体原文（不重新编码；JSON 请自带引号与转义）",
+				"description": "请求体原文（不重新编码；JSON 请自带引号与转义）。与 form/multipart 互斥",
+			}
+			// 上传类接口（Jira/Confluence 附件、Nexus 构件）在 spec 里就是 multipart：
+			// spec 派生能力与手写能力走同一条传输，三种请求体形态必须一视同仁（ADR-138）。
+			props["form"] = map[string]any{
+				"type":        "object",
+				"description": "application/x-www-form-urlencoded 表单（JSON 对象；值为标量或标量数组）。与 body/multipart 互斥",
+			}
+			props["multipart"] = map[string]any{
+				"type":        "object",
+				"description": "multipart/form-data：键是字段名，值是标量（文本段）或 {file: \"<本地路径>\"}（文件段，可带 filename / content_type）。与 body/form 互斥；整体上限 64 MiB",
 			}
 			if op.BodyCT != "" {
 				props["content_type"] = map[string]any{
