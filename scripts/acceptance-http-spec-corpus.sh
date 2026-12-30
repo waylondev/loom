@@ -94,11 +94,12 @@ EOF
   t0=$(date +%s%N)
   "$WORK/loom" --home "$H" http --help > "$H/help.txt" 2>&1; hcode=$?
   hms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  # 固定子命令 5 个：get / send / auth（ADR-143）/ spec / validate；其余每个 spec 能力各一条。
   subs=$(grep -cE '^  [a-z0-9]' "$H/help.txt")
-  if [[ $hcode -eq 0 && $subs -eq $((caps + 4)) ]]; then
+  if [[ $hcode -eq 0 && $subs -eq $((caps + 5)) ]]; then
     ok "$name 挂载成功：$subs 个子命令（${hms}ms）"
   else
-    bad "$name 挂载数目不符" "help exit=$hcode subs=$subs want=$((caps + 4))"
+    bad "$name 挂载数目不符" "help exit=$hcode subs=$subs want=$((caps + 5))（固定 5：get/send/auth/spec/validate）"
   fi
 
   # 占位符残留：能力里每个 `{x}` 都必须有参数覆盖，否则路径会带原样的花括号发给对端

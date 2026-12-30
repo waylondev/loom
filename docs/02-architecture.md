@@ -3664,6 +3664,8 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   - **两段之间只交接 `state`/`verifier`，不交接"已签发的权限"**：`pending_file` 里没有任何可用凭据；
     拿到它只能完成"这一次"授权，且一次兑换后立刻删除。
   - **两个文件都 0600、都原子写**（`tmp` + `rename`）：半写的令牌文件比没有令牌更难查。
+    Windows 没有 POSIX 权限位（`os.Chmod` 的 0600 由 ACL 继承决定，实际不生效），那里只能靠
+    `%USERPROFILE%` 目录本身的 ACL——这一点在文档里说明，**不假装 0600 在 Windows 也成立**。
   - **不自动 refresh**：过期就是 `AUTHORIZATION_FAILED/7`，message 说清"重跑 start/finish"。
     静默续期会让"令牌有效期内发生了什么"变得不可解释（谁刷的、刷成了谁的身份）。
   - **`state` 不匹配的回调一律拒，且不去打 token 端点**：这是串号/CSRF 的唯一防线，

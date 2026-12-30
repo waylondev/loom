@@ -269,6 +269,9 @@ loom http get -i jira-ac --path /rest/api/2/myself
 
 > 两个文件都是 **0600**：`token_file`（访问/刷新令牌）与 `pending_file`（一次未完成授权的 state/PKCE
 > verifier，兑换后立即删除）。`start`/`finish`/`status` 都**不回显令牌**；`--dry-run` 不读令牌。
+> Windows 上令牌文件的权限靠目录 ACL 继承（POSIX 的 0600 在那里不生效）——把 `token_file` 放在
+> 只有你自己的目录里。
+>
 > 需要长期无人值守时用 `oauth2`（client_credentials）或 `auth: bearer` + 自己刷新。
 
 > **令牌缓存在进程内**：loom 一次调用一个进程（无隐藏状态），`oauth2` 的 access_token 不会跨两次

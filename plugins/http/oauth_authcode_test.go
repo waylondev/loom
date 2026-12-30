@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -128,7 +129,9 @@ func TestAuthCodeStartPKCE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pending 未落盘: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	// 0600 是 POSIX 语义；Windows 上 Go 的权限位由 ACL 继承决定（写了 0600 也不生效），
+	// 所以只在非 Windows 断言它（Windows 只断言"文件在、内容对"）。
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("pending 权限 = %v，期望 0600", st.Mode().Perm())
 	}
 	if out["expires_at"] == "" || out["next"] == "" {
@@ -158,8 +161,11 @@ func TestAuthCodeFinishWithCode(t *testing.T) {
 
 	tf := filepath.Join(env.dir, "token.json")
 	st, err := os.Stat(tf)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("token_file 未按 0600 落盘: %v %v", err, st)
+	if err != nil {
+		t.Fatalf("token_file 未落盘: %v", err)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Fatalf("token_file 权限 = %v，期望 0600", st.Mode().Perm())
 	}
 	if _, err := os.Stat(filepath.Join(env.dir, "token.json.pending")); !os.IsNotExist(err) {
 		t.Fatalf("finish 后 pending 应删除: %v", err)
@@ -350,10 +356,13 @@ func TestAuthCodeRequiresConfig(t *testing.T) {
 
 // TestAuthCodeBadConfig：token_file 必须绝对路径；公共客户端必须显式 client_auth=none。
 func TestAuthCodeBadConfig(t *testing.T) {
+	// token_file 用真实的绝对路径（`/tmp/x.json` 在 Windows 上不是绝对路径，会把
+	// 每个用例都变成"token_file 必须绝对路径"，掩盖真正要验的那条）。
 	base := map[string]string{
 		"base_url": "https://api.example.com", "auth": "oauth2-authcode",
 		"authorize_url": "https://as.example.com/a", "token_url": "https://as.example.com/t",
-		"client_id": "cid", "client_secret": "s", "token_file": "/tmp/x.json",
+		"client_id": "cid", "client_secret": "s",
+		"token_file": filepath.Join(t.TempDir(), "x.json"),
 	}
 	cases := []struct {
 		name string
