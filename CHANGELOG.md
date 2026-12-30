@@ -1,4 +1,9 @@
 ## 0.7.0 — 2026-12-30
+- **安装体验收口成一条命令（`install.sh`）**：`curl -fsSL …/install.sh | sh` → 按 `uname` 选包 → **先校验
+  sha256 再解包**（清单对不上直接拒、清单里没有这个包名也拒、拒装不留半装状态）→ 宿主进 PATH 目录、
+  13 个插件进 `$LOOM_HOME/plugins` → 自检 `version`，有 `config.yaml` 才跑 `status`。**只放好文件、不改 PATH、
+  不碰已有 config**（少一个猜测就少一个坑）；离线用 `--from <包>`（没有清单时明说"未校验"，不假装验过）。
+  验收 `scripts/acceptance-install.sh`（8 条，含"改一字节必须拒装"）进 CI `release-dryrun`，linux/windows 各跑一遍。
 - **OAuth2 授权码接进来了，且是"两段式"（`http:raw` 0.9.0，ADR-143）**：此前只有 `client_credentials`
   （服务对服务），而 Jira/Confluence 数据中心、GitLab、各类 SaaS 只给授权码——需要"某个具体的人"在浏览器里
   同意一次。loom 一次调用一个进程，两者天生冲突，所以切成两次调用、靠两个 **0600 文件**交接：

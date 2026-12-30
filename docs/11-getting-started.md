@@ -9,12 +9,23 @@
 另有 `SHA256SUMS.txt`。当前版本见 [Releases](https://github.com/waylondev/loom/releases)。
 
 ```bash
-tar -xzf loom-0.5.4-linux-amd64.tar.gz        # Windows 用 tar 亦可（Win10+ 自带 tar）
-sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
-mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
+# 推荐：一条命令装好（下载 → 校验 sha256 → 宿主进 PATH 目录、插件进 $LOOM_HOME/plugins）
+curl -fsSL https://raw.githubusercontent.com/waylondev/loom/main/install.sh | sh
 loom init                                      # 生成 $LOOM_HOME/config.yaml 骨架 + plugins/
 loom version && loom status                    # 版本 / 注册状态（JSON 信封）
+
+# 手工/离线（安装脚本也支持：sh install.sh --from loom-0.7.0-linux-amd64.tar.gz）
+tar -xzf loom-0.7.0-linux-amd64.tar.gz        # Windows 用 tar 亦可（Win10+ 自带 tar）
+sudo install loom /usr/local/bin/loom          # 或放进 ~/.local/bin
+mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
 ```
+
+`install.sh` 的口径（少一个猜测就少一个坑）：
+- **先校验再解包**：包旁边有 `SHA256SUMS.txt`/`<包>.sha256` 就核对，对不上直接拒装；
+  没有清单时**明说"未校验"**（本地包常见），不假装验过。
+- **只放好文件，不改 PATH**：最后打印"要加哪一行"，加不加由你决定；也不碰已有 `config.yaml`。
+- **拒装不留半装状态**：校验失败时插件目录里什么都不会多。
+- 参数：`--version <v>`、`--dir <bin 目录>`、`--loom-home <主目录>`、`--from <本地包>`。
 
 包内 `INSTALL.txt` 是同一条路径的离线副本。宿主是**纯净版**：不含任何协议实现，能力全部来自 `plugins/`。
 

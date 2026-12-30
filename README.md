@@ -51,9 +51,10 @@ loom 只保证：**你说什么，就完整送到目标系统；返回什么，�
 ## 快速开始
 
 ```bash
-# 1) 装：release 包内含宿主 + 全部第一方插件（当前版本见 Releases）
-tar -xzf loom-<version>-<os>-<arch>.tar.gz
-install loom /usr/local/bin/loom && mkdir -p ~/.loom/plugins && cp plugins/* ~/.loom/plugins/
+# 1) 装（推荐：下载 → 校验 sha256 → 宿主进 PATH 目录、插件进 ~/.loom/plugins）
+curl -fsSL https://raw.githubusercontent.com/waylondev/loom/main/install.sh | sh
+#    离线/指定版本：sh install.sh --from loom-0.7.0-linux-amd64.tar.gz --dir ~/.local/bin
+#    手工：tar -xzf loom-<version>-<os>-<arch>.tar.gz && cp plugins/* ~/.loom/plugins/
 loom init && loom version
 
 # 2) 从源码：宿主是纯净版，不含任何协议实现

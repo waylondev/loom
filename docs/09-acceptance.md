@@ -4305,3 +4305,26 @@ broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.
   协议面（PKCE S256、`state`、`code_verifier`、`client_auth=basic|body|none`）由本地对端按 RFC 6749/7636
   校验，等价性在协议层而不在产品层。`client_auth=basic`（`client_secret_basic`）只在单测里覆盖
   （`buildAuthCode` 的解析与 `SetBasicAuth`），本格走的是默认 `body`。
+
+### 8.114 `install.sh`：真包装得上、坏包装不上
+
+**跑法**：`bash scripts/acceptance-install.sh dist/dryrun/<goos>-<arch>/loom-0.0.0-dryrun-<goos>-<arch>.tar.gz`
+（CI 的 `release-dryrun` job 在打真包之后紧跟着跑，linux 与 windows 两个 runner 各一遍）。
+本机用 `bash scripts/release-package.sh 0.7.0 linux amd64 /tmp/rel` 打的包跑过同一份断言。
+
+| 用例 | 读数 |
+|---|---|
+| `LOOM_HOME=…/home sh install.sh --from loom-0.7.0-linux-amd64.tar.gz --dir …/bin` | rc=0；输出 5 段进度；`…/bin/loom` 可执行 |
+| 同一跑里的 `sha256 OK` | 与包旁 `.sha256` 一致（`8039bfb7…ce20`） |
+| 插件落地 | `…/home/plugins` **13 个** = 源码 `plugins/` 13 个 |
+| 装好的二进制 | `loom version` → `ok:true`、`version:"0.7.0"` |
+| `loom --home … init` 后 `status` | `ok:true`；`registry.on_disk=13`（装完就发现得了，不是"装了但没命令"） |
+| 包追加 1 字节后再装 | **rc≠0** + `sha256 不匹配：期望 …，实际 …` |
+| 上一条之后 `…/home2/plugins` | **空/不存在**（拒装不留半装状态） |
+| 清单一栏写的是别的包名 | **rc≠0** + `sha256 清单里没有 <包名> —— 拒绝安装`（清单与产物不是同一批） |
+
+- **口径**：没有 `SHA256SUMS.txt` / `.sha256` 时（本地包常见）脚本会打印"本次安装未校验"并**继续**装——
+  装本地刚打出来的包是常见用法，"没有清单"不等于"清单对不上"；但对不上一律拒装。
+- **没验的**：`curl | sh` 那条网络路径（下载 latest release 的 URL 拼装）在 CI 里没有真实 release 可打，
+  只能靠同一份脚本的 `--from` 分支证明其余全部逻辑；URL 拼装部分是 3 行字符串，出错会立刻在第一步
+  `curl -f` 上失败（不会静默装错版本）。

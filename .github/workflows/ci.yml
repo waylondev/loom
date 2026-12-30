@@ -358,6 +358,12 @@ jobs:
           bash scripts/release-package.sh 0.0.0-dryrun "${{ matrix.goos }}" "${{ matrix.goarch }}" "$out"
           bash scripts/release-smoke.sh "$out/loom-0.0.0-dryrun-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz"
 
+      # 安装路径是"用户第一次接触 loom"的唯一路径：真包真装一遍（宿主落地 / 插件齐 / init 后
+      # status 认得出全部插件），再用改过一个字节的包验"校验不是摆设"。
+      - name: install.sh (${{ matrix.goos }}) — 真包装得上、坏包装不上
+        shell: bash
+        run: bash scripts/acceptance-install.sh "dist/dryrun/${{ matrix.goos }}-${{ matrix.goarch }}/loom-0.0.0-dryrun-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz"
+
   # 真实消息后端：Kafka（KRaft 单节点容器）+ MQTT（匿名 mosquitto 容器）。
   # 里程碑 M3 时 Kafka/MQTT 只有单测，这条 job 把"真连真发真收"纳入门禁（09 §8.3 剩余缺口）。
   e2e-mq:
