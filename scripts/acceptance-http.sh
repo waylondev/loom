@@ -328,5 +328,28 @@ else
   bad "5B.6 --dry-run 报 body_kind/body_bytes" "$(printf '%s' "$DRY_OUT" | head -c 300)"
 fi
 
+# 5B.7 多附件同字段（`attachments[]` 这类真实接口）：一个键的数组里混放两个文件对象，
+# 对端应看到**同名两段**、各自文件名与字节，而不是"只发最后一个"或"整条报错"。
+UPLOAD2="$WORK/upload2.bin"
+printf 'loom-file-two' > "$UPLOAD2"
+UPLOAD2_WIN="$(winpath "$UPLOAD2")"
+MP2_OUT="$(L http send --instance app --method POST --path /echo \
+  --multipart "{\"attachments\":[{\"file\":\"$UPLOAD_WIN\"},{\"file\":\"$UPLOAD2_WIN\",\"filename\":\"second.bin\"}],\"note\":\"hi\"}")"
+# 数 `attachments` 出现次数：同名两段在线上就是两个 name="attachments"（回显里引号被转义，
+# 所以只数不带引号的标识符；出现 2 次才算"两段同名"，出现 1 次就是只发了一个）。
+MP2_AT="$(printf '%s' "$MP2_OUT" | grep -o 'attachments' | wc -l | tr -d ' ')"
+if [[ "$MP2_OUT" == *'upload.txt'* && "$MP2_OUT" == *'second.bin'* && \
+      "$MP2_OUT" == *'loom-file-payload'* && "$MP2_OUT" == *'loom-file-two'* && \
+      "$MP2_AT" == "2" ]]; then
+  ok "5B.7 --multipart 同名多文件段（2 段 + 文本段，各段独立 filename/字节）" "attachments 出现 $MP2_AT 次"
+else
+  bad "5B.7 --multipart 同名多文件段" "attachments 出现 $MP2_AT 次 | $(printf '%s' "$MP2_OUT" | head -c 400)"
+fi
+
+# 5B.8 数组里放说不清的东西：fail-closed 且点名"第几个元素"（不静默丢元素）
+assert "5B.8 --multipart 数组里有嵌套数组 → exit 2 且点名第 2 个元素" 2 '第 2 个元素' -- \
+  L http send --instance app --method POST --path /echo \
+  --multipart "{\"attachments\":[{\"file\":\"$UPLOAD_WIN\"},[\"x\"]]}"
+
 # ---------- 汇总 ----------
 lib_summary "http:raw" "验收通过：http:raw 与真实 HTTP 对端闭环"

@@ -61,7 +61,7 @@
 | `db:file`（SQLite） | 8 | 14/14（`probe_extra.py`，含 echo/cache） | 本机真文件 |
 | `mq:kafka` | 12 + 验收 16 | 12/12；15 PASS / 1 SKIP | 本机真 broker |
 | `mq:mqtt` | 10 | 10/10 | 公网真 broker |
-| `http:raw` | 24 | 24 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端（含 5B 请求体三形态，§8.105） |
+| `http:raw` | 26 | 26 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端（含 5B 请求体三形态 §8.105、同名多文件段 §8.107） |
 | `file:sftp` | 33 | 本机 14 PASS / 18 FAIL（`dial 127.0.0.1:2222` 拒绝） | **CI 真 sshd 绿**；本机无 sshd 夹具（非 root、无 docker），能力面在本机没有证据 |
 | `echo` | 4 | 通过 | 本机；位置参数与 flag 二选一、给两次即 `BAD_ARGUMENT` |
 | `cache:memory` | 2 | 通过 | 本机；**宿主没有 `cache` 命令族**（`expected.commands` 里没有），误用会拿到完整子命令清单 |
@@ -4024,11 +4024,11 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   覆盖、urlencoded 编解码、6 种互斥与坏输入 fail-closed、`http.get` 拒收三种请求体、
   dry-run 与真发字节对账、spec 派生能力"有 requestBody 才露旋钮"且真能发出去、
   出参 schema 含 `body_kind`。全绿。
-- **门禁**：`scripts/acceptance-http.sh` **18 → 24 PASS / 0 FAIL / 1 N/A**（N/A 仍是"http 无命令语义错"那一格）；
+- **门禁**：`scripts/acceptance-http.sh` **18 → 24 PASS / 0 FAIL / 1 N/A**（N/A 仍是"http 无命令语义错"那一格；
+  后续同名多文件段与坏元素两条追加为 26，见 §8.107）；
   `go vet ./...` / `go test ./...` 全绿（`internal/cli` 136.7s）。
-- **缺口（如实记）**：只验了"单文件段 + 多文本段"；**多文件同字段**（同名多个 `{"file":…}`）当前
-  形态不支持（一个键只能一个值，数组里放对象会被判为非标量）——真遇到（少数系统的多附件上传）
-  需要再加形态，届时按 ADR 走；未验厂商托管系统（Jira/Nexus 真实例）上的端到端，理由同 §7 #8（需账号）。
+- **缺口（如实记）**：此轮只验了"单文件段 + 多文本段"；**多文件同字段**（同名多个 `{"file":…}`）
+  当时不支持，已由 §8.107 补上（`http:raw` 0.8.1）；未验厂商托管系统（Jira/Nexus 真实例）上的端到端，理由同 §7 #8（需账号）。
 
 ### 8.106 0.7.0：审计用量视图（ADR-139，2026-12-30，云主机 + 真对端）
 
@@ -4054,3 +4054,23 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 - **缺口（如实记）**：`stats` 不验链（`chain_verified:false` 是刻意的，验链是 `verify` 的职责）；
   审计是采样（ADR-114），因此 `calls` 在锁争用下是**下界**；未做按实例/插件的多维钻取与时间序列，
   需要更多维度请用 `audit export` + 外部工具（归属划分同 05 §4.3）。
+
+### 8.107 0.7.0/0.8.1：multipart 同名多文件段（ADR-138 形态补完，2026-12-30，云主机 + 真对端）
+
+- **平台**：云主机 Ubuntu（Linux amd64）· Go 1.26.12 · 宿主 `0.7.0` · `http:raw` **0.8.1** ·
+  对端是脚本自带 `ThreadingHTTPServer`（把收到的 body 原样回显），经真实宿主进程调用。
+- **目的**：补掉 §8.105 记下的那条缺口——"一个键只能一个文件"。真实系统里的多附件上传
+  （`attachments[]`）在只有单文件形态时**没有可用写法**，而 boundary 拼不出来就是 ADR-138 的起因。
+
+| 用例 | 读数 |
+|---|---|
+| 5B.7 `--multipart '{"attachments":[{"file":"upload.txt"},{"file":"upload2.bin","filename":"second.bin"}],"note":"hi"}'` | 对端回显里 `attachments` 出现 **2 次**（同名两段），两段 `filename` 分别是 `upload.txt` 与 `second.bin`，字节分别是 `loom-file-payload` 与 `loom-file-two`；文本段 `note=hi` 仍在 |
+| 5B.8 同一字段的数组里放嵌套数组 `[[…],[ "x" ]]` | exit **2** `BAD_ARGUMENT`，message 点名 `attachments` 的第 2 个元素（不静默丢元素、不等于整条埋掉） |
+
+- **单测侧**（`plugins/http`，真实 `httptest` 按 RFC 7578 解）：`TestMultipartMultipleFilesSameField` 断言
+  同名两段的**段数与顺序**、逐段独立 `filename`（第二段 `renamed-b.txt` 不被第一段污染）、文本段不受影响；
+  `TestMultipartBadElementInArray` 断言嵌套数组 → `BAD_ARGUMENT` 且文案定位到"第 2 个元素"。
+- **门禁**：`scripts/acceptance-http.sh` **24 → 26 PASS / 0 FAIL / 1 N/A**；`go test ./...` 全绿；
+  `scripts/check-plugin-versions.sh` 13 个插件两处版本一致（`http:raw` 0.8.0 → **0.8.1**）。
+- **缺口（如实记）**：仍是"一次一个请求"的形态——多附件同字段的所有段必须在同一请求里给全，
+  没有流式/分块上传（大文件请走目标系统的分片入口，64 MiB 上限不变）；未验厂商托管实例（需账号，§7 #8）。

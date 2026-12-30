@@ -45,7 +45,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.8.0"
+	version = "0.8.1"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 

@@ -3407,9 +3407,12 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   | 原文 | `--body <文本>` / `--body -`（stdin） | `--content-type`，缺省 `application/json` |
   | 表单 | `--form '{"k":"v","k2":["a","b"]}'` | `application/x-www-form-urlencoded`（键按字典序） |
   | multipart | `--multipart '{"note":"hi","upload":{"file":"/abs/a.png"}}'` | `multipart/form-data; boundary=…` |
-  - `--multipart` 的键是字段名，值是标量（文本段，数组 → 同名多段）或
+  - `--multipart` 的键是字段名，值是标量（文本段）、标量数组（同名多段）或
     `{"file":"<本地路径>"}`（文件段，可带 `filename` / `content_type`；缺省取 basename 与按扩展名
-    嗅探的类型，拿不到就是 `application/octet-stream`）。
+    嗅探的类型，拿不到就是 `application/octet-stream`）。**数组元素也可以是文件对象**
+    （0.8.1，ADR-138 的形态补完）：`{"attachments":[{"file":"a.log"},{"file":"b.log"}]}` 发同名两段，
+    每段用自己对象里的 `filename`/`content_type`——`attachments[]` 这类"一次传多个附件"的真实接口
+    此前在 CLI 侧无形态可用，逼调用方手拼 body 而 boundary 是拼不出来的（正是 ADR-138 的起因）。
   - **fail-closed（不静默取舍）**：三种形态两两互斥，同时给 `BAD_ARGUMENT`；`--form`/`--multipart`
     自带 Content-Type，再给 `--content-type` 报错（boundary 与编码方式只能一处生成）；
     文件不存在/是目录/对象里有不认识的键（`fileName` 这类拼错）一律 `BAD_ARGUMENT` 并点名路径与键；

@@ -125,8 +125,8 @@ func renderForm(m map[string]any) ([]byte, error) {
 
 // renderMultipart 把 {"note":"hi","upload":{"file":"/abs/a.png"}} 编成 multipart/form-data。
 //
-// 字段值形态只有两种：标量（可给数组 → 同名多段）或 {"file": "<路径>"}（可带
-// filename / content_type）。其余一律报错——尤其是拼错的键名（`fileName`），
+// 字段值形态只有三种：标量、标量数组（→ 同名多段）、{"file": "<路径>"}（可带
+// filename / content_type）；数组里也可以混放文件对象（多附件同字段）。其余一律报错——尤其是拼错的键名（`fileName`），
 // 静默忽略会让 agent 以为文件名生效了（ADR-136 的 fail-closed 同一条口径）。
 func renderMultipart(m map[string]any) ([]byte, string, error) {
 	buf := &bytes.Buffer{}
@@ -147,6 +147,29 @@ func renderMultipart(m map[string]any) ([]byte, string, error) {
 			return nil, "", types.E(types.ErrBadArgument, "--multipart 里有空字段名")
 		}
 		raw := m[name]
+		// 数组形态：逐个元素写段，**同名**。元素可以是标量也可以是 {"file": …}——
+		// "多附件同字段"（attachments[] 这种）是真实接口的常态，只允许一个文件会逼着
+		// 调用方自己拼 body，而 boundary 是拼不出来的（ADR-138 的起因）。
+		if list, ok := raw.([]any); ok {
+			for i, e := range list {
+				if obj, isObj := e.(map[string]any); isObj {
+					if err := writeFilePart(w, name, obj); err != nil {
+						return nil, "", err
+					}
+					continue
+				}
+				s, serr := scalarString(e)
+				if serr != nil {
+					return nil, "", types.E(types.ErrBadArgument, fmt.Sprintf(
+						"--multipart 字段 %q 的第 %d 个元素不接受 %T（只接受字符串/数字/布尔，或 {\"file\": \"<路径>\"}）",
+						name, i+1, e))
+				}
+				if err := w.WriteField(name, s); err != nil {
+					return nil, "", types.E(types.ErrGeneric, "写 multipart 字段失败: "+err.Error())
+				}
+			}
+			continue
+		}
 		if obj, ok := raw.(map[string]any); ok {
 			if err := writeFilePart(w, name, obj); err != nil {
 				return nil, "", err

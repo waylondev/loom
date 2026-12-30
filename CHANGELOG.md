@@ -74,6 +74,12 @@
   `chain_verified:false` 与一条 `note` 明说"这些数是下界而非账本"——不把观测值冒充账本。
   真实读数（09 §8.106）：6 次真实 `http.get`、其中 1 次对端闭端口 → `calls:6 / failures:1 /
   avg_ms:13 / error_codes:[{5,1}]`，与同文件的 `audit verify` 逐数一致。
+- **multipart 同名多文件段（`http:raw` 0.8.1，ADR-138 形态补完）**：`--multipart` 的数组元素也可以是
+  文件对象——`'{"attachments":[{"file":"a.log"},{"file":"b.log","filename":"renamed.log"}]}'` 发**同名两段**，
+  每段用自己对象里的 `filename`/`content_type`。此前数组里放对象被判为非标量直接报错，
+  `attachments[]` 这类"一次传多个附件"的真实接口在 CLI 侧没有可用写法（boundary 拼不出来，
+  而这正是 ADR-138 的起因）。坏元素（嵌套数组）仍 fail-closed，并按"第 N 个元素"定位。
+  验收 24 → **26 条断言**（5B.7 同名多段、5B.8 坏元素定位），单测两条真解 RFC 7578。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

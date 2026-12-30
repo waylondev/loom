@@ -232,6 +232,10 @@ printf '{"name":"doggie"}' | loom http send --method POST --path /pet -i pets --
 loom http send -i jira --method POST --path /rest/api/3/issue/ABC-1/attachments \
   --multipart '{"upload":{"file":"/home/me/report.pdf"}}'
 
+# 多附件同字段（数组里放多个文件对象 → 同名多段，逐段各自 filename/字节）
+loom http send -i jira --method POST --path /rest/api/3/issue/ABC-1/attachments \
+  --multipart '{"attachments":[{"file":"./a.log"},{"file":"./b.log","filename":"renamed-b.log"}]}'
+
 # 文本字段 + 文件一起（数组 → 同名多段；文件名与类型可覆盖）
 loom http send -i nexus --method POST --path /service/rest/v1/components \
   --multipart '{"note":"release","artifact":{"file":"./a.jar","filename":"a-1.0.jar","content_type":"application/java-archive"}}'
@@ -246,8 +250,9 @@ loom http send -i app --method POST --path /login --form '{"user":"bot","scope":
 | 表单 | `--form '<JSON 对象>'` | `application/x-www-form-urlencoded` |
 | multipart | `--multipart '<JSON 对象>'` | `multipart/form-data; boundary=…`（boundary 由插件生成） |
 
-`--multipart` 的值是标量（文本段）或 `{"file":"<本地路径>"}`（文件段；`filename` / `content_type`
-可选，缺省取 basename 与按扩展名嗅探的类型）。**不静默取舍**：文件不存在、给的是目录、对象里有
+`--multipart` 的值是标量（文本段）、标量数组（同名多段）或 `{"file":"<本地路径>"}`（文件段；
+`filename` / `content_type` 可选，缺省取 basename 与按扩展名嗅探的类型）。**数组里也可以混放文件对象**
+——`attachments[]` 这类接口一次传多个附件就是同名多段，每段用自己对象里的 `filename`/`content_type`。**不静默取舍**：文件不存在、给的是目录、对象里有
 不认识的键（`fileName` 这类拼写）、`--form` 与 `--multipart` 同给、multipart 又给
 `--content-type`——全部 `BAD_ARGUMENT` 并说清哪一个字段/哪条路。整份 multipart body 上限
 **64 MiB**，超限报错而不是截断发送。`http.get` 不接受任何请求体（GET 的 payload 无定义语义）；

@@ -38,6 +38,7 @@ func newBodyServer(t *testing.T) (*httptest.Server, *bodyCapture) {
 		}
 		got.fields = map[string][]string(r.MultipartForm.Value)
 		got.files = map[string]string{}
+		got.fileLists = map[string][]string{}
 		for name, fhs := range r.MultipartForm.File {
 			for _, fh := range fhs {
 				f, oerr := fh.Open()
@@ -48,6 +49,8 @@ func newBodyServer(t *testing.T) (*httptest.Server, *bodyCapture) {
 				b, _ := io.ReadAll(f)
 				_ = f.Close()
 				got.files[name] = fh.Filename + "|" + fh.Header.Get("Content-Type") + "|" + string(b)
+				got.fileLists[name] = append(got.fileLists[name],
+					fh.Filename+"|"+fh.Header.Get("Content-Type")+"|"+string(b))
 			}
 		}
 		got.contentType = r.Header.Get("Content-Type")
@@ -73,6 +76,7 @@ type bodyCapture struct {
 	contentType string
 	fields      map[string][]string
 	files       map[string]string
+	fileLists   map[string][]string
 	raw         []byte
 	err         string
 }
@@ -158,6 +162,76 @@ func TestMultipartFileNameAndContentTypeOverrides(t *testing.T) {
 	want := "报告.bin|application/x-custom|abc"
 	if got := got.files["attachment"]; got != want {
 		t.Fatalf("filename/content_type 覆盖没生效：\n want %q\n got  %q", want, got)
+	}
+}
+
+// 多附件同字段（`attachments[]` 这类真实接口）：一个键的数组里可以混放多个文件对象，
+// 也可以是文件对象 + 标量。此前这种入参被判为非标量直接报错——"一次传多个附件"在 CLI 侧
+// 就没有可用形态。这里让对端按 RFC 7578 解出来，断言**同名多段**的段数、顺序与内容。
+func TestMultipartMultipleFilesSameField(t *testing.T) {
+	srv, got := newBodyServer(t)
+	h, ctx := newHarness(t, srv.URL, nil)
+	a := writeTempFile(t, "a.txt", "AAA")
+	b := writeTempFile(t, "b.txt", "BBB")
+
+	_, err := h.Invoke(ctx, "t", "http.send", map[string]any{
+		"method": "POST",
+		"path":   "/upload",
+		"multipart": map[string]any{
+			"attachments": []any{
+				map[string]any{"file": a},
+				map[string]any{"file": b, "filename": "renamed-b.txt"},
+			},
+			"note": "hi",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got.err != "" {
+		t.Fatalf("服务端解 multipart 失败: %s", got.err)
+	}
+	segs := got.fileLists["attachments"]
+	if len(segs) != 2 {
+		t.Fatalf("同名多文件段数 = %d，应为 2（%v）", len(segs), got.fileLists)
+	}
+	if segs[0] != "a.txt|text/plain; charset=utf-8|AAA" {
+		t.Fatalf("第一段不对: %q", segs[0])
+	}
+	// 逐段覆盖 filename：多文件时每个键自己的对象说了算，不被前一段污染。
+	if segs[1] != "renamed-b.txt|text/plain; charset=utf-8|BBB" {
+		t.Fatalf("第二段不对: %q", segs[1])
+	}
+	// 多段 + 文本段混排：文本段按值给，同名数组仍是"同名多段"，不是拼接。
+	if vals := got.fields["note"]; len(vals) != 1 || vals[0] != "hi" {
+		t.Fatalf("文本段被文件段影响: %v", got.fields)
+	}
+}
+
+// 数组里放嵌套数组 / 布尔以外说不清的东西：fail-closed 且点名第几个元素。
+func TestMultipartBadElementInArray(t *testing.T) {
+	srv, got := newBodyServer(t)
+	_ = got
+	h, ctx := newHarness(t, srv.URL, nil)
+	p := writeTempFile(t, "c.txt", "C")
+
+	_, err := h.Invoke(ctx, "t", "http.send", map[string]any{
+		"method": "POST",
+		"path":   "/upload",
+		"multipart": map[string]any{
+			"attachments": []any{map[string]any{"file": p}, []any{"x"}},
+		},
+	})
+	if err == nil {
+		t.Fatalf("嵌套数组应报错（不静默丢元素）")
+	}
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrBadArgument {
+		t.Fatalf("应为 BAD_ARGUMENT，实际: %v", err)
+	}
+	// 点名"第 2 个元素"：只说"字段不合法"会让调用方在 20 个附件里瞎找。
+	if !strings.Contains(pe.Message, "第 2 个元素") || !strings.Contains(pe.Message, "attachments") {
+		t.Fatalf("错误文案没定位到元素: %s", pe.Message)
 	}
 }
 
