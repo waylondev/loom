@@ -3640,3 +3640,46 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **验收**：`internal/cli/status_check_test.go` 五格（裸 status 无 check 字段 / 健康实例 ok+ms+汇总 /
   `--instance` 只查一个 / 拼错 `--instance` → `UNKNOWN_INSTANCE/2` + 清单 / 拿掉插件二进制后 unhealthy=1 且带 code 与 warning）；
   验收脚本 `scripts/acceptance-login.sh` §9（8 条断言，53 条总量）；真实读数见 09 §8.111。
+
+---
+
+## ADR-143：OAuth2 **授权码**（authorization code + PKCE）按"两段式"落在 http 驱动
+
+- **背景**：ADR-065 只做了 `client_credentials`——服务对服务。真实企业系统里还有一大类（Jira 数据中心、
+  Confluence、Jenkins OAuth、GitLab、各类 SaaS）只给授权码：需要"某个具体的人"在浏览器里点一次同意。
+  loom 的形态是"一次调用一个进程"，而授权码天生有一次**人在浏览器**的往返，两者直接冲突。
+  ADR-141 也否掉了"宿主替用户持有长期会话"那套（那是守护进程/账号体系，不是 CLI）。
+- **决策**：把授权码做成 driver 内部的一个认证方式 `auth: oauth2-authcode`，并把那次人工往返
+  **切成两次调用**，靠磁盘上的两个 0600 文件交接：
+  1. `loom http auth -i <id> --action start` → 生成 `state` + PKCE `verifier/challenge`，把
+     `{state, verifier, redirect_uri, authorize_url, expires_at}` 写进 `pending_file`（默认
+     `<token_file>.pending`），返回**可直接打开的 `authorize_url`**；
+  2. 人在浏览器里授权；回调打到 `http://127.0.0.1:<redirect_port>/callback`（默认 8787，只监听环回口）；
+  3. `loom http auth -i <id> --action finish` → 起一个**只服务一次回调**的监听、校验 `state`、用
+     `code + verifier` 换令牌，把 `{access_token, refresh_token, token_type, scope, expires_at}` 写成
+     `token_file`（0600，原子替换），然后删除 `pending_file`；浏览器不在本机时改用
+     `--action finish --code <授权码>`，不监听、直接换码。
+  4. 之后所有 `http.*` 请求按 `auth: oauth2-authcode` **每次读一遍 `token_file`** 加 `Authorization: Bearer`。
+- **口径**（每条都对应一个真实失败形态）：
+  - **两段之间只交接 `state`/`verifier`，不交接"已签发的权限"**：`pending_file` 里没有任何可用凭据；
+    拿到它只能完成"这一次"授权，且一次兑换后立刻删除。
+  - **两个文件都 0600、都原子写**（`tmp` + `rename`）：半写的令牌文件比没有令牌更难查。
+  - **不自动 refresh**：过期就是 `AUTHORIZATION_FAILED/7`，message 说清"重跑 start/finish"。
+    静默续期会让"令牌有效期内发生了什么"变得不可解释（谁刷的、刷成了谁的身份）。
+  - **`state` 不匹配的回调一律拒，且不去打 token 端点**：这是串号/CSRF 的唯一防线，
+    拒的时候浏览器里给一句人能懂的话（"state 不匹配，已拒绝"）。
+  - **过期留 30 秒余量**：正好卡在有效期末尾发出去，等于发一个已死令牌。
+  - **令牌只落盘，不回显**：`start`/`finish`/`status` 的出参都不含 `access_token`（`status` 只回答
+    "在不在、什么时候过期"）。`--dry-run` 不读牌（它可能已过期，读它不是"预演"）。
+  - **`token_file` 必须绝对路径**：相对路径会让"令牌写到哪儿"取决于调用目录。
+  - **不做 OAuth 3LO 的宿主侧实现**（浏览器登录态、账号体系、多用户令牌库）：那是 ADR-141 拒绝的形态。
+    宿主在这里只做两件事：把能力暴露成命令、把令牌文件当作"实例配置的一部分"。
+- **为什么把这一切放进 http 驱动**：`authorize_url`/PKCE/回调都是 HTTP 家族的事实，与"哪个产品"无关；
+  放进宿主就等于让宿主认识 OAuth（违反 02 §1.1 "宿主零协议认知"）。驱动内部用同一套
+  `instance`/`errCode`/`redact` 机制，不新增第二条错误通道。
+- **代价**：一个从来不用授权码的实例只多了一次 `buildAuthCode` 的字符串校验（`auth` 不等于该值即返回）；
+  授权码实例每次请求多一次 ~0.1 ms 的文件读（换来"刚授权就生效"）。
+- **验收**：`plugins/http/oauth_authcode_test.go` 七格（PKCE 形状 / `--code` 换码 + 落盘 0600 +
+  随后请求带 Bearer / 真 TCP 回调 / `state` 不匹配拒且不打 token 端点 / 过期与缺失 exit 7 / 非授权码实例报
+  `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（26 条，真 302 回调 + 真 PKCE 换码），
+  CI `e2e-http` job 第二步；真实读数见 09 §8.113。

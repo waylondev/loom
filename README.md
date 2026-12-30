@@ -80,6 +80,14 @@ loom login myapi --plugin http:raw --set base_url=https://api.example.com \
 loom http list-pets -i myapi --dry-run                          # 业务命令已经长出来
 ```
 
+需要**人在浏览器里同意一次**的系统（Jira / Confluence / GitLab …）走授权码，也是声明式的：
+
+```bash
+loom http auth -i jira-ac --action start     # → authorize_url（PKCE + state，可直接打开）
+loom http auth -i jira-ac --action finish    # 等本机回调；浏览器不在本机就 --code <粘贴码>
+loom http get -i jira-ac --path /rest/api/2/myself   # 之后照常调用；过期不会偷偷续（exit 7）
+```
+
 也可以直接手写实例（`$LOOM_HOME/config.yaml`，规范形态是 `kind:driver`）：
 
 ```yaml
@@ -136,7 +144,7 @@ loom schema  db.write                                     # 出参形状由插�
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ `e2e-mq` + `e2e-mq-security`（SASL_SSL） |
 | `mq.*` | `mq-mqtt` | `paho.mqtt.golang` | ✅ `e2e-mq` + `e2e-mq-security`（凭据） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ `e2e-file`（真 sshd） |
-| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（26 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi`（34 条断言） |
+| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（26 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi`（34 条断言）；OAuth2 授权码 ✅ `acceptance-http-authcode`（26 PASS） |
 | `grpc.*` | `grpc:raw` | `google.golang.org/grpc` | ✅ `e2e-grpc-declarative`（33 条断言：反射/描述符集 → 声明 → 命令） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌 |
 | `cache.*` | `cache-memory` | 进程内 KV | ✅ 新 kind 接入无需改宿主（非可用缓存客户端，见 09 §8.49） |

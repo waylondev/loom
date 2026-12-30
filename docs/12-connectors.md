@@ -236,11 +236,39 @@ instances:
 
 | 键 | 作用 |
 |---|---|
-| `auth` | `none` / `basic` / `bearer` / `header`（自定义头，`header_name`，默认 `X-Api-Key`）/ `query`（`query_name`，默认 `api_key`）/ `oauth2` |
+| `auth` | `none` / `basic` / `bearer` / `header`（自定义头，`header_name`，默认 `X-Api-Key`）/ `query`（`query_name`，默认 `api_key`）/ `oauth2`（client_credentials）/ `oauth2-authcode`（授权码，需人工授权一次） |
 | `oauth2` 族 | `token_url`（必填）、`client_id` + `client_secret`（必填）、`scope`、`audience`、`client_auth`=`body`\|`basic`、`token_params` |
 | `headers` / `query` | instance 级默认请求头与查询参数（JSON 字符串），逐请求入参优先 |
 | `preflight` | `jenkins-crumb`：写请求前先取 CSRF crumb（进程内缓存） |
 | 网络 | `proxy`=`none`\|`off`\|`direct`\|URL（`http`/`https`/`socks5`）、`ca_file`、`client_cert`+`client_key`（mTLS）、`insecure` |
+
+**授权码（`oauth2-authcode`，ADR-143）**：给"必须由某个具体的人在浏览器里同意一次"的系统
+（Jira/Confluence 数据中心、GitLab、各类 SaaS）。令牌不经过宿主，命令面只暴露三个动作：
+
+```bash
+# 1) 先配实例（token_file 必须绝对路径；redirect_port 默认 8787，只监听 127.0.0.1）
+printf '%s' "$CLIENT_SECRET" | loom login jira-ac --plugin http:raw \
+  --set base_url=https://jira.example.com \
+  --set auth=oauth2-authcode \
+  --set authorize_url=https://jira.example.com/rest/oauth2/latest/authorize \
+  --set token_url=https://jira.example.com/rest/oauth2/latest/token \
+  --set client_id=loom-cli --secret client_secret \
+  --set token_file=/home/me/.loom/tokens/jira-ac.json \
+  --secret-store file --no-probe
+
+# 2) 拿 URL；先让 finish 在等回调，再在浏览器里打开 authorize_url
+loom http auth -i jira-ac --action start
+loom http auth -i jira-ac --action finish        # 另一个终端；等到浏览器 302 回来即完成
+# 浏览器不在本机：loom http auth -i jira-ac --action finish --code <粘贴的授权码>
+
+# 3) 之后照常调用；过期不会自动续（exit 7 让你重跑 2）
+loom http auth -i jira-ac --action status
+loom http get -i jira-ac --path /rest/api/2/myself
+```
+
+> 两个文件都是 **0600**：`token_file`（访问/刷新令牌）与 `pending_file`（一次未完成授权的 state/PKCE
+> verifier，兑换后立即删除）。`start`/`finish`/`status` 都**不回显令牌**；`--dry-run` 不读令牌。
+> 需要长期无人值守时用 `oauth2`（client_credentials）或 `auth: bearer` + 自己刷新。
 
 > **令牌缓存在进程内**：loom 一次调用一个进程（无隐藏状态），`oauth2` 的 access_token 不会跨两次
 > CLI 调用复用——每次调用各取一次令牌（实测一次多 ~2.3s）。401 时作废并**只重取+重发各一次**。

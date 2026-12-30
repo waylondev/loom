@@ -875,6 +875,13 @@ jobs:
         shell: bash
         run: STRICT=1 bash scripts/acceptance-http.sh
 
+      # ADR-143：授权码是"两个进程 + 一次真浏览器重定向"的流程，单测只能各证一半；
+      # 这里用 python3 起真授权端点（会 302 回调）与真 token 端点（校验 PKCE），
+      # 把 start → 回调 → finish → 带 Bearer 请求 → 过期 exit 7 整条链钉成断言。
+      - name: http authcode acceptance (真实 302 回调 / PKCE 换码 / exit 7)
+        shell: bash
+        run: bash scripts/acceptance-http-authcode.sh
+
   # ADR-125：一份 OpenAPI spec → 实例级能力声明 → 宿主命令树 → 真实请求。
   # 这条链路跨三层，单测只能各证一段；这里用"声明生成 + 真起 python 对端回显"把
   # "发出去的 method/path/header/cookie/body 到底对不对"钉成断言。

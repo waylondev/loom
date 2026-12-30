@@ -1,4 +1,15 @@
 ## 0.7.0 — 2026-12-30
+- **OAuth2 授权码接进来了，且是"两段式"（`http:raw` 0.9.0，ADR-143）**：此前只有 `client_credentials`
+  （服务对服务），而 Jira/Confluence 数据中心、GitLab、各类 SaaS 只给授权码——需要"某个具体的人"在浏览器里
+  同意一次。loom 一次调用一个进程，两者天生冲突，所以切成两次调用、靠两个 **0600 文件**交接：
+  `loom http auth -i <id> --action start` 出 `authorize_url`（PKCE S256 + state，pending 落盘）；
+  人授权后 `--action finish` 起一个只服务一次回调的环回监听、校验 `state`、用 `code+verifier` 换令牌写
+  `token_file`（浏览器不在本机就 `--code <粘贴码>`）；之后每个请求读一次令牌加 `Authorization: Bearer`。
+  **不自动 refresh**（过期即 `AUTHORIZATION_FAILED/7` + 说清重跑哪两条）；`state` 不匹配的回调直接拒且
+  不去打 token 端点；`start`/`finish`/`status` 都不回显令牌，`--dry-run` 不读令牌；`token_file` 必须绝对路径。
+  OAuth 知识全在 http 驱动里，宿主仍然零协议认知。真读数（09 §8.113）：真 302 回调 → `finish` ok、
+  `token_file` 600、随后 `whoami` 200 且对端看到 `Bearer …`、过期 `exit 7`；验收脚本
+  `scripts/acceptance-http-authcode.sh` **26 PASS**，进了 CI 的 `e2e-http` job。
 - **CI 的 Redis 分离式凭据从 N/A 变真 PASS（P1）**：`e2e-backends` 里另起 `loom-redis-auth`
   （`docker run … redis-server --requirepass loompass`，6380）——`services` 的 `options` 只当 `docker create`
   的参数，塞不进容器命令（`--requirepass` 恰恰是容器命令，同 mongo 的记法）。脚本在 `REDIS_AUTH_DSN`

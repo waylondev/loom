@@ -4272,3 +4272,36 @@ broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.
     并真的 `file.mkdir` 出目录；换一把钥匙 → `CONNECT_FAILED`（服务端真的拒了，不是本地短路）。
     仍没有的：`login --attach private_key` 走容器 sshd 的宿主级闭环（机械上与 Kafka 的 `--attach tls_ca`
     同一路径，后者已有真读数）。
+
+### 8.113 OAuth2 授权码（`auth: oauth2-authcode`，ADR-143）的真读数
+
+**环境**：本机 python3 起一个"最小但真"的授权服务器——`/authorize` 会真的 **302** 回
+`redirect_uri?code=CODE-FROM-AS&state=…`（就是浏览器会做的事），`/token` 会真的**校验 `code_verifier`**
+（缺了直接 400），`/api/whoami` 只认 `Authorization: Bearer ac-at-777`。实例配置：
+`base_url=http://127.0.0.1:18251`、`auth=oauth2-authcode`、`client_id=ac-cli`、`client_secret` 走
+`--secret-store file`、`token_file=/…/token.json`、`redirect_port=18252`、`scope=read`。
+脚本：`scripts/acceptance-http-authcode.sh`（26 条断言，CI `e2e-http` job 第二步）。
+
+| 步骤 | 读数 |
+|---|---|
+| `http auth -i acdemo --action status`（尚未授权） | `ok:true`、`{"present":false,"pending":false,"reason":"AUTHORIZATION_FAILED: 没有令牌：/…/token.json（先 loom http auth --action start 再 --action finish）"}` |
+| `http auth -i acdemo --action start` | `authorize_url` 含 `response_type=code`、`code_challenge=…&code_challenge_method=S256`、`redirect_uri=http://127.0.0.1:18252/callback`、`state=<32 hex>`；`pending_file` 权限 **600**；`next` 明确"先 finish 等回调，再开 URL；浏览器不在本机就 `--code`" |
+| 授权 URL 里是否有 `client_secret` | **没有**（`3.3` 断言） |
+| `finish`（后台）+ `curl -L <authorize_url>`（模拟浏览器：302 → 回调） | 回调 **http 200**；`finish` → `{"action":"finish","has_refresh":true,"scope":"read","token_type":"Bearer","expires_at":"2026-12-30T10:25:48Z"}`，**不含 access_token**；`token_file` 权限 **600**；`pending` 已删；token 端点收到的表单含真 `code=CODE-FROM-AS` 与 `code_verifier` |
+| 紧随 `http get -i acdemo --path /api/whoami` | `status:200`，对端回显 `auth:"Bearer ac-at-777"` |
+| `http get … --dry-run` | `sent:false`，`credentials_skipped:["oauth2 授权码令牌（--dry-run 不读 token_file：它可能已过期）"]` |
+| `http auth --action status`（已授权） | `{"present":true,"expired":false,"pending":false,"has_refresh":true,"scope":"read","expires_at":…}`，**无令牌字段** |
+| 把 `expires_at` 改到过去后 `http get` | `exit 7`、`AUTHORIZATION_FAILED`、`令牌已于 2020-01-01T00:00:00Z 过期（不自动续）：重跑 --action start 与 --action finish` |
+| 删掉 `token_file` 后 `http get` | `exit 7`、`… 没有令牌：…（先 loom http auth --action start 再 --action finish）` |
+| 回调的 `state` 换成 `wrong` | 浏览器拿到"state 不匹配，已拒绝"；`finish` → `AUTHORIZATION_FAILED`；**token 端点零请求**（没换码） |
+| 只跑 `start` 再 `finish --code PASTED-CODE`（异地浏览器） | `ok:true`；token 端点收到 `code=PASTED-CODE` + `code_verifier`（不监听、不用回调） |
+| 普通 `http` 实例调 `http auth` | `BAD_ARGUMENT/2`：`http.auth 需要实例 config 配 auth: oauth2-authcode（当前不是授权码模式）` |
+| `token_file=rel.json`（相对路径） | `BAD_ARGUMENT/2`：`token_file 必须是绝对路径: rel.json` |
+
+- **这组读数证明了什么**：① `start`/`finish` 是**两个进程**，state 与 PKCE verifier 真的靠磁盘交接；
+  ② 回调是**真 HTTP 重定向**，监听真的起在环回口上、真的收到并校验了 `state`；③ 换完码之后普通请求
+  真的带 Bearer；④ 过期/缺失**绝不发裸请求**，一律 exit 7 并给出能照做的修法。
+- **没验的（口径）**：真实厂商的授权服务器（Atlassian/GitLab 等）需要人真的登录一次，本环境没有账号；
+  协议面（PKCE S256、`state`、`code_verifier`、`client_auth=basic|body|none`）由本地对端按 RFC 6749/7636
+  校验，等价性在协议层而不在产品层。`client_auth=basic`（`client_secret_basic`）只在单测里覆盖
+  （`buildAuthCode` 的解析与 `SetBasicAuth`），本格走的是默认 `body`。

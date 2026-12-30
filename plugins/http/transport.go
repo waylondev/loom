@@ -45,7 +45,7 @@ import (
 const (
 	kind    = "http"
 	driver  = "raw"
-	version = "0.8.1"
+	version = "0.9.0"
 	// sdkVersion 取共享常量（ADR-057：manifest 的 sdk_version 不得手写，避免两处漂移）。
 	sdkVersion = types.SDKVersion
 
@@ -118,7 +118,10 @@ type instance struct {
 	// 不再碰磁盘（一次命令一个进程，本来也只需要读一次）。
 	spec *specIndex
 	// oauth2（client_credentials）的进程内令牌：只在 auth=oauth2 时非空。
-	oauth  *oauth2Plan
+	oauth *oauth2Plan
+	// ac 是 auth=oauth2-authcode 的声明（ADR-143）；令牌按请求读 token_file，不做进程缓存——
+	// 两段式授权随时可能在另一个进程里刷新，缓存只会让"刚授权却还是旧令牌"。
+	ac     *authcodePlan
 	tokMu  sync.Mutex
 	tok    string
 	tokExp time.Time
@@ -189,6 +192,8 @@ func (h *impl) Invoke(ctx context.Context, instanceID, capability string, params
 			}
 		}
 		return in.do(ctx, http.MethodGet, params)
+	case "http.auth":
+		return in.authAction(ctx, params)
 	case "http.send":
 		method, err := methodOf(params)
 		if err != nil {
@@ -263,7 +268,7 @@ var instanceKeys = map[string]string{
 	"ca_file":       "私有 CA（PEM）",
 	"client_cert":   "mTLS 客户端证书",
 	"client_key":    "mTLS 客户端私钥",
-	"auth":          "认证方式（basic/bearer/header/query/oauth2）",
+	"auth":          "认证方式（basic/bearer/header/query/oauth2/oauth2-authcode）",
 	"username":      "basic 用户名",
 	"password":      "basic 密码",
 	"token":         "bearer/header/query 令牌",
@@ -276,6 +281,11 @@ var instanceKeys = map[string]string{
 	"audience":      "oauth2 audience",
 	"client_auth":   "oauth2 客户端认证方式",
 	"token_params":  "oauth2 token 请求附加参数（JSON 对象）",
+	// 授权码（ADR-143）：两段式人工授权，凭据落在 token_file。
+	"authorize_url": "oauth2-authcode 授权端点（浏览器打开）",
+	"token_file":    "oauth2-authcode 令牌落盘路径（绝对路径，0600）",
+	"pending_file":  "oauth2-authcode 两段之间的 state/verifier 临时文件（默认 <token_file>.pending）",
+	"redirect_port": "oauth2-authcode 本机回调端口（默认 8787，仅监听 127.0.0.1）",
 }
 
 func checkInstanceKeys(p map[string]string) error {
@@ -326,6 +336,13 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	oauth, osecrets, err := buildOAuth2(p)
 	if err != nil {
 		return nil, err
+	}
+	ac, asecrets, err := buildAuthCode(p)
+	if err != nil {
+		return nil, err
+	}
+	if ac != nil {
+		oauth = nil // auth 只有一个值，两者不可能同时成立；保留显式互斥，避免双来源
 	}
 	if oauth != nil {
 		// auth=oauth2 时不再叠加，否则会出现两个 Authorization 来源（后者静默覆盖前者）。
@@ -391,6 +408,7 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 	if touched {
 		tr.TLSClientConfig = tc
 	}
+	secrets = append(secrets, asecrets...)
 	in := &instance{
 		base: u,
 		client: &http.Client{
@@ -404,6 +422,7 @@ func newInstance(cfg types.ConnConfig) (*instance, error) {
 		},
 		auth:       auth,
 		oauth:      oauth,
+		ac:         ac,
 		preflight:  pre,
 		secrets:    secrets,
 		defHeaders: defHeaders,
@@ -532,6 +551,8 @@ func buildAuth(p map[string]string) (authPlan, []string, error) {
 	case "", "none":
 	case "oauth2":
 		// 令牌由 oauth2Plan 负责（buildOAuth2 解析、token() 取用），这里不产生静态头。
+	case "oauth2-authcode":
+		// 令牌由 authcodePlan 负责（两段式授权、token_file 落盘），这里不产生静态头。
 	case "basic":
 		user, pass := p["username"], p["password"]
 		if user == "" || pass == "" {
@@ -1041,6 +1062,23 @@ func (in *instance) buildRequest(ctx context.Context, method string, params map[
 				return nil, "", nil, terr
 			}
 			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+
+	if in.ac != nil {
+		if dry {
+			skipped = append(skipped, "oauth2 授权码令牌（--dry-run 不读 token_file：它可能已过期）")
+		} else {
+			// 每次请求读一次 token_file（ADR-143）：过期/缺失都当"还没授权"，不偷偷用旧令牌。
+			tf, terr := in.ac.loadToken()
+			if terr != nil {
+				return nil, "", nil, terr
+			}
+			if tf.expired(time.Now()) {
+				return nil, "", nil, types.E(types.ErrAuthorizationFailed,
+					"令牌已于 "+tf.ExpiresAt+" 过期（不自动续）：重跑 --action start 与 --action finish")
+			}
+			req.Header.Set("Authorization", "Bearer "+tf.AccessToken)
 		}
 	}
 

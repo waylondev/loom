@@ -50,13 +50,32 @@ func TestOutputSchemasMatchInvoke(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 
+	// http.auth 需要授权码实例（ADR-143）：单开一个 instance，别把它的声明塞进普通实例。
+	dir := t.TempDir()
+	if err := h.Connect(ctx, "auth", types.ConnConfig{Params: map[string]string{
+		"base_url": srv.URL, "auth": "oauth2-authcode",
+		"authorize_url": "https://as.example.com/authorize",
+		"token_url":     "https://as.example.com/token",
+		"client_id":     "cid", "client_secret": "csecret",
+		"token_file": filepath.Join(dir, "token.json"),
+	}}); err != nil {
+		t.Fatalf("Connect(auth): %v", err)
+	}
+
 	m := buildManifest()
 	cases := map[string]map[string]any{
 		"http.get":  {"path": "/json"},
 		"http.send": {"method": "POST", "path": "/echo", "body": `{"a":1}`},
+		"http.auth": {"action": "status"},
+	}
+	instOf := func(capName string) string {
+		if capName == "http.auth" {
+			return "auth"
+		}
+		return "t"
 	}
 	for _, capName := range m.Capabilities {
-		res, err := h.Invoke(ctx, "t", capName, cases[capName])
+		res, err := h.Invoke(ctx, instOf(capName), capName, cases[capName])
 		if err != nil {
 			t.Fatalf("%s: %v", capName, err)
 		}
