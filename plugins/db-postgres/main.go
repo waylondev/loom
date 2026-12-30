@@ -108,7 +108,9 @@ func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 	// 分离式凭据（ADR-141 的 login 场景）：口令走密钥存处，不拼进 DSN 字符串。
 	// 规则统一为"DSN 有的以 DSN 为准，params 只补空缺"——否则同一条信息两个来源，
 	// 谁的优先级都得靠猜。
-	if pc.Password == "" {
+	if !dsnHasPassword(cfg.DSN) {
+		// 注意：不能看 pc.Password 是否为空——pgx 的 ParseConfig 会把 PGPASSWORD 之类的
+		// 环境缺省值填进去（Windows runner 上就见过 "root"），那不代表 DSN 里写了口令。
 		if pw := cfg.Params["password"]; pw != "" {
 			pc.Password = pw
 		}
@@ -135,6 +137,24 @@ func buildConnConfig(cfg types.ConnConfig) (*pgx.ConnConfig, error) {
 	// 与 psql 一致。extended protocol 会把多语句判为非法。
 	pc.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	return pc, nil
+}
+
+// dsnHasPassword 判断 DSN 自己有没有写口令：URI 形态看 userinfo 里有没有 `:`，
+// keyword 形态看 `password=`。
+func dsnHasPassword(dsn string) bool {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		if u, err := url.Parse(dsn); err == nil && u.User != nil {
+			_, ok := u.User.Password()
+			return ok
+		}
+		return false
+	}
+	for _, f := range strings.Fields(dsn) {
+		if strings.HasPrefix(strings.ToLower(f), "password=") {
+			return true
+		}
+	}
+	return false
 }
 
 // dsnHasUser 判断 DSN 自己有没有写用户名：URI 形态看 userinfo，keyword 形态看 `user=`。

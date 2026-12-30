@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -118,5 +119,33 @@ func TestSchemaDeclaresTruncated(t *testing.T) {
 	out := string(manifestJSON().OutputSchemas["db.schema"])
 	if !strings.Contains(out, `"truncated"`) || !strings.Contains(out, `["tables", "truncated"]`) {
 		t.Fatalf("db.schema output schema must declare truncated, got %s", out)
+	}
+}
+
+// 分离式凭据（ADR-141 的 login 场景）：oracle://user@host:1521/svc + 口令从凭据来。
+func TestApplySplitCredentials(t *testing.T) {
+	got, err := applySplitCredentials("oracle://app@db.internal:1521/FREEPDB1", map[string]string{
+		"password": "s3cr3t", "user": "ignored",
+	})
+	if err != nil {
+		t.Fatalf("applySplitCredentials: %v", err)
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatalf("parse %q: %v", got, err)
+	}
+	if pw, _ := u.User.Password(); pw != "s3cr3t" {
+		t.Errorf("口令没补进来: %q (%s)", pw, got)
+	}
+	if u.User.Username() != "app" {
+		t.Errorf("用户名被改了: %q（DSN 有的必须以 DSN 为准）", u.User.Username())
+	}
+	if u.Host != "db.internal:1521" || strings.TrimPrefix(u.Path, "/") != "FREEPDB1" {
+		t.Errorf("DSN 其余部分被破坏: host=%q path=%q", u.Host, u.Path)
+	}
+	// DSN 自带口令 → 原样返回
+	orig := "oracle://app:fromdsn@h:1521/X"
+	if got2, err := applySplitCredentials(orig, map[string]string{"password": "fromstore"}); err != nil || got2 != orig {
+		t.Fatalf("已带口令时应原样返回: %q (%v)", got2, err)
 	}
 }

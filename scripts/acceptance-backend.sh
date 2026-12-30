@@ -443,8 +443,10 @@ else
   else
     bad "7.9 login 分离式凭据（$DRIVER）" "exit=$code | $(printf '%s' "$out" | head -c 500)"
   fi
-  if grep -qF "$PW" "$LH/config.yaml" 2>/dev/null; then
-    bad "7.10 config 里没有明文口令" "口令落进了 config.yaml"
+  # 不能拿口令原文去 grep：CI 里 PG 口令就叫 "loom"，而 DSN 里的用户名也是 "loom"，
+  # 那样会把正常写法判成泄漏。要验的是"DSN 里没有 userinfo 口令" + "凭据只留引用"。
+  if grep -qE '(dsn|url):.*://[^/@:]+:[^@]*@' "$LH/config.yaml" 2>/dev/null; then
+    bad "7.10 config 里没有明文口令" "$(grep -E '(dsn|url):' "$LH/config.yaml" | head -c 200)"
   elif grep -q 'password: file:' "$LH/config.yaml" 2>/dev/null; then
     ok "7.10 config 里只有引用（password: file:…）"
   else

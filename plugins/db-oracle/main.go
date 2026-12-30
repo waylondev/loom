@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -37,7 +38,7 @@ import (
 const (
 	kind       = "db"
 	driver     = "oracle"
-	version    = "0.1.9"
+	version    = "0.1.10"
 	sdkVersion = types.SDKVersion // ADR-041：元驱动能力模型（Handler + 通用 Invoke）
 )
 
@@ -86,7 +87,11 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	if cfg.DSN == "" {
 		return types.E(types.ErrBadArgument, "dsn 必须提供（oracle://user:pass@host:1521/service）")
 	}
-	db, err := sql.Open("oracle", cfg.DSN)
+	dsn, err := applySplitCredentials(cfg.DSN, cfg.Params)
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("oracle", dsn)
 	if err != nil {
 		return types.E(types.ErrConnectFailed, err.Error())
 	}
@@ -101,6 +106,37 @@ func (i *impl) Connect(ctx context.Context, instanceID string, cfg types.ConnCon
 	}
 	i.conn[instanceID] = &engine{db: db}
 	return nil
+}
+
+// applySplitCredentials 支持"URL + 用户名 + 口令分开给"（ADR-141 的 login 场景）：
+// DSN 里没有口令时用 params 的 `password` 补，用户名缺失时用 `user` 补。
+// 规则与其它驱动一致：**DSN 有的以 DSN 为准，params 只补空缺**。
+func applySplitCredentials(dsn string, params map[string]string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", types.E(types.ErrBadArgument, err.Error())
+	}
+	name, pw := "", ""
+	if u.User != nil {
+		name = u.User.Username()
+		pw, _ = u.User.Password()
+	}
+	changed := false
+	if pw == "" {
+		if p := params["password"]; p != "" {
+			pw, changed = p, true
+		}
+	}
+	if name == "" {
+		if p := params["user"]; p != "" {
+			name, changed = p, true
+		}
+	}
+	if !changed {
+		return dsn, nil
+	}
+	u.User = url.UserPassword(name, pw)
+	return u.String(), nil
 }
 
 // intParam 取整数参数（缺省 0 = 不限）。

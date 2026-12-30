@@ -92,9 +92,9 @@
   证据进了 CI：新增 job `e2e-schema-filter`（仓库内合成 120×2 规模的 spec，零外网），
   在真宿主 + 250 个能力上重验过滤/截断自述/参数面，**17 PASS / 0 FAIL**。
 - **分离式凭据：URL + 用户名 + 口令可以分开给（ADR-141 补完，db-postgres 0.1.16 / db-mysql 0.1.14 /
-  db-redis 0.6.7）**：`--set dsn=postgres://app@db.internal:5432/app --secret password` 这个写法从
+  db-redis 0.6.7 / db-oracle 0.1.10）**：`--set dsn=postgres://app@db.internal:5432/app --secret password` 这个写法从
   `login` 的第一版就写在 README 与 `--help` 里，但驱动侧**从来没实现**——pgx / go-sql-driver / go-redis
-  都只认 DSN 里的口令，照文档做只会得到 `password authentication failed`。现在三个驱动在组装连接时用
+  （含 oracle）都只认 DSN 里的口令，照文档做只会得到 `password authentication failed`。现在三个驱动在组装连接时用
   params（`instance.config` + 凭据解析结果）的 `password`/`user` 补空缺，规则写死为
   **DSN 有的以 DSN 为准、params 只补空缺**（同一条信息两个来源时优先级不能靠猜）；`user` 是否"DSN 里有"
   按 DSN 自身判断（URI userinfo / keyword `user=`），不拿驱动填好的缺省值反推。真读数见 09 §8.110
