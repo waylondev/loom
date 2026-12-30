@@ -15,6 +15,14 @@
 
 Agent 不需要理解任何方言：只发一条命令、只解析一个信封、只看 `exit_code` 与 `error.code` 决策。
 
+## 真实终端录屏
+
+[![真实终端录屏：一份 OpenAPI spec 长出的命令树，真打 petstore3](assets/demo/03-real-call.webp)](assets/demo/loom-demo.mp4)
+
+上面这张图点开就是 56 秒录屏（`assets/demo/loom-demo.mp4`）：真敲命令、真发网络，
+对端是公开的 petstore3 与 httpbin。画面来自 pty 里 bash + loom 的真实输出，没有画界面、没有剪接假数据。
+宣传页（[index.html](index.html)）里有同一段录屏与逐功能截图。
+
 ---
 
 ## 它解决什么
@@ -106,7 +114,8 @@ loom schema  db.write                                     # 出参形状由插�
 | `mq.*` | `mq-kafka` | `segmentio/kafka-go` | ✅ `e2e-mq` + `e2e-mq-security`（SASL_SSL） |
 | `mq.*` | `mq-mqtt` | `paho.mqtt.golang` | ✅ `e2e-mq` + `e2e-mq-security`（凭据） |
 | `file.*` | `file-sftp` | `pkg/sftp` + `x/crypto/ssh` | ✅ `e2e-file`（真 sshd） |
-| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（14 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi` |
+| `http.*` | `http:raw` | `net/http` | ✅ `e2e-http`（18 PASS / 1 N/A）；一份 spec 派生能力面 ✅ `e2e-http-openapi`（34 条断言） |
+| `grpc.*` | `grpc:raw` | `google.golang.org/grpc` | ✅ `e2e-grpc-declarative`（33 条断言：反射/描述符集 → 声明 → 命令） |
 | `echo.*` | `echo` | — | ✅ 链路 / golden / 混沌 |
 | `cache.*` | `cache-memory` | 进程内 KV | ✅ 新 kind 接入无需改宿主（非可用缓存客户端，见 09 §8.49） |
 

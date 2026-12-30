@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="loom 0.5.4 发布：一个 Go 二进制，把 DB / MQ / 文件 / HTTP 编织成同一种 JSON 信封。薄宿主 + 子进程插件，宿主零协议库。">
-<title>loom 0.5.4 · 一个二进制，把 12 种协议说成同一种 JSON</title>
-<meta property="og:title" content="loom 0.5.4 · 一个二进制，12 种协议，同一种 JSON">
+<meta name="description" content="loom 0.7.0：一个 Go 二进制，把 DB / MQ / 文件 / HTTP / gRPC 编织成同一种 JSON 信封。薄宿主 + 子进程插件，宿主零协议库；一份 OpenAPI spec 长出一整棵命令树。">
+<title>loom 0.7.0 · 一个二进制，把 13 个后端说成同一种 JSON</title>
+<meta property="og:title" content="loom 0.7.0 · 一个二进制，13 个后端，同一种 JSON">
 <meta property="og:description" content="薄宿主 + 子进程插件：宿主只做发现插件 → 转发请求 → 输出信封。加协议 = 加插件，宿主零改动。">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="zh_CN">
@@ -93,6 +93,18 @@
   .links a{text-decoration:none}
   .links span{color:var(--muted);font-size:12.5px;display:block;margin-top:-2px}
 
+  .dock{background:var(--bg-code);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 24px 60px -34px rgba(0,0,0,.95)}
+  .dock-bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--bg-soft)}
+  .dock-bar i{width:9px;height:9px;border-radius:50%;background:#2b3646}
+  .dock-bar span{font-family:var(--mono);font-size:12px;color:var(--muted);margin-left:8px}
+  video{display:block;width:100%;height:auto;background:#0d1017}
+  .shots{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
+  .shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--bg-code)}
+  .shot img{display:block;width:100%;height:auto}
+  .shot figcaption{font-size:12.5px;color:var(--muted);padding:9px 12px;border-top:1px solid var(--line)}
+  .shot figcaption b{color:var(--text);font-weight:600}
+  @media(max-width:760px){.shots{grid-template-columns:1fr}}
+
   footer{padding:36px 0 52px;border-top:1px solid var(--line)}
   .foot-inner{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:flex-start}
   .foot-meta{font-size:13px;color:var(--muted);line-height:2;margin-top:10px}
@@ -105,10 +117,11 @@
 
 <nav>
   <div class="wrap nav-inner">
-    <div class="brand"><span class="brand-mark"></span>loom <span class="nav-ver">0.5.4</span></div>
+    <div class="brand"><span class="brand-mark"></span>loom <span class="nav-ver">0.7.0</span></div>
     <div class="nav-links">
-      <a href="#release">本版发布</a>
-      <a href="#why">为什么是它</a>
+      <a href="#demo">真实终端</a>
+      <a href="#spec">一份 spec</a>
+      <a href="#why">架构</a>
       <a href="#plugins">插件</a>
       <a href="#contract">信封契约</a>
       <a href="#errors">错误语义</a>
@@ -120,18 +133,18 @@
 
 <header class="hero">
   <div class="wrap">
-    <div class="release"><span class="dot"></span>v0.5.4 已发布 · 2026-12-12</div>
-    <h1>一个二进制，<br>把 <em>12 种协议</em><span class="dim">说成同一种 JSON。</span></h1>
+    <div class="release"><span class="dot"></span>v0.7.0 · 2026-12-30</div>
+    <h1>一个二进制，<br>把 <em>13 个后端</em><span class="dim">说成同一种 JSON。</span></h1>
     <p class="sub">loom 是给 agent 用的协议 CLI：<b>薄 Go 宿主 + 子进程插件</b>。
-      宿主只做三件事——<b>发现插件 → 转发请求 → 输出信封</b>；DB、消息、文件、HTTP 的实现全部住在独立进程里。
-      Agent 只解析一种形状，只用 <code>exit_code</code> 与 <code>error.code</code> 决策。</p>
+      宿主只做三件事——<b>发现插件 → 转发请求 → 输出信封</b>；DB、消息、文件、HTTP、gRPC 的实现全部住在独立进程里。
+      一份 OpenAPI spec 就能长出一整棵命令树。<b>Agent 只解析一种形状</b>，只用 <code>exit_code</code> 与 <code>error.code</code> 决策。</p>
     <div class="cta">
-      <a class="btn primary" href="#release">看本版发布 ↓</a>
-      <a class="btn ghost" href="https://github.com/waylondev/loom/releases/tag/v0.5.4" target="_blank" rel="noopener">下载 0.5.4</a>
+      <a class="btn primary" href="#demo">看真实终端 ↓</a>
+      <a class="btn ghost" href="https://github.com/waylondev/loom/releases" target="_blank" rel="noopener">下载最新版</a>
       <a class="btn ghost" href="https://github.com/waylondev/loom" target="_blank" rel="noopener">源码</a>
     </div>
     <div class="badges">
-      <span>插件 <b>12 个</b></span>
+      <span>插件 <b>13 个</b></span>
       <span>宿主 <b>零协议库</b></span>
       <span>输出 <b>单行信封</b></span>
       <span>许可 <b>Apache-2.0</b></span>
@@ -142,45 +155,80 @@
   </div>
 </header>
 
-<section id="release">
+<section id="demo">
   <div class="wrap">
-    <h2>0.5.4 发布了什么</h2>
-    <p class="section-sub">本版宿主只有版本号变化（无行为改动）；真正落地的是三个"对账对出来的真实缺口"。</p>
+    <h2>真实终端实录</h2>
+    <p class="section-sub">这段是<b>真敲、真联网</b>的终端录像：pty 里的 bash + loom 二进制，对端是公开的 petstore3 与 httpbin。
+      输出逐字节来自进程 stdout，没有画界面、没有剪接假数据。</p>
+    <div class="dock">
+      <div class="dock-bar"><i></i><i></i><i></i><span>loom 0.7.0 · http:raw @ petstore3 + httpbin</span></div>
+      <video controls playsinline preload="none" poster="assets/demo/poster.webp">
+        <source src="assets/demo/loom-demo.mp4" type="video/mp4">
+        浏览器不支持内嵌视频，可直接打开 <a href="assets/demo/loom-demo.mp4">loom-demo.mp4</a>。
+      </video>
+    </div>
+    <div class="shots">
+      <figure class="shot">
+        <img src="assets/demo/01-help-tree.webp" alt="一份 OpenAPI spec 长出的命令树" loading="lazy">
+        <figcaption><b>一份 spec → 一棵命令树</b>　19 个 operation（含 http.get / http.send 两条内建能力）</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="assets/demo/03-real-call.webp" alt="真实调用 petstore3 拿到数据" loading="lazy">
+        <figcaption><b>真的发出去了</b>　find-pets-by-status 打 petstore3，返回 <code>["Lion 1","bella","rex"]</code></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="assets/demo/04-dry-run.webp" alt="dry-run 只计算请求不发网络" loading="lazy">
+        <figcaption><b><code>--dry-run</code> 只算不发</b>　给出 method 与最终 URL，凭据值一律 <code>***</code></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="assets/demo/06-fail-closed.webp" alt="缺必填参数立刻报 BAD_ARGUMENT" loading="lazy">
+        <figcaption><b>参数错立即拒</b>　exit 2 + <code>BAD_ARGUMENT</code>，信封自述可用 flag，不碰网络</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="spec">
+  <div class="wrap">
+    <h2>一份 spec，就是一个插件</h2>
+    <p class="section-sub">把 OpenAPI / Swagger 文档交给 <code>http</code> 插件的 <code>spec</code> 子命令，每个 operation 变成一条带 flag 的命令；
+      宿主全程不知道 HTTP 存在——它只是把命令树转发给插件。</p>
     <div class="grid3">
       <div class="card">
-        <div class="tag">MQTT 0.2.6 · ADR-103</div>
-        <h3>MQTT 能连自签与双向 TLS</h3>
-        <p>新增 <b>tls_ca / tls_cert / tls_key</b>。此前只有用户名密码，自签 broker 直接 <code>x509: unknown authority</code>。
-          三条 fail-closed：明文 broker 给了证书、证书只给一半、文件读不到——一律在连 broker 之前报 <b>BAD_ARGUMENT</b>。<b>不提供 skip-verify</b>。</p>
+        <div class="tag">规模 · 实测</div>
+        <h3>几百上千条也能挂得上</h3>
+        <p>petstore3 <b>19</b> 条、Jira 官方 swagger <b>632</b> 条、GitHub REST <b>1307</b> 条；
+          生成 0.9–1.5 s，挂载后 <code>--help</code> 约 1 s 列出，说明列直接来自 spec 的 summary。</p>
       </div>
       <div class="card">
-        <div class="tag">db 五驱动 · ADR-102</div>
-        <h3>db.schema 有了 1 MiB 上限</h3>
-        <p>251 张表的库原本一次吐 <b>1,101,913 B</b>，agent 一次吃光上下文。现在按 JSON 字节累计、按<b>整表</b>截断，
-          恒给 <code>truncated</code>；超限时 <code>warnings</code> 写明保留数 / 总数 / 下一步该用 <code>db.query</code>。</p>
+        <div class="tag">安全 · ADR-135</div>
+        <h3>先看请求，再决定发</h3>
+        <p><code>--dry-run</code> 只算不发：method、最终 URL、头名、body 字节数；凭据值写 <code>***</code>，
+          oauth2 的 token 换取与 Jenkins 的 CSRF crumb 也一并跳过，并自述跳过了什么。</p>
       </div>
       <div class="card">
-        <div class="tag">SDK · sdk/v0.3.1</div>
-        <h3>SDK 可作为 module 直接依赖</h3>
-        <p><code>require github.com/waylondev/loom/sdk v0.3.1</code> 就能写自己的驱动，<code>plugin init</code> 骨架默认就是这行。
-          协议握手号与 module 版本号是两套，各自有守卫。</p>
+        <div class="tag">契约 · fail-closed</div>
+        <h3>错在本地，不出网</h3>
+        <p>缺必填、拼错命令名、声明了未实现的 flag：一律 <code>exit 2</code> + <code>BAD_ARGUMENT</code>，
+          信封里给 <code>expected.flags</code> 与最近匹配，<b>不静默降级、不试探重发</b>。</p>
       </div>
     </div>
-    <p class="section-sub" style="margin:20px 0 0">顺手把验收钉进 CI：新增 <code>scripts/acceptance-schema-cap.sh</code> + job <code>e2e-schema-cap</code>，
-      每次合并重跑 300 表 × 101 列，断言截断点、信封字节、告警文案，以及对照组的 <code>truncated:false</code>。</p>
+<pre class="code" style="margin-top:22px"><span class="c"># 一条 spec 长出的命令，照抄可跑（对端是公开的 petstore3 / httpbin）</span>
+loom http find-pets-by-status --status available --instance pets
+loom http get-pet-by-id --dry-run --pet-id 7 --instance pets        <span class="c"># 只算不发</span>
+echo '{"name":"loom-dog"}' | loom http send --instance bin --method POST --path /anything --body -</pre>
   </div>
 </section>
 
 <section id="why">
   <div class="wrap">
     <h2>为什么是它</h2>
-    <p class="section-sub">不是"又一个数据库 CLI"，而是一层<b>给 agent 的稳定契约</b>。</p>
     <div class="why">
       <div class="why-item">
         <div class="num">1</div>
         <div>
           <h3>一种信封，不是 N 种输出</h3>
-          <p>12 个插件的 stdout 都是同一组键：<code>ok / command / instance / plugin / result / warnings / error / metrics / exit_code</code>。
+          <p>13 个插件的 stdout 都是同一组键：<code>ok / command / instance / plugin / result / warnings / error / metrics / exit_code</code>。
              Agent 不必为每个系统写一套 parser，也不会因为换个后端就解析失败。</p>
         </div>
       </div>
@@ -214,7 +262,7 @@
 
 <section id="plugins">
   <div class="wrap">
-    <h2>12 个插件，全部是真实客户端</h2>
+    <h2>13 个插件，全部是真实客户端</h2>
     <p class="section-sub">生产路径没有"替代后端"：不自起内存 Redis 冒充 Redis，也不先落本地再"以后同步"。</p>
     <div class="chips">
       <span class="chip"><b>SQLite</b><span>db-file</span></span>
@@ -226,12 +274,13 @@
       <span class="chip"><b>Kafka</b><span>mq-kafka</span></span>
       <span class="chip"><b>MQTT</b><span>mq-mqtt</span></span>
       <span class="chip"><b>SFTP</b><span>file-sftp</span></span>
-      <span class="chip"><b>HTTP / REST</b><span>http</span></span>
+      <span class="chip"><b>HTTP / REST + OpenAPI</b><span>http</span></span>
+      <span class="chip"><b>gRPC</b><span>grpc</span></span>
       <span class="chip"><b>Echo</b><span>链路自检</span></span>
       <span class="chip"><b>Cache</b><span>扩展模型实证</span></span>
     </div>
 <pre class="code" style="margin-top:22px"><span class="c"># 从零到一条真实查询</span>
-tar -xzf loom-0.5.4-linux-amd64.tar.gz &amp;&amp; sudo install loom /usr/local/bin/loom
+tar -xzf loom-0.7.0-linux-amd64.tar.gz &amp;&amp; sudo install loom /usr/local/bin/loom
 loom init                                        <span class="c"># 生成 $LOOM_HOME/config.yaml + plugins/</span>
 loom version &amp;&amp; loom status
 loom db query -i app --sql <span class="s">"SELECT id, name FROM users LIMIT 3"</span></pre>
@@ -273,18 +322,12 @@ loom db query -i app --sql <span class="s">"SELECT id, name FROM users LIMIT 3"<
 
 <section id="download">
   <div class="wrap">
-    <h2>下载 0.5.4</h2>
-    <p class="section-sub">release 包内含宿主 + 全部 12 个第一方插件；宿主自身不含任何协议实现，附 <code>SHA256SUMS.txt</code>。</p>
-    <div class="dl">
-      <div class="dl-item"><b>linux-amd64</b><span>75.9 MB</span></div>
-      <div class="dl-item"><b>linux-arm64</b><span>68.6 MB</span></div>
-      <div class="dl-item"><b>darwin-arm64</b><span>71.6 MB</span></div>
-      <div class="dl-item"><b>darwin-amd64</b><span>77.3 MB</span></div>
-      <div class="dl-item"><b>windows-amd64</b><span>77.8 MB</span></div>
-      <div class="dl-item"><b>SHA256SUMS.txt</b><span>校验和</span></div>
-    </div>
-    <div class="cta" style="margin-top:22px">
-      <a class="btn primary" href="https://github.com/waylondev/loom/releases/tag/v0.5.4" target="_blank" rel="noopener">去 Releases 下载 →</a>
+    <h2>下载</h2>
+    <p class="section-sub">release 包内含宿主 + 全部 13 个第一方插件；宿主自身不含任何协议实现，附 <code>SHA256SUMS.txt</code>。
+      Linux / macOS / Windows 各架构都在同一个 release 里。</p>
+    <div class="cta" style="margin-top:6px">
+      <a class="btn primary" href="https://github.com/waylondev/loom/releases" target="_blank" rel="noopener">去 Releases 下载 →</a>
+      <a class="btn ghost" href="https://github.com/waylondev/loom/blob/main/docs/11-getting-started.md" target="_blank" rel="noopener">安装与配置</a>
     </div>
   </div>
 </section>
@@ -310,7 +353,7 @@ loom db query -i app --sql <span class="s">"SELECT id, name FROM users LIMIT 3"<
   <div class="wrap foot-inner">
     <div>
       <div class="brand"><span class="brand-mark"></span>loom</div>
-      <div class="foot-meta"><b>Apache-2.0</b> 开源 · 版本 <b>0.5.4</b> · 宿主零协议库<br>
+      <div class="foot-meta"><b>Apache-2.0</b> 开源 · 版本 <b>0.7.0</b> · 宿主零协议库<br>
         薄宿主 + 子进程插件 · 单一 JSON 信封 · 错误原文透传</div>
     </div>
     <div class="foot-links">
