@@ -4185,10 +4185,23 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
 | 整份后端验收（`PG_DSN=postgres://loom:loompass@127.0.0.1:5433/postgres?sslmode=disable bash scripts/acceptance-backend.sh postgres`） | **29 PASS / 0 FAIL**（2 SKIP 是本机没建低权限/错口令账号，非本节内容）；7.9–7.12 四格全过——自检真连、config 只有 `file:` 引用、登录后免参数查询、明文口令有警告 |
 | CI 门禁（`acceptance-backend.sh` §7.9–7.12，真 PG/MySQL/Redis 容器） | 从真实 DSN 用 `sed` 拆出"不带口令的 URL"与"口令"，照用户场景登录 → 自检真连、config 只有引用、登录后免参数查询、明文口令有警告；DSN 本来就没口令时如实 `SKIP`；CI 的 Redis 没设 `requirepass`、没有口令可分离，那一格记 **N/A**（设计上不存在，不是条件没给） |
 
+### 8.110.1 Redis 的分离式凭据（真 `requirepass`，2026-12-30，云主机）
+
+本机没有系统 `redis-server`，但 `pip install redislite` 自带一份**真 Redis 6.2.14 二进制**，
+于是这一格从"只有单测"变成了真读数：`redis-server --port 6391 --requirepass loompass`。
+
+| 用例 | 读数 |
+|---|---|
+| `printf 'loompass' \| loom login rd --plugin db:redis --set dsn='redis://127.0.0.1:6391/0' --secret password --secret-store file --probe db.query --probe-arg sql=PING` | `ok:true`；`connect:{ok:true,ms:31}`；`probe:{ok:true,ms:31}`；`config_keys:["dsn"]`（**口令不在 DSN 里**）；`next:"loom db query -i rd --sql <sql>"` |
+| 紧随 `loom db query -i rd --sql PING` | `ok:true`，`rows:[["PONG"]]`，**22 ms**，不带任何参数 |
+| 同一实例**不给口令** | `CONNECT_FAILED`，`NOAUTH Authentication required.`——说明服务端真的在要口令 |
+| 同一写法**给错口令** | `CONNECT_FAILED`，`WRONGPASS invalid username-password pair or user is disabled.` |
+
+- **CI 侧仍是 N/A**：CI 的 `redis:7` service 没设 `requirepass`，`REDIS_DSN` 里没有口令可分离，
+  那一格照实记 `N/A`（不是 PASS）；这里的三条读数就是它的替代证据。
 - **缺口（如实记）**：
-  - Redis 的分离式凭据只有单测覆盖：本机没有 `redis-server` 可执行文件（只有 Python `fakeredis`，
-    它不校验 `AUTH`，验了也是假绿），CI 的 `REDIS_DSN` 又不带口令 → 那一格走 `SKIP`。要真验需一个
-    开了 `requirepass` 的实例。
-  - MySQL 同理：本机 `mysqld` 未起，只有单测；CI 的 `MYSQL_DSN` 带口令，§7.9 会在容器上真验。
+  - MySQL 的分离式凭据：本机 `mysqld` 未起，只有单测；CI 的 `MYSQL_DSN` 带口令，§7.9 已在容器上真验通过。
+  - `redislite` 是 Python 包附带的二进制，不是系统包：上面的读数只证明"驱动 + 凭据 + 真 Redis 的
+    `AUTH` 三者能对上"，不证明任何部署形态。
   - `user` 的"DSN 里有没有"按 DSN 自身判断（URI userinfo / keyword `user=`）。MySQL 的 DSN 是
     `user:pass@tcp(...)` 形态，由 `ParseDSN` 给出 `User` 是否为空，语义一致。
