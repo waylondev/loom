@@ -11,6 +11,15 @@ printf '%s' "$PGPASS" | loom login pg1 --plugin db:postgres \
 loom db query -i pg1 --sql 'select 1'      # 之后所有调用复用
 ```
 
+一份 OpenAPI/Swagger spec 也走同一条命令（`--capabilities` 装声明、`--attach` 拷 spec 文件）：
+
+```bash
+loom-plugin-http-raw spec --file api.json --yaml > caps.yaml   # stderr 会给出 spec_sha256
+loom login myapi --plugin http:raw --set base_url=https://api.example.com \
+  --capabilities caps.yaml --attach spec=api.json
+loom http list-pets -i myapi --dry-run
+```
+
 `--set` 的键就是下面各节的 `config:` 键（哪个键叫 `dsn`、`brokers` 是驱动的事，宿主原样透传）；
 `--secret <name>` 的值从 stdin 读，默认进系统钥匙串，服务器/容器上没有 Secret Service 时加
 `--secret-store file`（0600 文件）。已存在的实例要覆盖才加 `--force`。

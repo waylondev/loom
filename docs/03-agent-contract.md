@@ -492,8 +492,12 @@ loom db query -i prod-pg --sql 'select 1'        # 之后所有调用复用这�
   （默认钥匙串 `keyring:<id>-<name>`，或 `--secret-store file` 落 `<home>/secrets/` 0600）、
   做一次连接自检（插件 `Connect`；`--probe <capability>` 再真实调一次）。
 - **密钥只从 stdin 读**：永不走 argv。`result.credentials[].bytes` 报长度供核对，信封里没有明文。
-- **回一条 next**：`result.next` 是从驱动 manifest 里挑的第一条**读**能力拼成的命令（必填入参补成
-  `--flag <占位>`），可以照着直接跑。
+- **回一条 next**：`result.next` 优先取**本实例能力声明**里的第一条读能力（`write:true` 的不选），
+  退化到驱动 manifest 的第一条读能力；必填入参补成 `--flag <占位>`，可以照着直接跑。
+- **spec 派生实例**：`--capabilities <声明文件>` 拷进 `<home>/caps/<id>.yaml` 并写
+  `capabilities_file: caps/<id>.yaml`（实例**同级键**，不是 `config:` 里的键）；
+  `--attach key=<文件>`（如 `spec=/path/api.json`）把文件拷进 `<home>/files/` 并写 `config.<key>`
+  为拷贝后的路径。两者都在写盘前校验，冲突（`--set` 与 `--attach` 同键）→ `BAD_ARGUMENT/2`。
 - **幂等**：实例已存在 → `BAD_ARGUMENT/2`（提示换名或 `--force`）；`--force` 才覆盖，且不产生第二条。
 - **自检失败 ≠ 没登录**：实例与密钥已落地，失败信封的 `error.expected` 带
   `{"written":true,"config_path":…,"instance":…}`——修凭据后直接调用即可，不必重登录。

@@ -114,5 +114,38 @@ mkdir -p "$WORK/home5/plugins"
 assert "7.3 缺插件时 --no-probe 仍写声明并给 warning" 0 '"warnings":["' -- \
   "$BIN" --home "$WORK/home5" login nopl --plugin db:file --set dsn=/tmp/x.db --no-probe
 
+# ---------- 8. spec 派生实例：声明文件 + spec 文件一起接上 ----------
+section "8. 一份 spec 接入（--capabilities / --attach）"
+H6="$WORK/home6"; mkdir -p "$H6/plugins"
+cp "$PLUGDIR/loom-plugin-echo-echo$EXT" "$H6/plugins/"
+cat > "$WORK/caps.yaml" <<'EOF2'
+capabilities:
+  echo.hi:
+    description: 打个招呼
+    input:
+      properties:
+        name: {type: string}
+      required: [name]
+      type: object
+  echo.drop:
+    write: true
+    input: {properties: {}, type: object}
+EOF2
+printf 'openapi: 3.0.0\n' > "$WORK/api.yaml"
+assert "8.1 声明文件与 spec 一起接上" 0 '"capabilities_file":"caps/spec1.yaml"' -- \
+  "$BIN" --home "$H6" login spec1 --plugin echo:echo --set base_url=http://127.0.0.1:1 \
+  --attach spec="$WORK/api.yaml" --capabilities "$WORK/caps.yaml" --no-probe
+[[ -f "$H6/caps/spec1.yaml" ]] && ok "8.2 声明已拷进 loom 主目录" "" || bad "8.2 声明已拷进 loom 主目录" ""
+[[ -f "$H6/files/spec1-spec.yaml" ]] && ok "8.3 attach 文件已拷进 loom 主目录" "" || bad "8.3 attach 文件已拷进 loom 主目录" ""
+grep -q 'capabilities_file: caps/spec1.yaml' "$H6/config.yaml" && ok "8.4 capabilities_file 是实例同级键（不是 config 里的键）" "" || bad "8.4 capabilities_file 位置" "$(cat "$H6/config.yaml")"
+assert "8.5 next 指向第一条读业务命令（不是兜底命令）" 0 '"next":"loom echo hi -i spec2 --name <name>"' -- \
+  "$BIN" --home "$H6" login spec2 --plugin echo:echo --set base_url=http://127.0.0.1:1 \
+  --attach spec="$WORK/api.yaml" --capabilities "$WORK/caps.yaml" --no-probe
+assert "8.6 派生能力进了命令树" 0 'echo.hi' -- "$BIN" --home "$H6" schema --filter echo.hi
+assert "8.7 --set 与 --attach 争同一个键 → exit 2" 2 '"code":"BAD_ARGUMENT"' -- \
+  "$BIN" --home "$H6" login bad1 --plugin echo:echo --set spec=/tmp/a --attach spec="$WORK/api.yaml" --no-probe
+assert "8.8 不存在的 attach 文件 → exit 2" 2 '"code":"BAD_ARGUMENT"' -- \
+  "$BIN" --home "$H6" login bad2 --plugin echo:echo --attach spec=/nope.yaml --no-probe
+
 lib_summary "login（ADR-141）" ""
 [[ $fail -eq 0 ]] || exit 1

@@ -103,7 +103,12 @@
   （失败时原文件一字节不动）；同名默认不动、`--force` 才覆盖；自检失败用 `expected.written:true`
   交代"配置已写"，别让 agent 退回重登录；写不进钥匙串 → `SERVICE_NOT_AVAILABLE/4` + 指 `file:`，
   不自动降级。实测：SQLite 实例 `login` 后紧跟 `db query` 直接出 `[[42]]`（19 ms），config 235 B/0600。
-  证据进了 CI：新增 job `e2e-login`（宿主 + echo 驱动，零外部依赖），**34 PASS / 0 FAIL**（09 §8.109）。
+  同一条命令也覆盖 **spec 派生实例**：`--capabilities <声明文件>` 拷进 `<home>/caps/<id>.yaml` 并写
+  `capabilities_file`（**实例同级键**，写进 `config:` 里不生效也不报错，是本仓库踩过的坑）、
+  `--attach spec=<spec 文件>` 把 spec 拷进 `<home>/files/` 并让 `config.spec` 指向拷贝后的路径；
+  `next` 随之升级为"第一条**读**业务命令"（`write:true` 的不选），实测 petstore 15 个能力挂上后
+  `loom http list-pets --dry-run` 直接算出 `GET /pets`。
+  证据进了 CI：新增 job `e2e-login`（宿主 + echo 驱动，零外部依赖），**42 PASS / 0 FAIL**（09 §8.109）。
 - **门禁**：`scripts/acceptance-http.sh` 18 → **24 条断言**（新增 5B.1–5B.6：multipart 文本段+文件段
   经真实宿主与真实对端、urlencoded 字典序与转义、两条互斥 fail-closed、文件不存在、dry-run 对账）；
   `plugins/http` 0.7.0 → **0.8.0**。

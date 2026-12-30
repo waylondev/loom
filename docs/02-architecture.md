@@ -3529,8 +3529,17 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
      `config` 里只留 `keyring:`/`file:` 引用；
   3. **自检**：拉起插件做一次 `Connect`（插件自己的握手，宿主不解释协议），
      `--probe <capability> [--probe-arg k=v]` 再补一次**真实能力调用**——"能连"与"能查"是两件事；
-  4. **回下一步**：从驱动 manifest 里挑第一条**读**能力，拼成 `loom <kind> <cap> -i <id>`（必填入参
-     补成 `--flag <占位>`），让"登录完该敲什么"不必再问一次。
+  4. **回下一步**：优先从**本实例的能力声明**里挑第一条**读**能力（`write:true` 的不选），
+     退化到驱动 manifest 的第一条读能力，拼成 `loom <kind> <cap> -i <id>`（必填入参补成
+     `--flag <占位>`），让"登录完该敲什么"不必再问一次。
+  - `--capabilities <文件>`：spec 派生的能力声明（`spec --file --yaml` 的产物）拷进
+    `<home>/caps/<id>.yaml`，实例里写 `capabilities_file: caps/<id>.yaml`。这一条**替掉的是本仓库
+    踩过的坑**——`capabilities_file` 是实例的**同级键**，写进 `config:` 里不生效也不报错（只显示
+    内建能力，人要对着"我明明声明了"查很久）。
+  - `--attach key=<文件>`：把实例要读的外部文件（OpenAPI spec、schema、证书…）拷进
+    `<home>/files/<id>-<key><ext>`，config 里写拷贝后的路径。键名由调用方给（`spec`、`schema`…），
+    宿主不认识它的语义——因此这仍是"把文件送到驱动手里"，不是宿主在替用户拼协议参数。
+    写绝对路径指向用户工程目录时，那个目录一被搬走实例就悄悄失效；拷进 `--home` 才会跟着走。
 - **口径**：
   - 密钥永不走 argv（会进 shell history / `ps` / agent 日志），信封里报 `bytes` 而不是值——
     "贴对了吗"这件事用长度就能回答，够用且不泄漏。
@@ -3559,7 +3568,7 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **代价**：`internal/config` 从此有**写入**面（`UpsertInstance`），`internal/credentials` 有**写入**面
   （`Write`）。两者都只对"声明/密钥"这两类**用户私有数据**负责，不进运行时路径：
   调用链仍然只读（Resolve）——写入失败不会让已经能用的实例变得不能用。
-- **验收**：`internal/config/write_test.go` 六格（新建/注释保留/同名替换/数组归一/坏文件不动/100% 0600）、
+- **验收**：`internal/config/write_test.go` 七格（新建/注释保留/同名替换/数组归一/坏文件不动/100% 0600）、
   `internal/credentials/credentials_write_test.go` 五格（0600 与父目录 0700、空行值拒绝、symlink 拒绝、
   env: 拒绝、钥匙串服务名与失败提示）、`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏、
   幂等/覆盖、参数面、自检失败仍交代落地、缺插件仍写声明）；CI 门禁 `e2e-login` 34 条断言；

@@ -22,6 +22,9 @@ type InstanceSpec struct {
 	Config      map[string]any
 	Credentials map[string]string
 	Root        string
+	// CapabilitiesFile 是**生成物**的引用（ADR-125）：spec 派生出来的能力声明
+	// 放独立文件，config 里只留这一行，用户手写的 config 就不会被生成器重写。
+	CapabilitiesFile string
 }
 
 // UpsertInstance 把一条实例写进 config 文件，返回 (created, replaced, err)。
@@ -214,6 +217,9 @@ func instanceNode(spec InstanceSpec) *yaml.Node {
 			cfg.Content = append(cfg.Content, scalar(k), v)
 		}
 		m.Content = append(m.Content, scalar("config"), cfg)
+	}
+	if spec.CapabilitiesFile != "" {
+		m.Content = append(m.Content, scalar("capabilities_file"), scalar(spec.CapabilitiesFile))
 	}
 	if len(spec.Credentials) > 0 {
 		cred := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}

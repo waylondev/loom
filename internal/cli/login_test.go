@@ -243,3 +243,95 @@ func TestLoginWithoutPluginStillWritesConfig(t *testing.T) {
 		t.Errorf("--set 没有落进 instance.config: %+v", f.Instances[0])
 	}
 }
+
+// spec 派生实例：一条命令把"声明文件 + spec 文件 + 配置"全接上，下一条命令就直接是业务命令。
+func TestLoginInstallsCapabilitiesAndAttachesSpec(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+
+	caps := `capabilities:
+  echo.hi:
+    description: 打个招呼
+    input:
+      properties:
+        name: {type: string}
+      required: [name]
+      type: object
+  echo.drop:
+    write: true
+    input: {properties: {}, type: object}
+`
+	capsPath := filepath.Join(home, "caps-src.yaml")
+	if err := os.WriteFile(capsPath, []byte(caps), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specPath := filepath.Join(home, "api.yaml")
+	if err := os.WriteFile(specPath, []byte("openapi: 3.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := runCLIStdin("", "--home", home, "login", "spec1", "--plugin", "echo:echo",
+		"--set", "base_url=http://127.0.0.1:1", "--attach", "spec="+specPath,
+		"--capabilities", capsPath, "--no-probe")
+	if code != 0 {
+		t.Fatalf("login 失败(%d): %s", code, out)
+	}
+	res := loginResultOf(t, out)
+
+	// 声明被拷进 loom 主目录，config 里是相对引用（config 与 caps/ 一起搬）
+	if res["capabilities_file"] != "caps/spec1.yaml" {
+		t.Errorf("capabilities_file=%v", res["capabilities_file"])
+	}
+	if _, err := os.Stat(filepath.Join(home, "caps", "spec1.yaml")); err != nil {
+		t.Errorf("声明文件没拷进来: %v", err)
+	}
+	// attach：文件拷进 files/，config 只留拷贝后的路径
+	wantSpec := filepath.Join(home, "files", "spec1-spec.yaml")
+	if _, err := os.Stat(wantSpec); err != nil {
+		t.Fatalf("attach 文件没拷进来: %v", err)
+	}
+	f, err := config.Load(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	inst := f.Instances[0]
+	if inst.CapabilitiesFile != "caps/spec1.yaml" {
+		t.Errorf("capabilities_file 必须是实例的同级键: %+v", inst)
+	}
+	if inst.Config["spec"] != wantSpec {
+		t.Errorf("config.spec=%v (want %v)", inst.Config["spec"], wantSpec)
+	}
+	// 声明确实生效：能力进了命令树
+	if _, ok := inst.Capabilities["echo.hi"]; !ok {
+		t.Errorf("声明没有被加载: %+v", inst.Capabilities)
+	}
+	// next 优先给业务命令（读），不给写能力、也不给兜底 http.get
+	if next, _ := res["next"].(string); !strings.Contains(next, "hi") || strings.Contains(next, "drop") {
+		t.Errorf("next 应指向第一条读业务命令: %q", next)
+	}
+	if next, _ := res["next"].(string); !strings.Contains(next, "--name <name>") {
+		t.Errorf("必填入参应补成占位: %q", next)
+	}
+}
+
+// --attach 与 --set 争同一个键 → 报错（谁是事实源不能靠猜）。
+func TestLoginRejectsAttachSetConflict(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	specPath := filepath.Join(home, "api.yaml")
+	_ = os.WriteFile(specPath, []byte("x: 1\n"), 0o600)
+	out, code := runCLIStdin("", "--home", home, "login", "c1", "--plugin", "echo:echo",
+		"--set", "spec=/tmp/a", "--attach", "spec="+specPath, "--no-probe")
+	if code != 2 || !strings.Contains(out, "BAD_ARGUMENT") {
+		t.Fatalf("同一键被两处指定应 exit 2: %d %s", code, out)
+	}
+	// attach 的文件不存在 → 也在写盘前失败
+	out, code = runCLIStdin("", "--home", home, "login", "c2", "--plugin", "echo:echo",
+		"--attach", "spec=/nonexistent/x.yaml", "--no-probe")
+	if code != 2 {
+		t.Fatalf("不存在的 attach 文件应 exit 2: %d %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config.yaml")); !os.IsNotExist(err) {
+		t.Error("失败路径不应写出 config")
+	}
+}

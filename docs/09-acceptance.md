@@ -4138,8 +4138,16 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   credentials_write_test.go` 五格（0600 与父目录 0700、空值与含换行拒绝、symlink 拒绝、`env:` 拒绝、
   钥匙串服务名与写失败提示）；`internal/cli/login_test.go` 六格（登录后立刻可用、密钥不泄漏且 `bytes`
   正确、幂等与 `--force`、参数面、自检失败仍交代落地、缺插件时 `--no-probe` 仍写声明并给 warning）。
+- **spec 派生实例（`--capabilities` + `--attach`，真 `http:raw` + 官方 petstore）**：
+  `spec --file petstore.yaml --yaml` 生成声明（15 个能力）→ `login petstore2 --plugin http:raw
+  --set base_url=http://127.0.0.1:1 --attach spec=<petstore 路径> --capabilities <声明>` →
+  `capabilities_file:"caps/petstore2.yaml"`、`config.spec=/tmp/caps2/files/petstore2-spec.yaml`、
+  紧随的 `loom http list-pets -i petstore2 --dry-run` 直接算出 `GET /pets`（不发网络）、
+  `loom schema --filter pet` → `capabilities_total:15 / matched_total:4`。这条链路此前要三步
+  （生成声明、手写 `capabilities_file`、把 spec 路径塞进 `config:`），而"`capabilities_file` 写在
+  `config:` 里不报错但不生效"是本仓库踩过的坑（ADR-141）。
 - **CI 门禁**：新增 job `e2e-login`（`scripts/acceptance-login.sh`，宿主 + echo 驱动，零外部依赖、
-  零 cgo、任何 runner 可跑）——**34 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
+  零 cgo、任何 runner 可跑）——**42 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
   `next` 可执行、密钥 0600 且信封无明文、`config show` 仍遮蔽、幂等与 `--force`、注释/权限/邻居保留、
   数组归一、参数面六格、自检失败 `expected.written:true`、缺插件仍写声明。
 - **缺口（如实记）**：

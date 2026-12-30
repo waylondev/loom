@@ -71,6 +71,15 @@ loom db query -i prod-pg --sql 'select 1'     # 不再给连接参数
 密钥只从标准输入读（不走 argv、不回显），默认进系统钥匙串，`--secret-store file` 时落 0600 文件；
 `--probe db.query --probe-arg sql='select 1'` 可在登录时就真查一次。手写 config 的注释与顺序不动。
 
+一份 spec 接入一个 HTTP API 也是同一条命令：
+
+```bash
+loom-plugin-http-raw spec --file api.json --yaml > caps.yaml   # 生成声明（stderr 给出 spec_sha256）
+loom login myapi --plugin http:raw --set base_url=https://api.example.com \
+  --attach spec=api.json --capabilities caps.yaml               # 拷进 --home 并在实例里留引用
+loom http list-pets -i myapi --dry-run                          # 业务命令已经长出来
+```
+
 也可以直接手写实例（`$LOOM_HOME/config.yaml`，规范形态是 `kind:driver`）：
 
 ```yaml

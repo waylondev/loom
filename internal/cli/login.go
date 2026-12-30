@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/waylondev/loom/internal/config"
+	"gopkg.in/yaml.v3"
+
 	"github.com/waylondev/loom/internal/credentials"
 	"github.com/waylondev/loom/internal/envelope"
 	"github.com/waylondev/loom/internal/registry"
@@ -47,6 +50,8 @@ func newLoginCmd() *cobra.Command {
 		probeCap   string
 		probeArgs  []string
 		rootFlag   string
+		capsFlag   string
+		attaches   []string
 	)
 	c := &cobra.Command{
 		Use:   "login <id>",
@@ -102,6 +107,30 @@ func newLoginCmd() *cobra.Command {
 				fail("BAD_ARGUMENT", aerr.Error(), envelope.ExitBadArgs,
 					"--set k=v 可重复；值原样写进 instance.config（数组/嵌套请登录后手工编辑 config）", nil)
 				return nil
+			}
+			// --attach key=<本地文件>：把"这份实例要读的文件"（OpenAPI spec、证书、schema…）
+			// 拷进 loom 主目录，config 里写拷贝后的路径。键名由调用方给，宿主不认识它的语义。
+			if len(attaches) > 0 {
+				for _, raw := range attaches {
+					k, src, ok := strings.Cut(raw, "=")
+					k, src = strings.TrimSpace(k), strings.TrimSpace(src)
+					if !ok || k == "" || src == "" {
+						fail("BAD_ARGUMENT", fmt.Sprintf("--attach %q 不是 key=<文件路径> 形态", raw), envelope.ExitBadArgs,
+							"例：--attach spec=/path/api.json（键名就是驱动读的那个 config 键）", nil)
+						return nil
+					}
+					if _, dup := cfgVals[k]; dup {
+						fail("BAD_ARGUMENT", fmt.Sprintf("--set 与 --attach 同时给了 %q（谁是事实源不能靠猜）", k), envelope.ExitBadArgs, "", nil)
+						return nil
+					}
+					dst, aerr := attachFile(env.home, id, k, src)
+					if aerr != nil {
+						fail("BAD_ARGUMENT", "attach 失败: "+aerr.Error(), envelope.ExitBadArgs,
+							"文件必须存在且可读；拷进 loom 主目录后 config 只留拷贝后的路径", nil)
+						return nil
+					}
+					cfgVals[k] = dst
+				}
 			}
 			creds, cvErr, cvCode := parseCredRefs(credRefs)
 			if cvCode != "" {
@@ -172,9 +201,24 @@ func newLoginCmd() *cobra.Command {
 			}
 			sort.Slice(credViews, func(i, j int) bool { return credViews[i].Name < credViews[j].Name })
 
+			// 3.5) spec 派生的能力声明：拷进 loom 主目录，config 里只留一行引用。
+			//      这一步替掉的是本仓库踩过的坑——`capabilities_file:` 是实例的**同级键**，
+			//      写进 `config:` 里不生效（只显示内建能力，而且不报错）。
+			capsRef := ""
+			if capsFlag != "" {
+				rel, cerr := installCapabilitiesFile(env.home, env.cfgPath, id, capsFlag)
+				if cerr != nil {
+					fail("BAD_ARGUMENT", "capabilities 安装失败: "+cerr.Error(), envelope.ExitBadArgs,
+						"传的是 `spec --file <文档>` 生成的声明文件（含 capabilities:），登录会把它拷到 loom 主目录并在实例里留一行引用", nil)
+					return nil
+				}
+				capsRef = rel
+			}
+
 			// 4) 声明落地（保留注释/顺序；写入前自检可读回）。
 			created, replaced, werr := config.UpsertInstance(env.cfgPath, config.InstanceSpec{
-				ID: id, Plugin: pluginFlag, Config: cfgVals, Credentials: creds, Root: rootFlag,
+				ID: id, Plugin: pluginFlag, Config: cfgVals, Credentials: creds,
+				Root: rootFlag, CapabilitiesFile: capsRef,
 			})
 			if werr != nil {
 				fail("CONFIG_INVALID", "实例声明写入失败: "+werr.Error(), envelope.ExitBadArgs,
@@ -189,6 +233,7 @@ func newLoginCmd() *cobra.Command {
 				ConfigCreated:  created,
 				ConfigReplaced: replaced,
 				ConfigKeys:     sortedCopy(cfgVals),
+				Capabilities:   capsRef,
 				Credentials:    credViews,
 			}
 
@@ -215,9 +260,17 @@ func newLoginCmd() *cobra.Command {
 				res.Connect = &pv
 			}
 
-			// 6) 下一步：从驱动 manifest 里挑一条**读**能力，拼一条真能跑的命令。
-			//    这一步是数据驱动（manifest 自述），不是宿主在猜协议。
-			if next, nerr := nextCommandFor(kind, driver, id, env.pluginDir); nerr == nil {
+			// 6) 下一步：优先挑**本实例声明的**读能力（spec 派生的业务命令才是用户要的，
+			//    `http.get` 只是兜底），再退化到驱动 manifest 的第一条读能力。
+			//    两步都是数据驱动（声明/自述），不是宿主在猜协议。
+			next, nerr := "", error(nil)
+			if capsRef != "" {
+				next, nerr = nextFromCapabilities(env.cfgPath, capsRef, kind, id)
+			}
+			if next == "" {
+				next, nerr = nextCommandFor(kind, driver, id, env.pluginDir)
+			}
+			if nerr == nil {
 				res.Next = next
 			} else {
 				warnings = append(warnings, "next hint unavailable: "+nerr.Error())
@@ -235,6 +288,8 @@ func newLoginCmd() *cobra.Command {
 	c.Flags().StringArrayVar(&secrets, "secret", nil, "从标准输入读取的密钥名（最多一个；写入钥匙串或 0600 文件）")
 	c.Flags().StringVar(&storeFlag, "secret-store", "keyring", "密钥存放位置：keyring（默认）或 file")
 	c.Flags().StringVar(&rootFlag, "root", "", "file 类实例的工作根（声明式边界，05 §2）")
+	c.Flags().StringArrayVar(&attaches, "attach", nil, "把实例要读的文件拷进 loom 主目录并写进 config：key=<文件路径>（可重复，如 spec=/path/api.json）")
+	c.Flags().StringVar(&capsFlag, "capabilities", "", "能力声明文件（`spec --file` 的产物）：拷进 loom 主目录并在实例里留引用（ADR-125）")
 	c.Flags().BoolVar(&force, "force", false, "实例已存在时覆盖它")
 	c.Flags().BoolVar(&noProbe, "no-probe", false, "跳过连接自检（只写声明与密钥）")
 	c.Flags().StringVar(&probeCap, "probe", "", "自检时额外调用的能力名（如 db.query）；不给则只建连")
@@ -251,6 +306,7 @@ type loginResult struct {
 	ConfigCreated  bool            `json:"config_created"`
 	ConfigReplaced bool            `json:"config_replaced"`
 	ConfigKeys     []string        `json:"config_keys"`
+	Capabilities   string          `json:"capabilities_file,omitempty"`
 	Credentials    []loginCredView `json:"credentials"`
 	Connect        *loginProbeView `json:"connect,omitempty"`
 	Probe          *loginProbeView `json:"probe,omitempty"`
@@ -415,6 +471,117 @@ func (s *session) connectOnly() error {
 		cl.Kill()
 	}()
 	return cl.RPC().Connect(ctx, s.instance, connCfg)
+}
+
+// nextFromCapabilities 从本实例的能力声明里挑第一条读能力，拼成一条能跑的命令。
+//
+// 有 spec 的实例，用户要的是"业务命令"（`http.list-pets`），不是兜底的 `http.get`；
+// 而"哪条是读"就写在声明里（`write: true`），不用宿主去猜名字后缀。
+func nextFromCapabilities(cfgPath, capsRef, kind, instance string) (string, error) {
+	p := capsRef
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(filepath.Dir(cfgPath), filepath.FromSlash(p))
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Capabilities map[string]config.CapabilityDecl `yaml:"capabilities"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(doc.Capabilities))
+	for name, decl := range doc.Capabilities {
+		if decl.Write {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return "", errors.New("声明里没有读能力")
+	}
+	sort.Strings(names)
+	leaf := flagName(strings.TrimPrefix(names[0], kind+"."))
+	path := "loom " + kind
+	if leaf != kind {
+		path += " " + leaf
+	}
+	cmd := path + " -i " + instance
+	for _, f := range requiredFlagsOf(doc.Capabilities[names[0]].Input) {
+		cmd += " " + f
+	}
+	return cmd, nil
+}
+
+// requiredFlagsOf 与 requiredFlags 同义，只是输入已经是解好的 map（声明文件路径）。
+func requiredFlagsOf(input map[string]any) []string {
+	if len(input) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil
+	}
+	return requiredFlags(raw)
+}
+
+// attachFile 把外部文件拷到 <home>/files/<id>-<key><ext>，返回绝对路径。
+//
+// 为什么拷：config 里写绝对路径指向用户的工程目录，那个目录一被移动/清理，实例就悄悄失效；
+// 拷进 loom 主目录意味着 `--home` 跟着走。也不做"路径不存在就留原样"的降级——第一次就用不了
+// 比第一次能跑、下次才炸要好查。
+func attachFile(home, id, key, src string) (string, error) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "files")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	name := id + "-" + key + filepath.Ext(src)
+	dst := filepath.Join(dir, name)
+	if err := os.WriteFile(dst, b, 0o644); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// installCapabilitiesFile 把生成的能力声明拷到 <home>/caps/<id>.yaml，返回相对 config 的引用路径。
+//
+// 为什么拷而不是原地引用：声明是**生成物**，与 config 同属一份材料；放进 loom 主目录意味着
+// `--home` 装到别处时整份配置跟着走，而不是留一个指回原工程目录的绝对路径（那份目录迟早会被删）。
+// 为什么不改用户原文件：生成器（`spec --file --yaml`）的产物是用户的，改它等于替用户决定。
+func installCapabilitiesFile(home, cfgPath, id, src string) (string, error) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Capabilities map[string]any `yaml:"capabilities"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return "", fmt.Errorf("%s 不是合法 YAML: %w", src, err)
+	}
+	if len(doc.Capabilities) == 0 {
+		return "", fmt.Errorf("%s 里没有 capabilities 声明（这不像 spec 生成物）", src)
+	}
+	dir := filepath.Join(home, "caps")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, id+".yaml")
+	if err := os.WriteFile(dst, b, 0o644); err != nil {
+		return "", err
+	}
+	// 引用写成相对 config 文件的路径：config 与 caps/ 一起搬，不依赖进程当前目录（ADR-125）。
+	rel, err := filepath.Rel(filepath.Dir(cfgPath), dst)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 // nextCommandFor 用驱动 manifest 的第一条读能力拼"接下来该敲什么"。
