@@ -176,6 +176,7 @@ assert "9.4 --instance 只查一个" 0 '"checked":1' -- "$BIN" --home "$H9" stat
 rm -f "$H9/plugins/loom-plugin-echo-echo$EXT"
 assert "9.5 连不上不让 status 失败（ok:true）" 0 '"ok":true' -- "$BIN" --home "$H9" status --check
 assert "9.6 unhealthy 计数与非零" 0 '"unhealthy":2' -- "$BIN" --home "$H9" status --check
+assert "9.5b 拼错 --instance → UNKNOWN_INSTANCE/2" 2 '"code":"UNKNOWN_INSTANCE"' -- "$BIN" --home "$H9" status --check --instance nosuch
 if "$BIN" --home "$H9" status --check | grep -q '个实例连不上'; then
   ok "9.7 warning 点名连不上的实例" ""
 else

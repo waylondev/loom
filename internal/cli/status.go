@@ -335,6 +335,28 @@ func newStatusCmd() *cobra.Command {
 			// 放在"静态状态已经算出来"之后：连接失败的实例仍要能看见它的 ready/error 判定，
 			// 否则"插件没问题、只是连不上"会被误读成"插件不可用"。
 			checked, unhealthy := 0, []string{}
+			if check && onlyInstance != "" && findInstance(cfg, onlyInstance) == nil {
+				// 拼错实例名不该得到"检查了 0 个"这种无声结果（与能力命令的 UNKNOWN_INSTANCE 同一口径）：
+				// agent 最需要的就是"这台机器上到底有哪些实例"。
+				ids := make([]string, 0, len(cfg.Instances))
+				for i := range cfg.Instances {
+					ids = append(ids, cfg.Instances[i].ID)
+				}
+				sort.Strings(ids)
+				env := envelope.FailFor("status", "UNKNOWN_INSTANCE",
+					fmt.Sprintf("instance %q not configured", onlyInstance), time.Since(start).Milliseconds())
+				if best, ok := nearestMatch(onlyInstance, ids); ok {
+					env = env.WithHint(
+						fmt.Sprintf("实例 %s 未配置；最接近的是 %s。可用实例清单见 expected.instances", onlyInstance, best),
+						map[string]any{"given": onlyInstance, "instance": best, "instances": ids})
+				} else {
+					env = env.WithHint(
+						fmt.Sprintf("实例 %s 未配置；可用实例清单见 expected.instances", onlyInstance),
+						map[string]any{"given": onlyInstance, "instances": ids})
+				}
+				envelope.Emit(env)
+				return nil
+			}
 			if check {
 				for _, inst := range cfg.Instances {
 					if onlyInstance != "" && inst.ID != onlyInstance {

@@ -3620,6 +3620,12 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
     理由与 03 §3（4xx/5xx 是数据）一致：这条命令问的是"现状是什么"，不是"帮我修好"。
   - **`--check` 之外一个进程都不许起**：裸 `status` 的行为与耗时保持原样（ADR-049 已拒绝"为对账而
     启动 12 个进程"），这一条由单测（`TestStatusStaticHasNoCheck`）与验收（9.1）双向守住。
+  - **`--timeout` 照旧约束它**（root 持久 flag，默认 30s、上限 300s）：慢网/挂起的对端由它截断，
+    报 `TIMEOUT`；`status` 自己不另立超时口径。
+  - **`--instance` 拼错给 `UNKNOWN_INSTANCE/2`**（与能力命令同一口径，带 `expected.instances` 清单）：
+    "检查了 0 个"是最糟的回答——它既不说"你写错了"，也不说"这里有哪些"。
+  - **插件引用就写坏的实例不参与连接**（`plugin: nonsense` 这类）：`parseRef` 失败时静态段已在条目上
+    写了 `state:"error"`，`--check` 不再为它起进程，`check_summary.checked` 因此只数"真的连过"的。
   - **默认串行**：一个实例一次握手，顺序与 `config` 里的顺序一致。并发会让"哪个实例把 `--timeout` 吃掉了"
     变得难解释，而 `status --check` 的目标读者主要不是"赶时间"，是"看清哪一条坏了"。
 - **为什么不是别的**：
@@ -3631,6 +3637,6 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
 - **代价**：`--check` 会真的花掉每个实例一次握手的时间（PG 本机 ~140 ms、Redis ~50 ms；
   远端/慢网可能到秒级，受 `--timeout` 约束）；凭据会被 `Resolve` 一次（与任何正常调用相同的审计路径，
   `audit` 里可查）。
-- **验收**：`internal/cli/status_check_test.go` 四格（裸 status 无 check 字段 / 健康实例 ok+ms+汇总 /
-  `--instance` 只查一个 / 拿掉插件二进制后 unhealthy=1 且带 code 与 warning）；
-  验收脚本 `scripts/acceptance-login.sh` §9（7 条断言，52 条总量）；真实读数见 09 §8.111。
+- **验收**：`internal/cli/status_check_test.go` 五格（裸 status 无 check 字段 / 健康实例 ok+ms+汇总 /
+  `--instance` 只查一个 / 拼错 `--instance` → `UNKNOWN_INSTANCE/2` + 清单 / 拿掉插件二进制后 unhealthy=1 且带 code 与 warning）；
+  验收脚本 `scripts/acceptance-login.sh` §9（8 条断言，53 条总量）；真实读数见 09 §8.111。

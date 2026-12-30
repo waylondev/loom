@@ -4149,7 +4149,7 @@ write / description / deprecated）」；同一份规则在 `capabilities_file` 
   （生成声明、手写 `capabilities_file`、把 spec 路径塞进 `config:`），而"`capabilities_file` 写在
   `config:` 里不报错但不生效"是本仓库踩过的坑（ADR-141）。
 - **CI 门禁**：新增 job `e2e-login`（`scripts/acceptance-login.sh`，宿主 + echo 驱动，零外部依赖、
-  零 cgo、任何 runner 可跑）——**52 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
+  零 cgo、任何 runner 可跑）——**53 PASS / 0 FAIL / 0 SKIP / 0 N/A**，覆盖：登录后立即可用、
   `next` 可执行、密钥 0600 且信封无明文、多密钥不串、同名重复在写盘前失败、`config show` 仍遮蔽、
   幂等与 `--force`、注释/权限/邻居保留、数组归一、参数面六格、自检失败 `expected.written:true`、
   缺插件仍写声明。
@@ -4227,13 +4227,17 @@ Redis（6391，`requirepass loompass`），另加一个**故意给错口令**的
 - **失败分类落在既有码里**：口令错是 `CONNECT_FAILED/5`（驱动把 SASL 失败报成连接失败），
   凭据引用坏是 `CREDENTIAL_NOT_FOUND/3`，插件二进制不见是 `PLUGIN_MISSING` 一类——
   `status --check` 不新造错误码词汇。
+- **拼错 `--instance` 不是"检查了 0 个"**：`status --check --instance pgpx` → `exit_code:2`、
+  `UNKNOWN_INSTANCE`、hint 指出最接近的 `pgp`、`expected.instances:["pgp"]`。
+- **`--timeout` 照旧生效**：`status` 不另立超时（root 持久 flag，默认 30s），挂起的对端由它截断成 `TIMEOUT`；
+  插件引用写坏（`plugin: nonsense`）的实例不参与连接，`checked` 只数真的连过的。
 - **`state` 与 `check` 并列**：上表第三行的 PG 实例 `state` 仍是 `ready`（插件握手成功、声明合法），
   `check.ok=false` 才是"这个实例连不上"。合成一个字段会让 agent 去重装没坏的插件。
 - **只读基线**：跑完 `--check` 后 `config.yaml` 与 `secrets/` 的字节与权限不变（验收脚本 9.1–9.7 与
   单测双向守住；`login` 仍是唯一写入面）。
 - **门禁**：`scripts/acceptance-login.sh` §9 七条（裸 status 无 `check_summary`、`checked:2/unhealthy:0`、
   条目带 `ms`、`--instance` 只查一个、拿掉二进制后 `ok:true` 且 `unhealthy:2`、warning 点名）；
-  全脚本 **52 PASS / 0 FAIL / 0 SKIP / 0 N/A**。单测 `internal/cli/status_check_test.go` 四格。
+  全脚本 **53 PASS / 0 FAIL / 0 SKIP / 0 N/A**。单测 `internal/cli/status_check_test.go` 五格。
 - **缺口（如实记）**：本机没有"网络可达但握手挂起"的对端，所以 `--timeout` 截断这条路径只有代码语义、
   没有专门读数（PG 死端口属 `CONNECT_FAILED` 有读数，挂起没有）。
 

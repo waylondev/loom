@@ -149,3 +149,26 @@ func TestStatusCheckReportsUnhealthy(t *testing.T) {
 		t.Errorf("应有一条 warning 点名连不上的实例: %v", warns)
 	}
 }
+
+// --check --instance 拼错 → UNKNOWN_INSTANCE/2，并带上可用实例清单（与能力命令同一口径）。
+func TestStatusCheckUnknownInstance(t *testing.T) {
+	home := newTestHome(t)
+	installPlugin(t, home, "echo")
+	if out, code := runCLIStdin("", "--home", home, "login", "probe", "--plugin", "echo:echo"); code != 0 {
+		t.Fatalf("login 失败(%d): %s", code, out)
+	}
+	out, code := runCLIStdin("", "--home", home, "status", "--check", "--instance", "probx")
+	if code != 2 {
+		t.Fatalf("应 exit 2，实得 %d: %s", code, out)
+	}
+	m := parseEnv(t, out)
+	errObj, _ := m["error"].(map[string]any)
+	if errObj["code"] != "UNKNOWN_INSTANCE" {
+		t.Fatalf("code 不对: %v", errObj)
+	}
+	exp, _ := errObj["expected"].(map[string]any)
+	list, _ := exp["instances"].([]any)
+	if len(list) != 1 || list[0] != "probe" {
+		t.Errorf("expected.instances 应给出可用实例: %v", exp)
+	}
+}

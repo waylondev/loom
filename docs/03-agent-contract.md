@@ -274,7 +274,8 @@ loom 的 stdout 消费者被统称为 **Agent**：可以是 LLM 工具调用器�
   `check:{ok,ms[,code,message]}`，并在 `result.check_summary` 给 `{checked,unhealthy}`。
   连不上**不让命令失败**（`ok:true`、`exit_code:0`），只在 `warnings` 里点名——所以判定要读
   `check_summary.unhealthy` 与条目上的 `check.ok`，不是读 `ok`。插件 `state:"ready"` 与 `check.ok:true`
-  是两件事：前者说"这个插件能用"，后者说"这个实例现在连得上"。
+  是两件事：前者说"这个插件能用"，后者说"这个实例现在连得上"。`--instance` 拼错给
+  `UNKNOWN_INSTANCE/2`（带 `expected.instances`），不是"检查了 0 个"。
 - **配置不可解析的一致性**（ADR-111 R-4）：读配置的命令（能力命令、`status`、`schema`、
   `config show`）一律 `CONFIG_INVALID/2`；不读配置的 `plugin list` / `version` / `audit` 正常
   输出，但 `plugin list` 会在 `warnings` 里写明 `config not parseable: …`——同一台 home 上
