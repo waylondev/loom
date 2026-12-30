@@ -3688,5 +3688,5 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   授权码实例每次请求多一次 ~0.1 ms 的文件读（换来"刚授权就生效"）。
 - **验收**：`plugins/http/oauth_authcode_test.go` 八格（PKCE 形状 / logout 清理与幂等 / `--code` 换码 + 落盘 0600 +
   随后请求带 Bearer / 真 TCP 回调 / `state` 不匹配拒且不打 token 端点 / 过期与缺失 exit 7 / 非授权码实例报
-  `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（32 条，真 302 回调 + 真 PKCE 换码 + logout + `client_auth=basic`），
+  `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（38 条，真 302 回调 + 真 PKCE 换码 + logout + `client_auth` 三值各走一遍），
   CI `e2e-http` job 第二步；真实读数见 09 §8.113。

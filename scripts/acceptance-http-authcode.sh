@@ -40,79 +40,13 @@ if [[ -z "$PY" ]]; then echo "需要 python3（或 python）"; exit 1; fi
 source "$ROOT/scripts/lib-assert.sh"
 
 section "0. 构建（宿主 + http:raw）"
-( GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -o "$BIN" ./cmd/loom ) || { bad "0.1 构建宿主" "go build 失败"; # ---------- 10. client_auth=basic（client_secret_basic）：秘密走 Authorization，不落表单 ----------
-TOKEN_FILE2="$WORK/token-basic.json"
-printf '%s' 'ac-secret2' | "$BIN" --home "$HOME_DIR" login acbasic --plugin http:raw \
-  --set "base_url=http://127.0.0.1:$AS_PORT" \
-  --set auth=oauth2-authcode \
-  --set "authorize_url=http://127.0.0.1:$AS_PORT/authorize" \
-  --set "token_url=http://127.0.0.1:$AS_PORT/token" \
-  --set client_id=ac-cli \
-  --secret client_secret \
-  --set "token_file=$TOKEN_FILE2" \
-  --set "redirect_port=$((CALLBACK_PORT + 1))" \
-  --set client_auth=basic \
-  --secret-store file --no-probe > "$WORK/login_basic.json" 2>&1
-L http auth -i acbasic --action start > /dev/null
-BASIC_FIN="$(L http auth -i acbasic --action finish --code BASIC-CODE)"
-if [[ "$BASIC_FIN" == *'"ok":true'* ]]; then
-  ok "10.1 client_auth=basic 也能换码（实例级声明生效）"
-else
-  bad "10.1 client_auth=basic 换码" "$(head -c 400 <<<"$BASIC_FIN")"
-fi
-EXPECT_BASIC="$(printf '%s' 'ac-cli:ac-secret2' | "$PY" -c 'import sys,base64;print("Basic "+base64.b64encode(sys.stdin.read().encode()).decode())')"
-LASTTOK="$(grep '"path": "/token"' "$AS_LOG" | tail -1)"
-if [[ "$LASTTOK" == *"\"auth\": \"$EXPECT_BASIC\""* ]]; then
-  ok "10.2 换码请求带 Authorization: Basic（client_secret_basic 走对位置）"
-else
-  bad "10.2 client_secret_basic 请求头" "$(head -c 400 <<<"$LASTTOK")"
-fi
-if [[ "$LASTTOK" == *'client_secret'* ]]; then
-  bad "10.3 basic 时秘密不进表单" "表单里还有 client_secret"
-else
-  ok "10.3 basic 时秘密不进表单（不两处同时出现）"
-fi
-
-lib_summary "http authcode" "构建失败"; exit 1; }
+( GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -o "$BIN" ./cmd/loom ) || { bad "0.1 构建宿主" "go build 失败"; lib_summary "http authcode" "构建失败"; exit 1; }
 ok "0.1 构建宿主"
 # 构建到 staging（plugin.yaml + 新二进制）：`plugin install --dir <staging>` 用的是**这个**二进制，
 # 而不是源码树里可能过期的本地构建产物。
 cp plugins/http/plugin.yaml "$STAGE/plugin.yaml"
 ( GOWORK=off GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -C plugins/http -o "$STAGE/loom-plugin-http-raw$PLUG_EXT" . ) \
-  || { bad "0.2 构建 http:raw" "go build 失败"; # ---------- 10. client_auth=basic（client_secret_basic）：秘密走 Authorization，不落表单 ----------
-TOKEN_FILE2="$WORK/token-basic.json"
-printf '%s' 'ac-secret2' | "$BIN" --home "$HOME_DIR" login acbasic --plugin http:raw \
-  --set "base_url=http://127.0.0.1:$AS_PORT" \
-  --set auth=oauth2-authcode \
-  --set "authorize_url=http://127.0.0.1:$AS_PORT/authorize" \
-  --set "token_url=http://127.0.0.1:$AS_PORT/token" \
-  --set client_id=ac-cli \
-  --secret client_secret \
-  --set "token_file=$TOKEN_FILE2" \
-  --set "redirect_port=$((CALLBACK_PORT + 1))" \
-  --set client_auth=basic \
-  --secret-store file --no-probe > "$WORK/login_basic.json" 2>&1
-L http auth -i acbasic --action start > /dev/null
-BASIC_FIN="$(L http auth -i acbasic --action finish --code BASIC-CODE)"
-if [[ "$BASIC_FIN" == *'"ok":true'* ]]; then
-  ok "10.1 client_auth=basic 也能换码（实例级声明生效）"
-else
-  bad "10.1 client_auth=basic 换码" "$(head -c 400 <<<"$BASIC_FIN")"
-fi
-EXPECT_BASIC="$(printf '%s' 'ac-cli:ac-secret2' | "$PY" -c 'import sys,base64;print("Basic "+base64.b64encode(sys.stdin.read().encode()).decode())')"
-LASTTOK="$(grep '"path": "/token"' "$AS_LOG" | tail -1)"
-if [[ "$LASTTOK" == *"\"auth\": \"$EXPECT_BASIC\""* ]]; then
-  ok "10.2 换码请求带 Authorization: Basic（client_secret_basic 走对位置）"
-else
-  bad "10.2 client_secret_basic 请求头" "$(head -c 400 <<<"$LASTTOK")"
-fi
-if [[ "$LASTTOK" == *'client_secret'* ]]; then
-  bad "10.3 basic 时秘密不进表单" "表单里还有 client_secret"
-else
-  ok "10.3 basic 时秘密不进表单（不两处同时出现）"
-fi
-
-lib_summary "http authcode" "构建失败"; exit 1; }
+  || { bad "0.2 构建 http:raw" "go build 失败"; lib_summary "http authcode" "构建失败"; exit 1; }
 ok "0.2 构建 http:raw"
 
 HOME_DIR="$WORK/home"
@@ -382,6 +316,70 @@ if [[ "$LASTTOK" == *'client_secret'* ]]; then
   bad "10.3 basic 时秘密不进表单" "表单里还有 client_secret"
 else
   ok "10.3 basic 时秘密不进表单（不两处同时出现）"
+fi
+
+# ---------- 10. client_auth=basic（client_secret_basic）：秘密走 Authorization，不落表单 ----------
+TOKEN_FILE2="$WORK/token-basic.json"
+printf '%s' 'ac-secret2' | "$BIN" --home "$HOME_DIR" login acbasic --plugin http:raw \
+  --set "base_url=http://127.0.0.1:$AS_PORT" \
+  --set auth=oauth2-authcode \
+  --set "authorize_url=http://127.0.0.1:$AS_PORT/authorize" \
+  --set "token_url=http://127.0.0.1:$AS_PORT/token" \
+  --set client_id=ac-cli \
+  --secret client_secret \
+  --set "token_file=$TOKEN_FILE2" \
+  --set "redirect_port=$((CALLBACK_PORT + 1))" \
+  --set client_auth=basic \
+  --secret-store file --no-probe > "$WORK/login_basic.json" 2>&1
+L http auth -i acbasic --action start > /dev/null
+BASIC_FIN="$(L http auth -i acbasic --action finish --code BASIC-CODE)"
+if [[ "$BASIC_FIN" == *'"ok":true'* ]]; then
+  ok "10.1 client_auth=basic 也能换码（实例级声明生效）"
+else
+  bad "10.1 client_auth=basic 换码" "$(head -c 400 <<<"$BASIC_FIN")"
+fi
+EXPECT_BASIC="$(printf '%s' 'ac-cli:ac-secret2' | "$PY" -c 'import sys,base64;print("Basic "+base64.b64encode(sys.stdin.read().encode()).decode())')"
+LASTTOK="$(grep '"path": "/token"' "$AS_LOG" | tail -1)"
+if [[ "$LASTTOK" == *"\"auth\": \"$EXPECT_BASIC\""* ]]; then
+  ok "10.2 换码请求带 Authorization: Basic（client_secret_basic 走对位置）"
+else
+  bad "10.2 client_secret_basic 请求头" "$(head -c 400 <<<"$LASTTOK")"
+fi
+if [[ "$LASTTOK" == *'client_secret'* ]]; then
+  bad "10.3 basic 时秘密不进表单" "表单里还有 client_secret"
+else
+  ok "10.3 basic 时秘密不进表单（不两处同时出现）"
+fi
+
+# ---------- 11. client_auth=none（公共客户端，只靠 PKCE）：没有 secret、也不带 Authorization ----------
+TOKEN_FILE3="$WORK/token-public.json"
+"$BIN" --home "$HOME_DIR" login acpub --plugin http:raw \
+  --set "base_url=http://127.0.0.1:$AS_PORT" \
+  --set auth=oauth2-authcode \
+  --set "authorize_url=http://127.0.0.1:$AS_PORT/authorize" \
+  --set "token_url=http://127.0.0.1:$AS_PORT/token" \
+  --set client_id=ac-pub \
+  --set "token_file=$TOKEN_FILE3" \
+  --set "redirect_port=$((CALLBACK_PORT + 2))" \
+  --set client_auth=none \
+  --secret-store file --no-probe > "$WORK/login_public.json" 2>&1
+L http auth -i acpub --action start > /dev/null
+PUB_FIN="$(L http auth -i acpub --action finish --code PUBLIC-CODE)"
+if [[ "$PUB_FIN" == *'"ok":true'* ]]; then
+  ok "11.1 client_auth=none 能换码（公共客户端 + PKCE）"
+else
+  bad "11.1 client_auth=none 换码" "$(head -c 400 <<<"$PUB_FIN")"
+fi
+LASTPUB="$(grep '"path": "/token"' "$AS_LOG" | tail -1)"
+if [[ "$LASTPUB" == *'"auth": null'* ]]; then
+  ok "11.2 none 时不带 Authorization（没有伪 Basic、也没有空 Bearer）"
+else
+  bad "11.2 none 的请求头" "$(head -c 400 <<<"$LASTPUB")"
+fi
+if [[ "$LASTPUB" == *'"client_id": "ac-pub"'* && "$LASTPUB" != *'client_secret'* ]]; then
+  ok "11.3 表单只有 client_id，没有 client_secret（公共客户端的正确形状）"
+else
+  bad "11.3 none 的表单" "$(head -c 400 <<<"$LASTPUB")"
 fi
 
 lib_summary "http authcode" "验收通过：授权码两段式（真回调 + 真换码 + 真 Bearer + logout）"
