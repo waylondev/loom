@@ -412,18 +412,21 @@ func TestLoginWarnsPlaintextPasswordInDSN(t *testing.T) {
 	}
 }
 
-// userinfoHasPassword 的边界：只认 `<scheme>://<user>:<pass>@`，不认 `://` 之外的冒号。
+// userinfoHasPassword 的边界：URI 看 userinfo，MySQL 的 DSN 看 `@tcp(`/`@unix(` 前缀；
+// 端口、没有 scheme 的纯地址、空口令都不算。
 func TestUserinfoHasPassword(t *testing.T) {
 	for v, want := range map[string]bool{
-		"postgres://u:p@h/db":      true,
-		"redis://:p@h:6379/0":      true,
-		"postgres://u@h/db":        false,
-		"postgres://h/db":          false,
-		"http://h:8080/api":        false, // 端口不是口令
-		"loom:loom@tcp(h:3306)/db": false, // 没有 scheme
-		"C:/data/app.db":           false,
-		"file:/tmp/x":              false,
-		"mysql://u:@h/db":          false, // 空口令不算
+		"postgres://u:p@h/db":            true,
+		"redis://:p@h:6379/0":            true,
+		"postgres://u@h/db":              false,
+		"postgres://h/db":                false,
+		"http://h:8080/api":              false, // 端口不是口令
+		"C:/data/app.db":                 false,
+		"file:/tmp/x":                    false,
+		"mysql://u:@h/db":                false, // 空口令不算
+		"loom:loom@tcp(h:3306)/db":       true,  // MySQL 的 DSN 没有 scheme，口令照样是明文
+		"loom@tcp(h:3306)/db":            false,
+		"loom:loom@unix(/tmp/m.sock)/db": true,
 	} {
 		if got := userinfoHasPassword(v); got != want {
 			t.Errorf("userinfoHasPassword(%q)=%v (want %v)", v, got, want)

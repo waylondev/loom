@@ -267,8 +267,8 @@ func newLoginCmd() *cobra.Command {
 				}
 				if sv, ok := cfgVals[k].(string); ok && userinfoHasPassword(sv) {
 					warnings = append(warnings, fmt.Sprintf(
-						"config 的 %s 里带了明文口令（URL userinfo），它会落进 %s；口令可改用 --secret password，"+
-							"驱动会用 DSN 里的地址与用户名去连", k, env.cfgPath))
+						"config 的 %s 里带了明文口令（`user:pass@` 或 URL userinfo），它会落进 %s；"+
+							"口令可改用 --secret password，驱动会用 DSN 里的地址与用户名去连", k, env.cfgPath))
 				}
 			}
 
@@ -461,8 +461,16 @@ func storeKind(s string) string {
 //
 // 为什么不吃 argv：argv 会进 shell history、会出现在 ps 里、会被 agent 的日志
 // 原样带走。stdin 是唯一"给了但没留痕"的通道。
-// userinfoHasPassword 判断值里是否出现 `<scheme>://<user>:<pass>@` 形态（不解析、不联网）。
+// userinfoHasPassword 判断值里是否出现"地址里带明文口令"的形态（不解析、不联网）：
+//   - URI：`<scheme>://<user>:<pass>@host`
+//   - MySQL 的 DSN：`<user>:<pass>@tcp(host:port)/db`（没有 scheme，所以单列一条）
 func userinfoHasPassword(v string) bool {
+	if at := strings.Index(v, "@tcp("); at > 0 && strings.Contains(v[:at], ":") {
+		return true
+	}
+	if at := strings.Index(v, "@unix("); at > 0 && strings.Contains(v[:at], ":") {
+		return true
+	}
 	i := strings.Index(v, "://")
 	if i <= 0 || !isScheme(v[:i]) {
 		return false

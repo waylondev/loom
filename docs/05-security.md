@@ -101,8 +101,8 @@ instance 的 `dsn`（或结构化参数）决定能连到哪。loom 不做主机
   隔离，仓库里的权限断言只在 POSIX 上跑（CI 的 windows leg 跳过该断言，其余照验）——不假装它成立。
 - **不自动降级**（ADR-003 同一条）：写不进钥匙串（服务器/容器/CI 无 Secret Service）⇒
   `SERVICE_NOT_AVAILABLE`(4) + 明确提示改用 `--secret-store file`；**不会**悄悄改成落盘。
-- **URL 里的明文口令**：`--set dsn=postgres://u:p@h/db` 会把口令原样写进 config（也进 shell
-  history）。`login` 认 URI userinfo 这个通用形态，**成功但给一句警告**（不拒绝：有人就是要这么写，
+- **地址里的明文口令**：`--set dsn=postgres://u:p@h/db`、MySQL 的 `u:p@tcp(h:3306)/db` 都会把口令
+  原样写进 config（也进 shell history）。`login` 认 URI userinfo 与 `user:pass@tcp(`/`@unix(` 两种通用形态，**成功但给一句警告**（不拒绝：有人就是要这么写，
   且拒绝会把"口令错误"和"写法不合口味"混成同一类失败）。
 - **拒绝的写入**：`env:`（由运行环境提供，写它等于改别人的环境）、空值与含换行的值（单行 secret 是唯一
   被支持的形态）、目标是符号链接的 `file:`（等于往 link 指向处写密）。
