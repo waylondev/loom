@@ -3669,6 +3669,8 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   - **`state` 不匹配的回调一律拒，且不去打 token 端点**：这是串号/CSRF 的唯一防线，
     拒的时候浏览器里给一句人能懂的话（"state 不匹配，已拒绝"）。
   - **过期留 30 秒余量**：正好卡在有效期末尾发出去，等于发一个已死令牌。
+  - **清除凭据也是一条命令**（`--action logout`）：删 `token_file` 与 `pending_file` 并如实列出删掉了哪些。
+    让调用方自己去 `rm` 那个路径，等于把实现细节写进使用者的脑子（也是删错的开始）。
   - **令牌只落盘，不回显**：`start`/`finish`/`status` 的出参都不含 `access_token`（`status` 只回答
     "在不在、什么时候过期"）。`--dry-run` 不读牌（它可能已过期，读它不是"预演"）。
   - **`token_file` 必须绝对路径**：相对路径会让"令牌写到哪儿"取决于调用目录。
@@ -3679,7 +3681,7 @@ grpc 33 条）全绿；`docs/12-connectors.md` 里的示例配置未使用表外
   `instance`/`errCode`/`redact` 机制，不新增第二条错误通道。
 - **代价**：一个从来不用授权码的实例只多了一次 `buildAuthCode` 的字符串校验（`auth` 不等于该值即返回）；
   授权码实例每次请求多一次 ~0.1 ms 的文件读（换来"刚授权就生效"）。
-- **验收**：`plugins/http/oauth_authcode_test.go` 七格（PKCE 形状 / `--code` 换码 + 落盘 0600 +
+- **验收**：`plugins/http/oauth_authcode_test.go` 八格（PKCE 形状 / logout 清理与幂等 / `--code` 换码 + 落盘 0600 +
   随后请求带 Bearer / 真 TCP 回调 / `state` 不匹配拒且不打 token 端点 / 过期与缺失 exit 7 / 非授权码实例报
-  `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（26 条，真 302 回调 + 真 PKCE 换码），
+  `BAD_ARGUMENT` / 五种坏配置）；`scripts/acceptance-http-authcode.sh`（29 条，真 302 回调 + 真 PKCE 换码 + logout），
   CI `e2e-http` job 第二步；真实读数见 09 §8.113。

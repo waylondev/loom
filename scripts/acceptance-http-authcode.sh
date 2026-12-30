@@ -22,9 +22,10 @@ export MSYS_NO_PATHCONV=1
 winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
 WORK="$(winpath "$ROOT/dist/acceptance-http-authcode")"
-rm -rf "$WORK"; mkdir -p "$WORK/plugins"
+rm -rf "$WORK"; mkdir -p "$WORK/plugins" "$WORK/stage"
 BIN="$WORK/loom"
 PLUGDIR="$WORK/plugins"
+STAGE="$WORK/stage"
 PLUG_EXT=""
 [[ "${OS:-}" == "Windows_NT" ]] && PLUG_EXT=".exe"
 
@@ -41,7 +42,10 @@ source "$ROOT/scripts/lib-assert.sh"
 section "0. 构建（宿主 + http:raw）"
 ( GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -o "$BIN" ./cmd/loom ) || { bad "0.1 构建宿主" "go build 失败"; lib_summary "http authcode" "构建失败"; exit 1; }
 ok "0.1 构建宿主"
-( GOWORK=off GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -C plugins/http -o "$PLUGDIR/loom-plugin-http-raw$PLUG_EXT" . ) \
+# 构建到 staging（plugin.yaml + 新二进制）：`plugin install --dir <staging>` 用的是**这个**二进制，
+# 而不是源码树里可能过期的本地构建产物。
+cp plugins/http/plugin.yaml "$STAGE/plugin.yaml"
+( GOWORK=off GOPROXY="$GOPROXY" CGO_ENABLED=0 go build -C plugins/http -o "$STAGE/loom-plugin-http-raw$PLUG_EXT" . ) \
   || { bad "0.2 构建 http:raw" "go build 失败"; lib_summary "http authcode" "构建失败"; exit 1; }
 ok "0.2 构建 http:raw"
 
@@ -114,7 +118,7 @@ done
 ok "1.1 真对端起来（授权端点会 302 回调 / token 端点校验 PKCE）" "port=$AS_PORT"
 
 # ---------- 2. 装插件 + login 授权码实例 ----------
-assert "2.1 plugin install（version 对账）" 0 '' -- "$BIN" --home "$HOME_DIR" plugin install --dir plugins/http
+assert "2.1 plugin install（version 对账）" 0 '' -- "$BIN" --home "$HOME_DIR" plugin install --dir "$STAGE"
 TOKEN_FILE="$WORK/token.json"
 printf '%s' 'ac-secret' | "$BIN" --home "$HOME_DIR" login acdemo --plugin http:raw \
   --set "base_url=http://127.0.0.1:$AS_PORT" \
@@ -128,18 +132,16 @@ printf '%s' 'ac-secret' | "$BIN" --home "$HOME_DIR" login acdemo --plugin http:r
   --set scope=read \
   --secret-store file --no-probe > "$WORK/login.json" 2>&1
 if grep -q '"ok":true' "$WORK/login.json" && grep -q 'loom http auth' "$WORK/login.json"; then
-  ok "2.2 login 授权码实例（提示 next 指向 loom http auth）"
+  ok "2.2 login 授权码实例（next 指向 loom http auth）"
 else
   bad "2.2 login 授权码实例" "$(head -c 400 "$WORK/login.json")"
 fi
-
-# 2.3 命令面：http.auth 进了动态命令树
 if L http --help 2>&1 | grep -q 'auth'; then ok "2.3 命令面出现 auth 子命令"; else bad "2.3 命令面出现 auth 子命令" "$(L http --help 2>&1 | head -5)"; fi
 
 # ---------- 3. status（未授权） / start（PKCE + pending 0600） ----------
 ST0="$(L http auth -i acdemo --action status)"
 if [[ "$ST0" == *'"present":false'* && "$ST0" == *'"pending":false'* ]]; then
-  ok "3.1 status：无令牌、无 pending（ok:true，是数据不是失败）"
+  ok "3.1 status：无令牌、无 pending（ok:true，数据不是失败）"
 else
   bad "3.1 status 未授权视图" "$(head -c 400 <<<"$ST0")"
 fi
@@ -168,7 +170,7 @@ else
   bad "3.5 state 不匹配的回调" "cb=$CBC body=$(head -c 300 <<<"$BADBODY")"
 fi
 if grep -q '"path": "/token"' "$AS_LOG"; then
-  bad "3.6 state 不匹配不去换码" "token 端点被打了：$(grep -c '"path": "/token"' "$AS_LOG") 次"
+  bad "3.6 state 不匹配不去换码" "token 端点被打了 $(grep -c '"path": "/token"' "$AS_LOG") 次"
 else
   ok "3.6 state 不匹配不去换码（token 端点零请求）"
 fi
@@ -213,7 +215,6 @@ if [[ "$ST1" == *'"present":true'* && "$ST1" == *'"expired":false'* && "$ST1" ==
 else
   bad "5.3 status 已授权视图" "$(head -c 400 <<<"$ST1")"
 fi
-# 5.4 status 不回显令牌
 if [[ "$ST1" == *'ac-at-777'* ]]; then bad "5.4 status 不回显令牌" "出现 access_token"; else ok "5.4 status 不回显令牌"; fi
 
 # ---------- 6. 过期 / 缺失一律 exit 7，且不发裸请求 ----------
@@ -248,7 +249,7 @@ else
   bad "7.1 --code 粘贴授权码" "$(head -c 400 <<<"$FIN2")"
 fi
 
-# ---------- 8. 没配授权码的实例：说清缺什么，不是 not implemented ----------
+# ---------- 8. 配置错误：连接期就说，且点名缺什么 ----------
 L login plain --plugin http:raw --set "base_url=http://127.0.0.1:$AS_PORT" --no-probe > /dev/null 2>&1
 NA_OUT="$(L http auth -i plain --action start)"
 NA_RC=$?
@@ -257,12 +258,10 @@ if [[ $NA_RC -eq 2 && "$NA_OUT" == *'oauth2-authcode'* ]]; then
 else
   bad "8.1 非授权码实例调 http.auth" "rc=$NA_RC $(head -c 300 <<<"$NA_OUT")"
 fi
-
-# 8.2 配置错误在连接期就说（token_file 必须绝对路径）
-BADCFG="$(printf '%s' 's' | "$BIN" --home "$HOME_DIR" login badac --plugin http:raw \
+printf '%s' 's' | "$BIN" --home "$HOME_DIR" login badac --plugin http:raw \
   --set "base_url=http://127.0.0.1:$AS_PORT" --set auth=oauth2-authcode \
   --set "authorize_url=http://127.0.0.1:$AS_PORT/authorize" --set "token_url=http://127.0.0.1:$AS_PORT/token" \
-  --set client_id=c --secret client_secret --set token_file=rel.json --secret-store file --no-probe 2>&1)"
+  --set client_id=c --secret client_secret --set token_file=rel.json --secret-store file --no-probe > /dev/null 2>&1
 L http auth -i badac --action start > "$WORK/badac.json" 2>&1
 if grep -q '绝对路径' "$WORK/badac.json"; then
   ok "8.2 token_file 相对路径 → BAD_ARGUMENT（写在哪不能靠猜）"
@@ -270,4 +269,20 @@ else
   bad "8.2 token_file 相对路径" "$(head -c 300 "$WORK/badac.json")"
 fi
 
-lib_summary "http authcode" "验收通过：授权码两段式（真回调 + 真换码 + 真 Bearer）"
+# ---------- 9. logout：清除凭据是一条命令，不是"自己去 rm" ----------
+L http auth -i acdemo --action start > /dev/null
+LOGOUT="$(L http auth -i acdemo --action logout)"
+if [[ "$LOGOUT" == *'"action":"logout"'* && "$LOGOUT" == *'"present":false'* ]] && [ ! -f "$TOKEN_FILE" ]; then
+  ok "9.1 logout 删掉 token_file（removed 如实列出）"
+else
+  bad "9.1 logout" "$(head -c 300 <<<"$LOGOUT")"
+fi
+if [ -f "$TOKEN_FILE.pending" ]; then bad "9.2 logout 也清 pending" "pending 还在"; else ok "9.2 logout 也清 pending（未完成授权不悬着）"; fi
+LOGOUT2="$(L http auth -i acdemo --action logout)"
+if [[ "$LOGOUT2" == *'"ok":true'* && "$LOGOUT2" == *'"removed":[]'* ]]; then
+  ok "9.3 重复 logout 幂等（removed 为空）"
+else
+  bad "9.3 重复 logout 幂等" "$(head -c 300 <<<"$LOGOUT2")"
+fi
+
+lib_summary "http authcode" "验收通过：授权码两段式（真回调 + 真换码 + 真 Bearer + logout）"

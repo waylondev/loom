@@ -14,7 +14,8 @@
   不去打 token 端点；`start`/`finish`/`status` 都不回显令牌，`--dry-run` 不读令牌；`token_file` 必须绝对路径。
   OAuth 知识全在 http 驱动里，宿主仍然零协议认知。真读数（09 §8.113）：真 302 回调 → `finish` ok、
   `token_file` 600、随后 `whoami` 200 且对端看到 `Bearer …`、过期 `exit 7`；验收脚本
-  `scripts/acceptance-http-authcode.sh` **26 PASS**，进了 CI 的 `e2e-http` job。
+  另有 `--action logout` 清掉令牌与未完成授权（幂等）；`scripts/acceptance-http-authcode.sh` **29 PASS**，
+  进了 CI 的 `e2e-http` job。
 - **CI 的 Redis 分离式凭据从 N/A 变真 PASS（P1）**：`e2e-backends` 里另起 `loom-redis-auth`
   （`docker run … redis-server --requirepass loompass`，6380）——`services` 的 `options` 只当 `docker create`
   的参数，塞不进容器命令（`--requirepass` 恰恰是容器命令，同 mongo 的记法）。脚本在 `REDIS_AUTH_DSN`

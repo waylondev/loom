@@ -299,6 +299,40 @@ func TestAuthCodeTokenExpiredAndMissing(t *testing.T) {
 	}
 }
 
+// TestAuthCodeLogout：清除凭据是一条命令，而不是"自己去 rm 那个文件"。
+func TestAuthCodeLogout(t *testing.T) {
+	env := newAuthCodeEnv(t)
+	env.invoke(t, "http.auth", map[string]any{"action": "start"})
+	env.invoke(t, "http.auth", map[string]any{"action": "finish", "code": "c1"})
+	// 再开一次授权，让 pending 也在（logout 要把"令牌 + 未完成授权"一起清）
+	env.invoke(t, "http.auth", map[string]any{"action": "start"})
+
+	out := env.invoke(t, "http.auth", map[string]any{"action": "logout"})
+	removed, _ := out["removed"].([]string)
+	if len(removed) != 2 || out["present"] != false {
+		t.Fatalf("logout 应删掉 token + pending 两个文件: %v", out)
+	}
+	for _, p := range removed {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s 还在: %v", p, err)
+		}
+	}
+	// 删干净之后再调用：exit 7 且给出重跑哪两条（不静默退化成匿名请求）
+	_, err := env.h.Invoke(context.Background(), "ac", "http.get", map[string]any{"path": "/x"})
+	pe, ok := err.(*types.PluginError)
+	if !ok || pe.Code != types.ErrAuthorizationFailed {
+		t.Fatalf("logout 后应 AUTHORIZATION_FAILED，得到 %v", err)
+	}
+	if len(env.gotAuth) != 0 {
+		t.Fatal("logout 后不该发出请求")
+	}
+	// 幂等：再 logout 一次不报错、removed 为空
+	out2 := env.invoke(t, "http.auth", map[string]any{"action": "logout"})
+	if r2, _ := out2["removed"].([]string); len(r2) != 0 {
+		t.Fatalf("重复 logout 应幂等（removed 为空）: %v", out2)
+	}
+}
+
 // TestAuthCodeRequiresConfig：没配授权码的实例调用 http.auth 要说清缺什么（不是 not implemented）。
 func TestAuthCodeRequiresConfig(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

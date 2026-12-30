@@ -263,6 +263,7 @@ loom http auth -i jira-ac --action finish        # 另一个终端；等到浏�
 
 # 3) 之后照常调用；过期不会自动续（exit 7 让你重跑 2）
 loom http auth -i jira-ac --action status
+loom http auth -i jira-ac --action logout      # 清除令牌（连带未完成的 pending）
 loom http get -i jira-ac --path /rest/api/2/myself
 ```
 

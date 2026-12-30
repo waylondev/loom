@@ -61,7 +61,7 @@
 | `db:file`（SQLite） | 8 | 14/14（`probe_extra.py`，含 echo/cache） | 本机真文件 |
 | `mq:kafka` | 12 + 验收 16 | 12/12；15 PASS / 1 SKIP | 本机真 broker |
 | `mq:mqtt` | 10 | 10/10 | 公网真 broker |
-| `http:raw` | 26 | 26 PASS / 0 FAIL / 1 N/A | 本机真 HTTP 对端（含 5B 请求体三形态 §8.105、同名多文件段 §8.107） |
+| `http:raw` | 26（+ 授权码 29） | 26 PASS / 0 FAIL / 1 N/A；授权码 29 PASS | 本机真 HTTP 对端（含 5B 请求体三形态 §8.105、同名多文件段 §8.107）；授权码见 §8.113 |
 | `file:sftp` | 33 | 本机 14 PASS / 18 FAIL（`dial 127.0.0.1:2222` 拒绝） | **CI 真 sshd 绿**；本机无 sshd 夹具（非 root、无 docker），能力面在本机没有证据 |
 | `echo` | 4 | 通过 | 本机；位置参数与 flag 二选一、给两次即 `BAD_ARGUMENT` |
 | `cache:memory` | 2 | 通过 | 本机；**宿主没有 `cache` 命令族**（`expected.commands` 里没有），误用会拿到完整子命令清单 |
@@ -4280,7 +4280,7 @@ broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.
 （缺了直接 400），`/api/whoami` 只认 `Authorization: Bearer ac-at-777`。实例配置：
 `base_url=http://127.0.0.1:18251`、`auth=oauth2-authcode`、`client_id=ac-cli`、`client_secret` 走
 `--secret-store file`、`token_file=/…/token.json`、`redirect_port=18252`、`scope=read`。
-脚本：`scripts/acceptance-http-authcode.sh`（26 条断言，CI `e2e-http` job 第二步）。
+脚本：`scripts/acceptance-http-authcode.sh`（29 条断言，CI `e2e-http` job 第二步）。
 
 | 步骤 | 读数 |
 |---|---|
@@ -4296,6 +4296,7 @@ broker 侧 `sasl.enabled.mechanisms=PLAIN`、`listener.name.sasl_ssl.plain.sasl.
 | 回调的 `state` 换成 `wrong` | 浏览器拿到"state 不匹配，已拒绝"；`finish` → `AUTHORIZATION_FAILED`；**token 端点零请求**（没换码） |
 | 只跑 `start` 再 `finish --code PASTED-CODE`（异地浏览器） | `ok:true`；token 端点收到 `code=PASTED-CODE` + `code_verifier`（不监听、不用回调） |
 | 普通 `http` 实例调 `http auth` | `BAD_ARGUMENT/2`：`http.auth 需要实例 config 配 auth: oauth2-authcode（当前不是授权码模式）` |
+| `http auth --action logout`（先 start 再 logout） | `{"action":"logout","removed":["…/token.json","…/token.json.pending"],"present":false}`，两个文件都不在了；再调 `http get` → exit 7（不静默退化成匿名请求）；**第二次 logout** → `ok:true`、`removed:[]`（幂等） |
 | `token_file=rel.json`（相对路径） | `BAD_ARGUMENT/2`：`token_file 必须是绝对路径: rel.json` |
 
 - **这组读数证明了什么**：① `start`/`finish` 是**两个进程**，state 与 PKCE verifier 真的靠磁盘交接；

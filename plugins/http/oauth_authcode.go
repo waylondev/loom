@@ -202,8 +202,10 @@ func (in *instance) authAction(ctx context.Context, params map[string]any) (any,
 		return in.authFinish(ctx, strings.TrimSpace(str(params["code"])))
 	case "status":
 		return in.authStatus(), nil
+	case "logout":
+		return in.authLogout()
 	default:
-		return nil, types.E(types.ErrBadArgument, "action 必须是 start|finish|status，收到 "+action)
+		return nil, types.E(types.ErrBadArgument, "action 必须是 start|finish|status|logout，收到 "+action)
 	}
 }
 
@@ -424,6 +426,30 @@ func (in *instance) exchange(ctx context.Context, p pendingAuth, code string) (t
 		tf.Scope = in.ac.scope
 	}
 	return tf, nil
+}
+
+// authLogout 删掉令牌（和未完成授权）。凭据的"清除"必须是一条命令而不是"你自己去 rm 那个文件"——
+// 文件路径是实现细节，让调用方去删它等于把实现细节写进使用者的大脑（也是删错的开始）。
+func (in *instance) authLogout() (any, error) {
+	removed := []string{}
+	for _, p := range []string{in.ac.tokenFile, in.ac.pendingFile} {
+		if p == "" {
+			continue
+		}
+		if err := os.Remove(p); err == nil {
+			removed = append(removed, p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, types.E(types.ErrBadArgument, "删除 "+p+" 失败: "+err.Error())
+		}
+	}
+	return map[string]any{
+		"action":     "logout",
+		"token_file": in.ac.tokenFile,
+		"removed":    removed,
+		"present":    false,
+		"pending":    false,
+		"note":       "令牌已删除；下次调用需要重新 --action start / --action finish",
+	}, nil
 }
 
 // authStatus 是只读视图：令牌在不在、什么时候过期、pending 还开着吗。**不回显令牌**。

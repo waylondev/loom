@@ -60,7 +60,7 @@ func buildManifest() manifest {
 			"http.auth": json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {"type": "string", "description": "start | finish | status（回显本次动作）"},
+    "action": {"type": "string", "enum": ["start", "finish", "status", "logout"], "description": "start | finish | status | logout（回显本次动作）"},
     "code": {"type": "string", "description": "finish 时粘贴授权码（异地浏览器用）；给了就不再等本机回调"}
   },
   "required": ["action"],
@@ -85,7 +85,7 @@ func buildManifest() manifest {
 var authOutputSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {"type": "string", "description": "start | finish | status"},
+    "action": {"type": "string", "enum": ["start", "finish", "status", "logout"], "description": "start | finish | status | logout"},
     "authorize_url": {"type": "string", "description": "start：可直接在浏览器打开的授权 URL（只含 state/challenge，不含凭据）"},
     "redirect_uri": {"type": "string", "description": "start/finish：本机回调地址（http://127.0.0.1:<redirect_port>/callback）"},
     "pending_file": {"type": "string", "description": "start：state 与 PKCE verifier 的落盘位置（0600，finish 后删除）"},
@@ -100,7 +100,8 @@ var authOutputSchema = json.RawMessage(`{
     "expired": {"type": "boolean", "description": "status：令牌是否已过期（留 30s 余量）"},
     "reason": {"type": "string", "description": "status：没有令牌的原因（只说原因，不回显令牌）"},
     "pending": {"type": "boolean", "description": "status：是否有一个未完成的授权请求"},
-    "pending_expires_at": {"type": "string", "description": "status：未完成授权的截止时间"}
+    "pending_expires_at": {"type": "string", "description": "status：未完成授权的截止时间"},
+    "removed": {"type": "array", "description": "logout：真的被删掉的文件（不存在的不列）", "items": {"type": "string"}}
   },
   "required": ["action"]
 }`)
